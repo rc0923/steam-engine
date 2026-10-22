@@ -34,6 +34,7 @@ from .const import (
 from .agent_entities import AgentEntities
 from .own_entities import OwnEntities
 from .push import send_push
+from .texts import Texts
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -48,6 +49,7 @@ class SteamOwned:
         self, hass: HomeAssistant, options: dict[str, dict], agent: AgentEntities, own: OwnEntities
     ) -> None:
         self.hass = hass
+        self.tx = Texts(hass)
         self.agent = agent
         self.own = own
         self.api_key: str = (options[SECTION_STEAM].get(CONF_API_KEY) or "").strip()
@@ -188,17 +190,17 @@ class SteamOwned:
         auto = self.hass.states.get(self.own.auto_install_purchases)
         if auto is not None and auto.state == "on":
             await self.hass.services.async_call(DOMAIN, "install", {"appid": ",".join(new)}, blocking=True)
-            message = f"{names} wird automatisch installiert. Der Rechner wird dafür bei Bedarf eingeschaltet."
+            message = self.tx("purchase_auto", names=names)
             icon = "mdi:cart-arrow-down"
         else:
-            message = f"{names} — noch nicht installiert."
+            message = self.tx("purchase_manual", names=names)
             icon = "mdi:cart-outline"
         send_push(
             self.hass,
             self.notify_service,
             {
-                "title": "Steam: Neu gekauft",
+                "title": self.tx("purchase_title"),
                 "message": message,
-                "data": {"clickAction": self.link, "tag": "steam-neu", "channel": "Steam", "notification_icon": icon},
+                "data": {"clickAction": self.link, "tag": "steam-neu", "channel": self.tx("channel_steam"), "notification_icon": icon},
             },
         )

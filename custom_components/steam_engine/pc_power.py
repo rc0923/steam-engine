@@ -50,6 +50,7 @@ from .const import (
 from .agent_entities import AgentEntities
 from .own_entities import OwnEntities
 from .push import send_push
+from .texts import Texts
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -65,12 +66,12 @@ BOOT_SETTLE = timedelta(minutes=5)  # ignore the login timestamp right after boo
 FRESH_INPUT = timedelta(minutes=3)  # only fresh input counts, not old values after a reconnect
 
 
-def _minutes_text(minutes: int) -> str:
+def _minutes_text(tx: Texts, minutes: int) -> str:
     if minutes == 60:
-        return "einer Stunde"
+        return tx("minutes_one_hour")
     if minutes % 60 == 0:
-        return f"{minutes // 60} Stunden"
-    return f"{minutes} Minuten"
+        return tx("minutes_hours", hours=minutes // 60)
+    return tx("minutes_minutes", minutes=minutes)
 
 
 class PcPower:
@@ -80,6 +81,7 @@ class PcPower:
         self, hass: HomeAssistant, options: dict[str, dict], agent: AgentEntities, own: OwnEntities
     ) -> None:
         self.hass = hass
+        self.tx = Texts(hass)
         self.agent = agent
         self.own = own
         self.notify = options[SECTION_NOTIFY]
@@ -274,9 +276,8 @@ class PcPower:
         _LOGGER.info("Auto off: PC safe since %s, shutting down", self.safe_since)
         self._notify(
             {
-                "title": "Büro-PC",
-                "message": f"Rechner war {idle}+ Min. im Leerlauf, {self.auto_off[CONF_QUIET_MINUTES]} Min. "
-                "ununterbrochen ruhig, kein Download aktiv – wird jetzt heruntergefahren.",
+                "title": self.tx("auto_off_title"),
+                "message": self.tx("auto_off_message", idle=idle, quiet=self.auto_off[CONF_QUIET_MINUTES]),
             }
         )
         self.hass.async_create_task(
@@ -308,15 +309,14 @@ class PcPower:
         _LOGGER.info("Idle prompt: no input since %s", last_input)
         self._notify(
             {
-                "title": "Büro-PC im Leerlauf",
-                "message": f"Computer ist seit {_minutes_text(prompt_minutes)} im Leerlauf. "
-                "Soll er heruntergefahren werden?",
+                "title": self.tx("idle_title"),
+                "message": self.tx("idle_message", duration=_minutes_text(self.tx, prompt_minutes)),
                 "data": {
                     "tag": IDLE_PROMPT_TAG,
-                    "channel": "Büro",
+                    "channel": self.tx("channel_pc"),
                     "notification_icon": "mdi:desktop-tower-monitor",
                     "clickAction": self.notify[CONF_LINK],
-                    "actions": [{"action": "PC_LEERLAUF_AUS", "title": "Herunterfahren"}],
+                    "actions": [{"action": "PC_LEERLAUF_AUS", "title": self.tx("idle_button")}],
                 },
             }
         )
@@ -342,16 +342,15 @@ class PcPower:
             return
         self._notify(
             {
-                "title": "Abschaltautomatik ist noch aus",
-                "message": f"Die automatische Abschaltung des Büro-PCs ist seit über {after} Stunden "
-                "deaktiviert. Download durch? Dann darf sie wieder an.",
+                "title": self.tx("reminder_title"),
+                "message": self.tx("reminder_message", hours=after),
                 "data": {
                     "tag": "pc_abschaltung",
-                    "channel": "Büro",
+                    "channel": self.tx("channel_pc"),
                     "importance": "default",
                     "actions": [
-                        {"action": "PC_AUTOAUS_AN", "title": "Wieder einschalten"},
-                        {"action": "URI", "title": "Ansehen", "uri": self.notify[CONF_LINK]},
+                        {"action": "PC_AUTOAUS_AN", "title": self.tx("reminder_button")},
+                        {"action": "URI", "title": self.tx("button_view"), "uri": self.notify[CONF_LINK]},
                     ],
                 },
             }
@@ -442,19 +441,18 @@ class PcPower:
         steam_busy = self._is(self.own.steam_busy, "on")
         if steam_busy or self._is(self.own.plugin_busy, "on"):
             if steam_busy:
-                reason = "Steam lädt oder installiert gerade"
+                reason = self.tx("lock_steam")
             else:
                 busy = self._state(self.own.plugin_busy)
-                reason = "Belegt: " + ", ".join(busy.attributes.get("busy_by") or [] if busy else [])
+                reason = self.tx("lock_plugin", names=", ".join(busy.attributes.get("busy_by") or [] if busy else []))
             _LOGGER.info("PC switch off refused: %s", reason)
             self._notify(
                 {
-                    "title": "PC bleibt an",
-                    "message": f"{reason} – der Büro-PC wurde nicht heruntergefahren. "
-                    "Zum Erzwingen: Büro → Trotzdem herunterfahren.",
+                    "title": self.tx("lock_title"),
+                    "message": self.tx("lock_message", reason=reason),
                     "data": {
                         "tag": "pc_schutz",
-                        "channel": "Büro",
+                        "channel": self.tx("channel_pc"),
                         "notification_icon": "mdi:shield-lock-outline",
                         "clickAction": self.notify[CONF_LINK],
                     },

@@ -11,8 +11,8 @@ on and off for it.
   idle, and never shuts down while Steam downloads, a game runs or a plugin needs the PC.
 - One settings page in Home Assistant for all wait times.
 
-> **Status: early beta.** It runs on one setup so far. Notification texts are German for now;
-> English ones are planned.
+> **Status: early beta.** It runs on one setup so far. Names and notifications are in English or
+> German, following the language of Home Assistant. The PC agent still reports in German.
 
 ## How it works
 

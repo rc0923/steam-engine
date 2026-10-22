@@ -35,6 +35,7 @@ from .const import (
 from .agent_entities import AgentEntities
 from .own_entities import OwnEntities
 from .push import send_push
+from .texts import Texts
 from .steam_jobs import SteamJobs
 from .steam_progress import SteamProgress
 from .steam_updates import EVENT_CHECK_DONE, SteamUpdates
@@ -55,7 +56,7 @@ TAG_AGENT = "steam_engine_agent"
 TAG_UNINSTALL_ASK = "steam-deinstallieren"
 ACTION_PREFIX = "STEAM_DEINST_"
 ACTION_INSTALL_ALL = "STEAM_ALLE_UPDATEN"
-PHASE_WORDS = {"pruefen": "beim Prüfen ", "uebernehmen": "beim Übernehmen ", "vorbereiten": "beim Vorbereiten "}
+STALL_PHASES = ("pruefen", "uebernehmen", "vorbereiten")  # phases of install.ps1 with their own text
 
 
 def _num(value: Any, default: float) -> float:
@@ -89,6 +90,7 @@ class SteamNotify:
         own: OwnEntities,
     ) -> None:
         self.hass = hass
+        self.tx = Texts(hass)
         self.agent = agent
         self.own = own
         self.progress = progress
@@ -157,7 +159,7 @@ class SteamNotify:
         return None
 
     def _names(self, source: list[dict[str, Any]], appids: Any) -> list[str]:
-        return [self._name(source, i) or f"Spiel {i}" for i in (appids or [])]
+        return [self._name(source, i) or self.tx("game_fallback", appid=i) for i in (appids or [])]
 
     # --- status changes --------------------------------------------------------------------
 
@@ -185,18 +187,18 @@ class SteamNotify:
         new_count = sum(1 for i in jobs if str(i) not in known)
         count = len(names)
         if new_count == 0:
-            title = "Update startet" if count == 1 else f"{count} Updates starten"
+            title = self.tx.n("started_update", count)
         elif new_count == count:
-            title = "Installation startet" if count == 1 else f"{count} Installationen starten"
+            title = self.tx.n("started_install", count)
         else:
-            title = f"{count} Aufträge starten"
+            title = self.tx("started_mixed", count=count)
         self._push(
             {
                 "title": f"Steam: {title}",
                 "message": ", ".join(names),
                 "data": {
                     "tag": TAG_PROGRESS,
-                    "channel": "Steam",
+                    "channel": self.tx("channel_steam"),
                     "notification_icon": "mdi:steam",
                     "progress": 0,
                     "progress_max": 100,
@@ -220,16 +222,16 @@ class SteamNotify:
         is_update = any(str(g.get("appid")) == appid for g in self._library())
         pct = _whole(now_pct)
         count = int(_num(attrs.get("anzahl"), 1))
-        message = f"{'Update' if is_update else 'Installation'} läuft · {pct} %"
+        message = self.tx("progress_update" if is_update else "progress_install", pct=pct)
         if count > 1:
-            message += f" · Spiel {attrs.get('position')} von {count}"
+            message += self.tx("progress_position", position=attrs.get("position"), count=count)
         self._push(
             {
-                "title": self._name(self._name_source(), appid) or f"Spiel {appid}",
+                "title": self._name(self._name_source(), appid) or self.tx("game_fallback", appid=appid),
                 "message": message,
                 "data": {
                     "tag": TAG_PROGRESS,
-                    "channel": "Steam",
+                    "channel": self.tx("channel_steam"),
                     "notification_icon": "mdi:progress-download",
                     "progress": pct,
                     "progress_max": 100,
@@ -250,9 +252,13 @@ class SteamNotify:
         in_client = self._names(source, attrs.get("uebersprungen"))
         no_space_raw = [k for k in (attrs.get("kein_platz") or []) if isinstance(k, dict)]
         no_space = [
-            f"{self._name(source, k.get('appid')) or 'Spiel ' + str(k.get('appid'))} "
-            f"(braucht {_whole(_num(k.get('benoetigt_gb'), 0))} GB, frei {_whole(_num(k.get('frei_gb'), 0))} GB "
-            f"auf {k.get('laufwerk')})"
+            self.tx(
+                "no_space_item",
+                name=self._name(source, k.get("appid")) or self.tx("game_fallback", appid=k.get("appid")),
+                needed=_whole(_num(k.get("benoetigt_gb"), 0)),
+                free=_whole(_num(k.get("frei_gb"), 0)),
+                drive=k.get("laufwerk"),
+            )
             for k in no_space_raw
         ]
         new_ok = self._new_installs(source, ok_ids, attrs)
@@ -260,41 +266,40 @@ class SteamNotify:
         suggest = self._suggest_deletions(library, no_space_raw)
 
         if failed:
-            title = f"{len(failed)} {'Auftrag' if len(failed) == 1 else 'Aufträge'} fehlgeschlagen"
+            title = self.tx.n("done_failed", len(failed))
         elif not ok and no_space:
-            title = "zu wenig Speicher"
+            title = self.tx("done_no_space")
         elif new_ok and not updated:
-            title = "Installation fertig" if len(new_ok) == 1 else f"{len(new_ok)} Installationen fertig"
-        elif not new_ok and len(updated) > 1:
-            title = f"{len(updated)} Updates fertig"
+            title = self.tx.n("done_install", len(new_ok))
         elif not new_ok:
-            title = "Update fertig"
+            title = self.tx.n("done_update", max(len(updated), 1))
         else:
-            title = f"{len(ok)} Aufträge fertig"
+            title = self.tx("done_mixed", count=len(ok))
 
         parts: list[str] = []
         if new_ok:
-            parts.append(f"{', '.join(new_ok)} {'ist' if len(new_ok) == 1 else 'sind'} installiert und spielbereit.")
+            parts.append(self.tx.n("done_installed", len(new_ok), names=", ".join(new_ok)))
         if updated:
-            parts.append(f"{', '.join(updated)} {'ist' if len(updated) == 1 else 'sind'} auf dem neuesten Stand.")
+            parts.append(self.tx.n("done_updated", len(updated), names=", ".join(updated)))
         if failed:
-            parts.append(f"Fehlgeschlagen: {', '.join(failed)}.")
+            parts.append(self.tx("done_failed_list", names=", ".join(failed)))
         if in_client:
-            parts.append(f"Läuft schon im Steam-Client: {', '.join(in_client)}.")
+            parts.append(self.tx("done_in_client", names=", ".join(in_client)))
         if no_space:
-            parts.append(f"Zu wenig Speicher: {', '.join(no_space)}.")
+            parts.append(self.tx("done_no_space_list", items=", ".join(no_space)))
         if suggest:
             listed = []
             for game in suggest:
                 played = str(game.get("zuletzt_gespielt") or "")
-                when = f"zuletzt {played[8:10]}.{played[5:7]}.{played[0:4]}" if played else "nie gespielt"
-                listed.append(f"{game.get('name')} ({_whole(_num(game.get('size_mb'), 0) / 1024)} GB, {when})")
-            parts.append(f"Platz schaffen: {', '.join(listed)}. Knopf tippen = löschen (mit Rückfrage).")
+                when = self.tx("played_last", date=self.tx.date(played)) if played else self.tx("played_never")
+                size = _whole(_num(game.get("size_mb"), 0) / 1024)
+                listed.append(self.tx("suggest_item", name=game.get("name"), size=size, played=when))
+            parts.append(self.tx("suggest", items=", ".join(listed)))
 
         if suggest:
             actions = [{"action": f"STEAM_DEINST_FRAGE_{g.get('appid')}", "title": g.get("name")} for g in suggest]
         else:
-            actions = [{"action": "URI", "title": "Ansehen", "uri": self.link}]
+            actions = [{"action": "URI", "title": self.tx("button_view"), "uri": self.link}]
         if failed:
             icon = "mdi:alert-circle"
         elif no_space:
@@ -304,10 +309,10 @@ class SteamNotify:
         self._push(
             {
                 "title": f"Steam: {title}",
-                "message": " ".join(parts) if parts else "Alle Aufträge abgearbeitet.",
+                "message": " ".join(parts) if parts else self.tx("done_all"),
                 "data": {
                     "tag": TAG_PROGRESS,
-                    "channel": "Steam",
+                    "channel": self.tx("channel_steam"),
                     "notification_icon": icon,
                     "sticky": False,
                     "clickAction": self.link,
@@ -332,7 +337,9 @@ class SteamNotify:
                 is_new = bool(entries) and entries[0].get("art") == "installiert"
             if is_new:
                 names.append(
-                    self._name(source, appid) or (entries[0].get("name") if entries else "") or f"Spiel {appid}"
+                    self._name(source, appid)
+                    or (entries[0].get("name") if entries else "")
+                    or self.tx("game_fallback", appid=appid)
                 )
         return names
 
@@ -356,14 +363,14 @@ class SteamNotify:
         """Remove the progress bar and say which games are still open."""
         self._clear(TAG_PROGRESS)
         open_ids = self.jobs.job
-        message = "Der Steam-Auftrag wurde unterbrochen (Rechner war aus oder das Skript wurde beendet)."
+        message = self.tx("aborted_message")
         if open_ids:
-            message += f" Noch offen: {', '.join(open_ids)}. Zum Fortsetzen den Steam-Auftrag erneut auslösen."
+            message += self.tx("aborted_open", ids=", ".join(open_ids))
         self._push(
             {
-                "title": "Steam-Download abgebrochen",
+                "title": self.tx("aborted_title"),
                 "message": message,
-                "data": {"tag": TAG_STALLED, "channel": "Steam", "importance": "default"},
+                "data": {"tag": TAG_STALLED, "channel": self.tx("channel_steam"), "importance": "default"},
             }
         )
 
@@ -391,28 +398,24 @@ class SteamNotify:
             pct: Any = _whole(_num(attrs.get("phase_prozent"), 0))
         else:
             pct = self.progress.percent
-        package = f"Paket {attrs.get('position')} von {attrs.get('anzahl')}"
+        package = self.tx("stall_package", position=attrs.get("position"), count=attrs.get("anzahl"))
         if silent > 10:
-            title = "Steam meldet sich nicht mehr"
-            message = (
-                f"Das Melde-Skript auf dem Rechner schickt seit {silent} Minuten nichts mehr. "
-                f"Zuletzt: {pct} % ({package}). Steam-Auftrag neu ausloesen?"
-            )
+            title = self.tx("silent_title")
+            message = self.tx("silent_message", minutes=silent, pct=pct, package=package)
         else:
-            title = "Steam-Download haengt"
+            title = self.tx("stalled_title")
             rest = _whole((BUSY_STALL_LIMIT.total_seconds() - stalled) / 60)
-            message = f"Seit {_whole(stalled / 60)} Minuten {PHASE_WORDS.get(phase, '')}bei {pct} % ({package}). "
-            message += (
-                f"Der Rechner bleibt noch {rest} Minuten an."
-                if rest > 0
-                else "Die Abschaltautomatik ist jetzt wieder frei."
+            phase_text = self.tx(f"stalled_phase_{phase}") if phase in STALL_PHASES else ""
+            message = self.tx(
+                "stalled_message", minutes=_whole(stalled / 60), phase=phase_text, pct=pct, package=package
             )
+            message += self.tx("stalled_rest", minutes=rest) if rest > 0 else self.tx("stalled_free")
         _LOGGER.info("Steam download stalled for %s s (status silent %s min)", stalled, silent)
         self._push(
             {
                 "title": title,
                 "message": message,
-                "data": {"tag": TAG_STALLED, "channel": "Steam", "importance": "default"},
+                "data": {"tag": TAG_STALLED, "channel": self.tx("channel_steam"), "importance": "default"},
             }
         )
 
@@ -431,19 +434,19 @@ class SteamNotify:
         ok = data.get("ergebnis") == "ok"
         name = data.get("name") or data.get("appid")
         if ok:
-            message = f"{name} wurde entfernt."
+            message = self.tx("uninstalled_message", name=name)
             if data.get("frei_gb") is not None:
-                message += f" Frei auf dem Laufwerk: {data.get('frei_gb')} GB."
+                message += self.tx("uninstalled_free", free=data.get("frei_gb"))
         else:
             message = f"{name}: {data.get('grund')}"
         self._push(
             {
-                "title": "Steam: Deinstalliert" if ok else "Steam: Deinstallation fehlgeschlagen",
+                "title": self.tx("uninstalled_title" if ok else "uninstall_failed_title"),
                 "message": message,
                 "data": {
                     "clickAction": self.link,
                     "tag": "steam-deinstallation",
-                    "channel": "Steam",
+                    "channel": self.tx("channel_steam"),
                     "notification_icon": "mdi:delete-outline" if ok else "mdi:delete-alert-outline",
                 },
             }
@@ -462,20 +465,20 @@ class SteamNotify:
         appid = action.rsplit("_", 1)[-1]
         if action.startswith(f"{ACTION_PREFIX}FRAGE_"):
             game = next((g for g in self._library() if str(g.get("appid")) == appid), {})
-            message = str(game.get("name") or f"Spiel {appid}")
+            message = str(game.get("name") or self.tx("game_fallback", appid=appid))
             if "size_mb" in game:
                 message += f" ({_whole(_num(game.get('size_mb'), 0) / 1024)} GB)"
             self._push(
                 {
-                    "title": "Wirklich deinstallieren?",
-                    "message": f"{message} wird vom Büro-PC gelöscht.",
+                    "title": self.tx("uninstall_ask_title"),
+                    "message": self.tx("uninstall_ask_message", game=message),
                     "data": {
                         "tag": TAG_UNINSTALL_ASK,
-                        "channel": "Steam",
+                        "channel": self.tx("channel_steam"),
                         "notification_icon": "mdi:delete-alert",
                         "actions": [
-                            {"action": f"{ACTION_PREFIX}JA_{appid}", "title": "Ja, löschen"},
-                            {"action": f"{ACTION_PREFIX}NEIN_0", "title": "Abbrechen"},
+                            {"action": f"{ACTION_PREFIX}JA_{appid}", "title": self.tx("uninstall_yes")},
+                            {"action": f"{ACTION_PREFIX}NEIN_0", "title": self.tx("uninstall_no")},
                         ],
                     },
                 }
@@ -495,11 +498,11 @@ class SteamNotify:
             await self.hass.services.async_call(DOMAIN, "install", {"appid": ",".join(ids)}, blocking=True)
         self._push(
             {
-                "title": "Steam legt los",
-                "message": f"{len(ids)} Update(s) in der Warteschlange.",
+                "title": self.tx("install_all_title"),
+                "message": self.tx("install_all_message", count=len(ids)),
                 "data": {
                     "tag": TAG_PROGRESS,
-                    "channel": "Steam",
+                    "channel": self.tx("channel_steam"),
                     "clickAction": self.link,
                     "notification_icon": "mdi:steam",
                 },
@@ -534,13 +537,11 @@ class SteamNotify:
         _LOGGER.info("Steam agent silent while the PC is on (since %s)", since)
         self._push(
             {
-                "title": "Steam Engine meldet sich nicht",
-                "message": "Der Büro-PC läuft, aber der Steam-Agent schickt nichts. Steam-Aufträge "
-                "und der Download-Schutz beim Abschalten sind eingeschränkt. Aufgabe „SteamAgent“ "
-                "in der Aufgabenplanung prüfen.",
+                "title": self.tx("agent_silent_title"),
+                "message": self.tx("agent_silent_message"),
                 "data": {
                     "tag": TAG_AGENT,
-                    "channel": "Steam",
+                    "channel": self.tx("channel_steam"),
                     "notification_icon": "mdi:lan-disconnect",
                     "clickAction": self.agent_link,
                 },
@@ -577,18 +578,18 @@ class SteamNotify:
                 return
             message = ", ".join(str(g.get("name")) for g in rest)
             if auto_games:
-                message += f" · {len(auto_games)} läuft automatisch"
+                message += self.tx("updates_auto", count=len(auto_games))
             self._push(
                 {
-                    "title": f"{len(rest)} Steam-Update{'' if len(rest) == 1 else 's'}",
+                    "title": self.tx.n("updates_title", len(rest)),
                     "message": message,
                     "data": {
                         "clickAction": self.link,
                         "tag": TAG_PROGRESS,
-                        "channel": "Steam",
+                        "channel": self.tx("channel_steam"),
                         "actions": [
-                            {"action": "STEAM_ALLE_UPDATEN", "title": "Alle installieren"},
-                            {"action": "URI", "title": "Ansehen", "uri": self.link},
+                            {"action": "STEAM_ALLE_UPDATEN", "title": self.tx("updates_install_all")},
+                            {"action": "URI", "title": self.tx("button_view"), "uri": self.link},
                         ],
                     },
                 }

@@ -37,6 +37,7 @@ from .const import (
 from .pc_power import PcPower
 from .agent_entities import AgentEntities
 from .push import send_push
+from .texts import Texts
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -66,6 +67,7 @@ class SteamJobs:
 
     def __init__(self, hass: HomeAssistant, options: dict[str, dict], power: PcPower, agent: AgentEntities) -> None:
         self.hass = hass
+        self.tx = Texts(hass)
         self.agent = agent
         self.power = power
         self.notify_service: str = options[SECTION_NOTIFY][CONF_NOTIFY_SERVICE]
@@ -266,12 +268,12 @@ class SteamJobs:
                 self.hass,
                 self.notify_service,
                 {
-                    "title": "Steam: Deinstallation fehlgeschlagen",
-                    "message": "Der Steam-Agent auf dem Büro-PC ist nicht erreichbar.",
+                    "title": self.tx("uninstall_failed_title"),
+                    "message": self.tx("agent_unreachable"),
                     "data": {
                         "clickAction": self.link,
                         "tag": "steam-deinstallation",
-                        "channel": "Steam",
+                        "channel": self.tx("channel_steam"),
                         "notification_icon": "mdi:delete-alert-outline",
                     },
                 },
