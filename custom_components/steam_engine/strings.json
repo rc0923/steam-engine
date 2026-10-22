@@ -1,0 +1,250 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Steam Engine",
+        "description": "All Steam Engine settings. You can change them later under Configure.",
+        "sections": {
+          "pc": {
+            "name": "Office PC",
+            "data": {
+              "reachable_entity": "PC reachable",
+              "wake_entity": "Turn on with"
+            },
+            "data_description": {
+              "reachable_entity": "Binary sensor that is on while the PC is running, e.g. a Ping sensor.",
+              "wake_entity": "Button, switch or script that turns the PC on (Wake-on-LAN, smart plug, relay)."
+            }
+          },
+          "notify": {
+            "name": "Notifications",
+            "data": {
+              "notify_service": "Push to",
+              "link": "Link on tap"
+            },
+            "data_description": {
+              "notify_service": "Companion app notify service (notify.<name>).",
+              "link": "Dashboard path opened when the push is tapped."
+            }
+          },
+          "auto_off": {
+            "name": "Automatic shutdown (PC woken by an automation)",
+            "data": {
+              "idle_minutes": "Idle without mouse/keyboard",
+              "quiet_minutes": "Then stay quiet for",
+              "min_after_wake_minutes": "Not earlier than after wake",
+              "network_limit_kbs": "Network counts as quiet below"
+            },
+            "data_description": {
+              "idle_minutes": "From then on the PC is safe to shut down (if Steam is not downloading, no game runs and no plugin keeps it busy).",
+              "quiet_minutes": "It must stay safe this long without interruption before it shuts down.",
+              "min_after_wake_minutes": "Minimum runtime after waking.",
+              "network_limit_kbs": "More network traffic counts as use."
+            }
+          },
+          "idle_prompt": {
+            "name": "Idle prompt (PC switched on by hand)",
+            "data": {
+              "prompt_after_minutes": "Ask after idle of",
+              "after_download_minutes": "Wait after a download",
+              "after_game_minutes": "Wait after a game"
+            },
+            "data_description": {
+              "prompt_after_minutes": "Push with a shutdown button when mouse/keyboard were not used this long.",
+              "after_download_minutes": "Ask only this long after a Steam download ended.",
+              "after_game_minutes": "A running game counts as use (idle time does not see controllers)."
+            }
+          },
+          "reminder": {
+            "name": "Reminder while automatic shutdown is off",
+            "data": {
+              "after_hours": "Remind when off for",
+              "every_hours": "Repeat every"
+            },
+            "data_description": {
+              "after_hours": "Refers to the switch for automatic PC shutdown.",
+              "every_hours": "Checked on the full hour."
+            }
+          },
+          "steam": {
+            "name": "Steam",
+            "data": {
+              "check_every_hours": "Check every",
+              "stalled_minutes": "Download stalled after",
+              "link": "Link on tap",
+              "api_key": "Steam Web API key",
+              "steam_id": "Steam ID"
+            },
+            "data_description": {
+              "check_every_hours": "Compares the installed games with the public build on Steam (the PC stays off). Also after every Steam download.",
+              "stalled_minutes": "A push comes when a running Steam job shows no progress this long (checked every 10 min, at most every 30 min).",
+              "link": "Dashboard path opened when a Steam push is tapped.",
+              "api_key": "Key from steamcommunity.com/dev/apikey. Used to list your owned games (not installed, new purchases).",
+              "steam_id": "SteamID64 of your account (17 digits, starts with 7656)."
+            }
+          }
+        }
+      }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Steam Engine",
+        "description": "All Steam Engine settings. You can change them later under Configure.",
+        "sections": {
+          "pc": {
+            "name": "Office PC",
+            "data": {
+              "reachable_entity": "PC reachable",
+              "wake_entity": "Turn on with"
+            },
+            "data_description": {
+              "reachable_entity": "Binary sensor that is on while the PC is running, e.g. a Ping sensor.",
+              "wake_entity": "Button, switch or script that turns the PC on (Wake-on-LAN, smart plug, relay)."
+            }
+          },
+          "notify": {
+            "name": "Notifications",
+            "data": {
+              "notify_service": "Push to",
+              "link": "Link on tap"
+            },
+            "data_description": {
+              "notify_service": "Companion app notify service (notify.<name>).",
+              "link": "Dashboard path opened when the push is tapped."
+            }
+          },
+          "auto_off": {
+            "name": "Automatic shutdown (PC woken by an automation)",
+            "data": {
+              "idle_minutes": "Idle without mouse/keyboard",
+              "quiet_minutes": "Then stay quiet for",
+              "min_after_wake_minutes": "Not earlier than after wake",
+              "network_limit_kbs": "Network counts as quiet below"
+            },
+            "data_description": {
+              "idle_minutes": "From then on the PC is safe to shut down (if Steam is not downloading, no game runs and no plugin keeps it busy).",
+              "quiet_minutes": "It must stay safe this long without interruption before it shuts down.",
+              "min_after_wake_minutes": "Minimum runtime after waking.",
+              "network_limit_kbs": "More network traffic counts as use."
+            }
+          },
+          "idle_prompt": {
+            "name": "Idle prompt (PC switched on by hand)",
+            "data": {
+              "prompt_after_minutes": "Ask after idle of",
+              "after_download_minutes": "Wait after a download",
+              "after_game_minutes": "Wait after a game"
+            },
+            "data_description": {
+              "prompt_after_minutes": "Push with a shutdown button when mouse/keyboard were not used this long.",
+              "after_download_minutes": "Ask only this long after a Steam download ended.",
+              "after_game_minutes": "A running game counts as use (idle time does not see controllers)."
+            }
+          },
+          "reminder": {
+            "name": "Reminder while automatic shutdown is off",
+            "data": {
+              "after_hours": "Remind when off for",
+              "every_hours": "Repeat every"
+            },
+            "data_description": {
+              "after_hours": "Refers to the switch for automatic PC shutdown.",
+              "every_hours": "Checked on the full hour."
+            }
+          },
+          "steam": {
+            "name": "Steam",
+            "data": {
+              "check_every_hours": "Check every",
+              "stalled_minutes": "Download stalled after",
+              "link": "Link on tap",
+              "api_key": "Steam Web API key",
+              "steam_id": "Steam ID"
+            },
+            "data_description": {
+              "check_every_hours": "Compares the installed games with the public build on Steam (the PC stays off). Also after every Steam download.",
+              "stalled_minutes": "A push comes when a running Steam job shows no progress this long (checked every 10 min, at most every 30 min).",
+              "link": "Dashboard path opened when a Steam push is tapped.",
+              "api_key": "Key from steamcommunity.com/dev/apikey. Used to list your owned games (not installed, new purchases).",
+              "steam_id": "SteamID64 of your account (17 digits, starts with 7656)."
+            }
+          }
+        }
+      }
+    }
+  },
+  "services": {
+    "pc_wake": {
+      "name": "Wake PC",
+      "description": "Wakes the PC if it is off (marks it as woken by an automation, which allows the automatic shutdown) and waits until the Steam agent is ready. Response: woken, ready.",
+      "fields": {
+        "wait_for_entity": {
+          "name": "Also wait for",
+          "description": "Entity that must have a value before the service returns."
+        },
+        "wait_for_state": {
+          "name": "Required state",
+          "description": "If set, wait until the entity has exactly this state (e.g. on)."
+        },
+        "timeout_minutes": {
+          "name": "Maximum wait",
+          "description": "Minutes to wait at most."
+        }
+      }
+    },
+    "pc_shutdown_when_idle": {
+      "name": "Shut down PC when free",
+      "description": "Only for a PC an automation woke: waits until Steam, games and plugins are done and then shuts it down. Without a response variable the caller does not wait. Response: shutdown, reason.",
+      "fields": {
+        "max_wait_hours": {
+          "name": "Maximum wait",
+          "description": "Hours to wait at most."
+        }
+      }
+    },
+    "check_updates": {
+      "name": "Check Steam updates",
+      "description": "Compares the installed games with the public builds on api.steamcmd.net. Response: games (outdated), skipped."
+    },
+    "install": {
+      "name": "Install or update game",
+      "description": "Hands the game to the Steam agent, waking the PC if needed. While a job runs it waits in the queue. Without a response variable the caller does not wait. Response: queued, sent, woken.",
+      "fields": {
+        "appid": {
+          "name": "App ID",
+          "description": "Steam app ID, several separated by commas."
+        }
+      }
+    },
+    "uninstall": {
+      "name": "Uninstall game",
+      "description": "Uninstalls the game on the PC through the Steam agent, waking the PC if needed. Response: sent, reason.",
+      "fields": {
+        "appid": {
+          "name": "App ID",
+          "description": "Steam app ID."
+        }
+      }
+    },
+    "check_owned": {
+      "name": "Check owned games",
+      "description": "Compares the owned games (Steam Web API) with the installed ones and reports new purchases. Response: games (not installed), new, skipped."
+    },
+    "set_auto_update": {
+      "name": "Automatic updates for a game",
+      "description": "Switches automatic updates for one game on or off. Without enabled it toggles. Response: appid, auto_update.",
+      "fields": {
+        "appid": {
+          "name": "App ID",
+          "description": "Steam app ID."
+        },
+        "enabled": {
+          "name": "On",
+          "description": "On or off; leave out to toggle."
+        }
+      }
+    }
+  }
+}

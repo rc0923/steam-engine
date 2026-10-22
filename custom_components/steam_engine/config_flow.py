@@ -1,0 +1,216 @@
+"""Config and options flow for Steam Engine: one settings page for everything."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import voluptuous as vol
+
+from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlow
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.data_entry_flow import section
+from homeassistant.helpers.selector import (
+    EntitySelector,
+    EntitySelectorConfig,
+    NumberSelector,
+    NumberSelectorConfig,
+    NumberSelectorMode,
+    SelectSelector,
+    SelectSelectorConfig,
+    SelectSelectorMode,
+    TextSelector,
+    TextSelectorConfig,
+    TextSelectorType,
+)
+
+from .const import (
+    CONF_AFTER_DOWNLOAD_MINUTES,
+    CONF_API_KEY,
+    CONF_AFTER_GAME_MINUTES,
+    CONF_CHECK_EVERY_HOURS,
+    CONF_IDLE_MINUTES,
+    CONF_LINK,
+    CONF_MIN_AFTER_WAKE_MINUTES,
+    CONF_NETWORK_LIMIT_KBS,
+    CONF_NOTIFY_SERVICE,
+    CONF_PROMPT_AFTER_MINUTES,
+    CONF_QUIET_MINUTES,
+    CONF_REMINDER_AFTER_HOURS,
+    CONF_REMINDER_EVERY_HOURS,
+    CONF_STALLED_MINUTES,
+    CONF_STEAM_ID,
+    CONF_STEAM_LINK,
+    CONF_REACHABLE_ENTITY,
+    CONF_WAKE_ENTITY,
+    DEFAULT_OPTIONS,
+    DOMAIN,
+    SECTION_AUTO_OFF,
+    SECTION_IDLE_PROMPT,
+    SECTION_NOTIFY,
+    SECTION_PC,
+    SECTION_REMINDER,
+    SECTION_STEAM,
+    WAKE_ACTIONS,
+    merged_options,
+)
+
+
+def _number(minimum: int, maximum: int, unit: str) -> NumberSelector:
+    return NumberSelector(
+        NumberSelectorConfig(
+            min=minimum, max=maximum, step=1, unit_of_measurement=unit, mode=NumberSelectorMode.BOX
+        )
+    )
+
+
+def _notify_services(hass: HomeAssistant, current: str) -> list[str]:
+    """Mobile app notify services, plus the current value if it is something else."""
+    services = sorted(s for s in hass.services.async_services_for_domain("notify") if s.startswith("mobile_app_"))
+    if current and current not in services:
+        services.insert(0, current)
+    return services
+
+
+def _entity(key: str, current: str, domains: list[str]) -> tuple[vol.Optional, EntitySelector]:
+    """Optional entity field; an empty value is shown as empty, not as an invalid default."""
+    marker = vol.Optional(key, description={"suggested_value": current}) if current else vol.Optional(key)
+    return marker, EntitySelector(EntitySelectorConfig(domain=domains))
+
+
+def _schema(hass: HomeAssistant, opts: dict[str, dict]) -> vol.Schema:
+    pc = opts[SECTION_PC]
+    notify = opts[SECTION_NOTIFY]
+    auto_off = opts[SECTION_AUTO_OFF]
+    prompt = opts[SECTION_IDLE_PROMPT]
+    reminder = opts[SECTION_REMINDER]
+    steam = opts[SECTION_STEAM]
+    minutes = "min"
+    return vol.Schema(
+        {
+            vol.Required(SECTION_PC): section(
+                vol.Schema(
+                    dict(
+                        [
+                            _entity(CONF_REACHABLE_ENTITY, pc[CONF_REACHABLE_ENTITY], ["binary_sensor"]),
+                            _entity(CONF_WAKE_ENTITY, pc[CONF_WAKE_ENTITY], sorted(WAKE_ACTIONS)),
+                        ]
+                    )
+                ),
+                {"collapsed": False},
+            ),
+            vol.Required(SECTION_NOTIFY): section(
+                vol.Schema(
+                    {
+                        vol.Required(CONF_NOTIFY_SERVICE, default=notify[CONF_NOTIFY_SERVICE]): SelectSelector(
+                            SelectSelectorConfig(
+                                options=_notify_services(hass, notify[CONF_NOTIFY_SERVICE]),
+                                mode=SelectSelectorMode.DROPDOWN,
+                                custom_value=True,
+                            )
+                        ),
+                        vol.Optional(CONF_LINK, default=notify[CONF_LINK]): TextSelector(),
+                    }
+                ),
+                {"collapsed": False},
+            ),
+            vol.Required(SECTION_AUTO_OFF): section(
+                vol.Schema(
+                    {
+                        vol.Required(CONF_IDLE_MINUTES, default=auto_off[CONF_IDLE_MINUTES]): _number(1, 600, minutes),
+                        vol.Required(CONF_QUIET_MINUTES, default=auto_off[CONF_QUIET_MINUTES]): _number(0, 600, minutes),
+                        vol.Required(
+                            CONF_MIN_AFTER_WAKE_MINUTES, default=auto_off[CONF_MIN_AFTER_WAKE_MINUTES]
+                        ): _number(0, 600, minutes),
+                        vol.Required(
+                            CONF_NETWORK_LIMIT_KBS, default=auto_off[CONF_NETWORK_LIMIT_KBS]
+                        ): _number(1, 100000, "kB/s"),
+                    }
+                ),
+                {"collapsed": False},
+            ),
+            vol.Required(SECTION_IDLE_PROMPT): section(
+                vol.Schema(
+                    {
+                        vol.Required(
+                            CONF_PROMPT_AFTER_MINUTES, default=prompt[CONF_PROMPT_AFTER_MINUTES]
+                        ): _number(1, 1440, minutes),
+                        vol.Required(
+                            CONF_AFTER_DOWNLOAD_MINUTES, default=prompt[CONF_AFTER_DOWNLOAD_MINUTES]
+                        ): _number(0, 600, minutes),
+                        vol.Required(
+                            CONF_AFTER_GAME_MINUTES, default=prompt[CONF_AFTER_GAME_MINUTES]
+                        ): _number(0, 600, minutes),
+                    }
+                ),
+                {"collapsed": False},
+            ),
+            vol.Required(SECTION_REMINDER): section(
+                vol.Schema(
+                    {
+                        vol.Required(
+                            CONF_REMINDER_AFTER_HOURS, default=reminder[CONF_REMINDER_AFTER_HOURS]
+                        ): _number(1, 168, "h"),
+                        vol.Required(
+                            CONF_REMINDER_EVERY_HOURS, default=reminder[CONF_REMINDER_EVERY_HOURS]
+                        ): _number(1, 24, "h"),
+                    }
+                ),
+                {"collapsed": True},
+            ),
+            vol.Required(SECTION_STEAM): section(
+                vol.Schema(
+                    {
+                        vol.Required(
+                            CONF_CHECK_EVERY_HOURS, default=steam[CONF_CHECK_EVERY_HOURS]
+                        ): _number(1, 24, "h"),
+                        vol.Required(
+                            CONF_STALLED_MINUTES, default=steam[CONF_STALLED_MINUTES]
+                        ): _number(5, 180, minutes),
+                        vol.Optional(CONF_STEAM_LINK, default=steam[CONF_STEAM_LINK]): TextSelector(),
+                        vol.Optional(CONF_API_KEY, default=steam[CONF_API_KEY]): TextSelector(
+                            TextSelectorConfig(type=TextSelectorType.PASSWORD)
+                        ),
+                        vol.Optional(CONF_STEAM_ID, default=steam[CONF_STEAM_ID]): TextSelector(),
+                    }
+                ),
+                {"collapsed": False},
+            ),
+        }
+    )
+
+
+def _clean(user_input: dict[str, Any]) -> dict[str, dict]:
+    """Number selectors return floats; store whole numbers."""
+    result: dict[str, dict] = {}
+    for sec, values in user_input.items():
+        result[sec] = {
+            key: int(value) if isinstance(value, float) else value for key, value in (values or {}).items()
+        }
+    return merged_options(result)
+
+
+class SteamEngineConfigFlow(ConfigFlow, domain=DOMAIN):
+    """Set up Steam Engine. Settings live in the options (Configure)."""
+
+    VERSION = 1
+
+    async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        if user_input is not None:
+            return self.async_create_entry(title="Steam Engine", data={}, options=_clean(user_input))
+        return self.async_show_form(step_id="user", data_schema=_schema(self.hass, merged_options(DEFAULT_OPTIONS)))
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
+        return SteamEngineOptionsFlow()
+
+
+class SteamEngineOptionsFlow(OptionsFlow):
+    """The settings page."""
+
+    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        if user_input is not None:
+            return self.async_create_entry(data=_clean(user_input))
+        return self.async_show_form(
+            step_id="init", data_schema=_schema(self.hass, merged_options(dict(self.config_entry.options)))
+        )

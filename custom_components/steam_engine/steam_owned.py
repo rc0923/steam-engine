@@ -1,0 +1,201 @@
+"""Owned Steam games (step 13h): which bought games are not installed, and new purchases.
+
+Replaces rest_command.steam_besitz, the template sensor steam_nicht_installiert (same entity ID,
+now from sensor.py), script.steam_besitz_pruefen (removed in step 13i3, use the
+service check_owned) and the automations "gekaufte Spiele stündlich abgleichen", "Neukäufe melden" and
+"nach Bibliotheks-Änderung abgleichen". The PC stays off: the Steam Web API answers for the
+account. Like before, free games that were never played are not part of the answer.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable
+from datetime import datetime
+import logging
+from typing import Any
+
+import aiohttp
+
+from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.event import async_track_state_change_event, async_track_time_change
+
+from .const import (
+    CONF_API_KEY,
+    CONF_NOTIFY_SERVICE,
+    CONF_STEAM_ID,
+    CONF_STEAM_LINK,
+    DOMAIN,
+    ENTITY_AUTO_INSTALL_PURCHASES,
+    SECTION_NOTIFY,
+    SECTION_STEAM,
+)
+from .agent_entities import AgentEntities
+from .push import send_push
+
+_LOGGER = logging.getLogger(__name__)
+
+OWNED_URL = "https://api.steampowered.com/IPlayerService/GetOwnedGames/v1/"
+REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=30)
+
+
+class SteamOwned:
+    """Compares the owned games with the installed ones."""
+
+    def __init__(self, hass: HomeAssistant, options: dict[str, dict], agent: AgentEntities) -> None:
+        self.hass = hass
+        self.agent = agent
+        self.api_key: str = (options[SECTION_STEAM].get(CONF_API_KEY) or "").strip()
+        self.steam_id: str = (options[SECTION_STEAM].get(CONF_STEAM_ID) or "").strip()
+        self.notify_service: str = options[SECTION_NOTIFY][CONF_NOTIFY_SERVICE]
+        self.link: str = options[SECTION_STEAM][CONF_STEAM_LINK]
+        self._unsubs: list[CALLBACK_TYPE] = []
+        self._listeners: list[Callable[[], None]] = []
+        self._lock = asyncio.Lock()
+        self._again = False
+        # Public state for the sensor
+        self.missing: list[dict[str, str]] = []  # owned, not installed: [{appid, name}] by name
+        self.owned: list[str] = []
+        self.new: list[str] = []
+
+    # --- lifecycle -------------------------------------------------------------------------
+
+    @callback
+    def async_start(self) -> None:
+        self._unsubs.append(async_track_time_change(self.hass, self._on_full_hour, minute=0, second=0))
+        self._unsubs.append(async_track_state_change_event(self.hass, [self.agent.library], self._on_library))
+
+    @callback
+    def async_stop(self) -> None:
+        for unsub in self._unsubs:
+            unsub()
+        self._unsubs.clear()
+
+    @callback
+    def async_add_listener(self, listener: Callable[[], None]) -> CALLBACK_TYPE:
+        self._listeners.append(listener)
+
+        @callback
+        def remove() -> None:
+            self._listeners.remove(listener)
+
+        return remove
+
+    @callback
+    def _changed(self) -> None:
+        for listener in list(self._listeners):
+            listener()
+
+    @callback
+    def restore(self, missing: list[dict[str, str]] | None, owned: list[str] | None) -> None:
+        """Take over the last known result after a restart (from the sensor's restore state)."""
+        if missing is not None and not self.missing:
+            self.missing = missing
+        if owned is not None and not self.owned:
+            self.owned = owned
+        self._changed()
+
+    # --- triggers --------------------------------------------------------------------------
+
+    def _installed(self) -> set[str]:
+        state = self.hass.states.get(self.agent.library)
+        games = state.attributes.get("games") if state is not None else None
+        if not isinstance(games, list):
+            return set()
+        return {str(g.get("appid")) for g in games if isinstance(g, dict)}
+
+    @callback
+    def _on_full_hour(self, _now: datetime) -> None:
+        self.hass.async_create_background_task(self.async_check(), "steam_engine owned check")
+
+    @callback
+    def _on_library(self, event: Event) -> None:
+        """The PC reported a changed library (e.g. uninstalled in the Steam client): compare at once."""
+        old, new = event.data["old_state"], event.data["new_state"]
+        if old is None or new is None or new.state in (STATE_UNKNOWN, STATE_UNAVAILABLE):
+            return
+        if old.attributes.get("games") == new.attributes.get("games"):
+            return
+        self.hass.async_create_background_task(self.async_check(), "steam_engine owned check")
+
+    # --- the check -------------------------------------------------------------------------
+
+    async def async_check(self) -> dict[str, Any]:
+        """Ask Steam for the owned games. A check asked for while one runs follows right after."""
+        if self._lock.locked():
+            self._again = True
+            return {"games": self.missing, "new": [], "skipped": True}
+        async with self._lock:
+            result = await self._check()
+            while self._again:
+                self._again = False
+                result = await self._check()
+            return result
+
+    async def _check(self) -> dict[str, Any]:
+        installed = self._installed()
+        if not installed:
+            return {"games": self.missing, "new": [], "skipped": True}  # library of the PC not known yet
+        if not self.api_key or not self.steam_id:
+            _LOGGER.warning("Steam API key or Steam ID missing (settings page), owned games not checked")
+            return {"games": self.missing, "new": [], "skipped": True}
+        owned_games = await self._fetch()
+        if owned_games is None:
+            return {"games": self.missing, "new": [], "skipped": True}
+        owned = [str(g.get("appid")) for g in owned_games if isinstance(g, dict)]
+        missing = sorted(
+            (
+                {"appid": str(g.get("appid")), "name": g.get("name") or f"App {g.get('appid')}"}
+                for g in owned_games
+                if isinstance(g, dict) and str(g.get("appid")) not in installed
+            ),
+            key=lambda g: g["name"].lower(),  # like the former Jinja sort (not case sensitive)
+        )
+        # New = not owned before. Uninstalled games were owned already and do not count; on the
+        # very first check (nothing known) it stays quiet.
+        before = set(self.owned)
+        new = [g["appid"] for g in missing if g["appid"] not in before] if before else []
+        self.missing, self.owned, self.new = missing, owned, new
+        self._changed()
+        _LOGGER.info("Owned games: %s, not installed %s, new %s", len(owned), len(missing), new)
+        if new:
+            await self._report_purchases(new)
+        return {"games": missing, "new": new, "skipped": False}
+
+    async def _fetch(self) -> list[dict[str, Any]] | None:
+        params = {"key": self.api_key, "steamid": self.steam_id, "include_appinfo": "1", "format": "json"}
+        session = async_get_clientsession(self.hass)
+        try:
+            async with session.get(OWNED_URL, params=params, timeout=REQUEST_TIMEOUT) as response:
+                if response.status != 200:
+                    _LOGGER.warning("Steam Web API answered %s for the owned games", response.status)
+                    return None
+                data = await response.json(content_type=None)
+        except (aiohttp.ClientError, TimeoutError, ValueError) as err:
+            _LOGGER.warning("Steam Web API not reachable: %s", err)
+            return None
+        games = (data.get("response") or {}).get("games") if isinstance(data, dict) else None
+        return games if isinstance(games, list) else None
+
+    async def _report_purchases(self, new: list[str]) -> None:
+        """New purchases that are not installed. With the switch on, they are installed at once."""
+        names = ", ".join(g["name"] for g in self.missing if g["appid"] in new)
+        auto = self.hass.states.get(ENTITY_AUTO_INSTALL_PURCHASES)
+        if auto is not None and auto.state == "on":
+            await self.hass.services.async_call(DOMAIN, "install", {"appid": ",".join(new)}, blocking=True)
+            message = f"{names} wird automatisch installiert. Der Rechner wird dafür bei Bedarf eingeschaltet."
+            icon = "mdi:cart-arrow-down"
+        else:
+            message = f"{names} — noch nicht installiert."
+            icon = "mdi:cart-outline"
+        send_push(
+            self.hass,
+            self.notify_service,
+            {
+                "title": "Steam: Neu gekauft",
+                "message": message,
+                "data": {"clickAction": self.link, "tag": "steam-neu", "channel": "Steam", "notification_icon": icon},
+            },
+        )

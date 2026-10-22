@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.vscode/
+.idea/
+.claude/
+
+# Local settings and credentials of the PC side, never commit
+*.local.psd1
+mqtt_credentials.txt
+steam_login.txt

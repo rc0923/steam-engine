@@ -1,0 +1,250 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Steam Engine",
+        "description": "Alle Einstellungen der Steam Engine. Später jederzeit unter Konfigurieren änderbar.",
+        "sections": {
+          "pc": {
+            "name": "Büro-PC",
+            "data": {
+              "reachable_entity": "PC erreichbar",
+              "wake_entity": "Einschalten mit"
+            },
+            "data_description": {
+              "reachable_entity": "Binärsensor, der an ist, solange der PC läuft, z. B. ein Ping-Sensor.",
+              "wake_entity": "Knopf, Schalter oder Skript, der den PC einschaltet (Wake-on-LAN, Steckdose, Relais)."
+            }
+          },
+          "notify": {
+            "name": "Benachrichtigung",
+            "data": {
+              "notify_service": "Push an",
+              "link": "Link beim Antippen"
+            },
+            "data_description": {
+              "notify_service": "Benachrichtigungsdienst der Companion-App (notify.<name>).",
+              "link": "Dashboard-Pfad, der beim Antippen der Push geöffnet wird."
+            }
+          },
+          "auto_off": {
+            "name": "Automatisch ausschalten (PC wurde von einer Automation geweckt)",
+            "data": {
+              "idle_minutes": "Leerlauf ohne Maus/Tastatur",
+              "quiet_minutes": "Danach ruhig bleiben",
+              "min_after_wake_minutes": "Frühestens nach dem Wecken",
+              "network_limit_kbs": "Netzwerk gilt als ruhig unter"
+            },
+            "data_description": {
+              "idle_minutes": "Ab dann gilt der PC als sicher zum Abschalten (wenn Steam nicht lädt, kein Spiel läuft und keine Erweiterung ihn belegt).",
+              "quiet_minutes": "So lange muss er danach ununterbrochen sicher bleiben, bevor er herunterfährt.",
+              "min_after_wake_minutes": "Mindestlaufzeit nach dem Wecken.",
+              "network_limit_kbs": "Mehr Netzwerkverkehr zählt als Benutzung."
+            }
+          },
+          "idle_prompt": {
+            "name": "Leerlauf-Nachfrage (PC wurde von Hand eingeschaltet)",
+            "data": {
+              "prompt_after_minutes": "Nachfragen nach Leerlauf von",
+              "after_download_minutes": "Nachlauf nach einem Download",
+              "after_game_minutes": "Nachlauf nach Spielende"
+            },
+            "data_description": {
+              "prompt_after_minutes": "Push mit Knopf Herunterfahren, wenn so lange keine Maus/Tastatur benutzt wurde.",
+              "after_download_minutes": "Erst so lange nach Ende eines Steam-Downloads fragen.",
+              "after_game_minutes": "Ein laufendes Spiel zählt als Benutzung (Controller sieht der Leerlauf nicht)."
+            }
+          },
+          "reminder": {
+            "name": "Erinnerung, wenn die Abschaltautomatik aus ist",
+            "data": {
+              "after_hours": "Erinnern, wenn aus seit",
+              "every_hours": "Wiederholen alle"
+            },
+            "data_description": {
+              "after_hours": "Bezieht sich auf den Schalter PC automatisch ausschalten.",
+              "every_hours": "Geprüft wird zur vollen Stunde."
+            }
+          },
+          "steam": {
+            "name": "Steam",
+            "data": {
+              "check_every_hours": "Prüfen alle",
+              "stalled_minutes": "Download hängt nach",
+              "link": "Link beim Antippen",
+              "api_key": "Steam-Web-API-Schlüssel",
+              "steam_id": "Steam-ID"
+            },
+            "data_description": {
+              "check_every_hours": "Vergleicht die installierten Spiele mit dem öffentlichen Stand bei Steam (der PC bleibt aus). Zusätzlich nach jedem Steam-Download.",
+              "stalled_minutes": "Push, wenn ein laufender Steam-Auftrag so lange keinen Fortschritt zeigt (geprüft alle 10 min, höchstens alle 30 min).",
+              "link": "Dashboard-Pfad, der beim Antippen einer Steam-Push geöffnet wird.",
+              "api_key": "Schlüssel von steamcommunity.com/dev/apikey. Damit werden die gekauften Spiele abgefragt (nicht installiert, Neukäufe).",
+              "steam_id": "SteamID64 deines Kontos (17 Ziffern, beginnt mit 7656)."
+            }
+          }
+        }
+      }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Steam Engine",
+        "description": "Alle Einstellungen der Steam Engine. Später jederzeit unter Konfigurieren änderbar.",
+        "sections": {
+          "pc": {
+            "name": "Büro-PC",
+            "data": {
+              "reachable_entity": "PC erreichbar",
+              "wake_entity": "Einschalten mit"
+            },
+            "data_description": {
+              "reachable_entity": "Binärsensor, der an ist, solange der PC läuft, z. B. ein Ping-Sensor.",
+              "wake_entity": "Knopf, Schalter oder Skript, der den PC einschaltet (Wake-on-LAN, Steckdose, Relais)."
+            }
+          },
+          "notify": {
+            "name": "Benachrichtigung",
+            "data": {
+              "notify_service": "Push an",
+              "link": "Link beim Antippen"
+            },
+            "data_description": {
+              "notify_service": "Benachrichtigungsdienst der Companion-App (notify.<name>).",
+              "link": "Dashboard-Pfad, der beim Antippen der Push geöffnet wird."
+            }
+          },
+          "auto_off": {
+            "name": "Automatisch ausschalten (PC wurde von einer Automation geweckt)",
+            "data": {
+              "idle_minutes": "Leerlauf ohne Maus/Tastatur",
+              "quiet_minutes": "Danach ruhig bleiben",
+              "min_after_wake_minutes": "Frühestens nach dem Wecken",
+              "network_limit_kbs": "Netzwerk gilt als ruhig unter"
+            },
+            "data_description": {
+              "idle_minutes": "Ab dann gilt der PC als sicher zum Abschalten (wenn Steam nicht lädt, kein Spiel läuft und keine Erweiterung ihn belegt).",
+              "quiet_minutes": "So lange muss er danach ununterbrochen sicher bleiben, bevor er herunterfährt.",
+              "min_after_wake_minutes": "Mindestlaufzeit nach dem Wecken.",
+              "network_limit_kbs": "Mehr Netzwerkverkehr zählt als Benutzung."
+            }
+          },
+          "idle_prompt": {
+            "name": "Leerlauf-Nachfrage (PC wurde von Hand eingeschaltet)",
+            "data": {
+              "prompt_after_minutes": "Nachfragen nach Leerlauf von",
+              "after_download_minutes": "Nachlauf nach einem Download",
+              "after_game_minutes": "Nachlauf nach Spielende"
+            },
+            "data_description": {
+              "prompt_after_minutes": "Push mit Knopf Herunterfahren, wenn so lange keine Maus/Tastatur benutzt wurde.",
+              "after_download_minutes": "Erst so lange nach Ende eines Steam-Downloads fragen.",
+              "after_game_minutes": "Ein laufendes Spiel zählt als Benutzung (Controller sieht der Leerlauf nicht)."
+            }
+          },
+          "reminder": {
+            "name": "Erinnerung, wenn die Abschaltautomatik aus ist",
+            "data": {
+              "after_hours": "Erinnern, wenn aus seit",
+              "every_hours": "Wiederholen alle"
+            },
+            "data_description": {
+              "after_hours": "Bezieht sich auf den Schalter PC automatisch ausschalten.",
+              "every_hours": "Geprüft wird zur vollen Stunde."
+            }
+          },
+          "steam": {
+            "name": "Steam",
+            "data": {
+              "check_every_hours": "Prüfen alle",
+              "stalled_minutes": "Download hängt nach",
+              "link": "Link beim Antippen",
+              "api_key": "Steam-Web-API-Schlüssel",
+              "steam_id": "Steam-ID"
+            },
+            "data_description": {
+              "check_every_hours": "Vergleicht die installierten Spiele mit dem öffentlichen Stand bei Steam (der PC bleibt aus). Zusätzlich nach jedem Steam-Download.",
+              "stalled_minutes": "Push, wenn ein laufender Steam-Auftrag so lange keinen Fortschritt zeigt (geprüft alle 10 min, höchstens alle 30 min).",
+              "link": "Dashboard-Pfad, der beim Antippen einer Steam-Push geöffnet wird.",
+              "api_key": "Schlüssel von steamcommunity.com/dev/apikey. Damit werden die gekauften Spiele abgefragt (nicht installiert, Neukäufe).",
+              "steam_id": "SteamID64 deines Kontos (17 Ziffern, beginnt mit 7656)."
+            }
+          }
+        }
+      }
+    }
+  },
+  "services": {
+    "pc_wake": {
+      "name": "PC wecken",
+      "description": "Weckt den PC, wenn er aus ist (markiert ihn als von einer Automation geweckt, das erlaubt das automatische Ausschalten), und wartet, bis der Steam-Agent bereit ist. Antwort: woken, ready.",
+      "fields": {
+        "wait_for_entity": {
+          "name": "Zusätzlich warten auf",
+          "description": "Entity, die einen Wert haben muss, bevor der Dienst zurückkehrt."
+        },
+        "wait_for_state": {
+          "name": "Gewünschter Zustand",
+          "description": "Wenn gesetzt, warten, bis die Entity genau diesen Zustand hat (z. B. on)."
+        },
+        "timeout_minutes": {
+          "name": "Maximale Wartezeit",
+          "description": "Höchstens so viele Minuten warten."
+        }
+      }
+    },
+    "pc_shutdown_when_idle": {
+      "name": "PC herunterfahren, wenn frei",
+      "description": "Nur für einen PC, den eine Automation geweckt hat: wartet, bis Steam, Spiele und Erweiterungen fertig sind, und fährt ihn dann herunter. Ohne Antwort-Variable wartet der Aufrufer nicht. Antwort: shutdown, reason.",
+      "fields": {
+        "max_wait_hours": {
+          "name": "Maximale Wartezeit",
+          "description": "Höchstens so viele Stunden warten."
+        }
+      }
+    },
+    "check_updates": {
+      "name": "Steam-Updates prüfen",
+      "description": "Vergleicht die installierten Spiele mit dem öffentlichen Stand auf api.steamcmd.net. Antwort: games (veraltete Spiele), skipped."
+    },
+    "install": {
+      "name": "Spiel installieren oder aktualisieren",
+      "description": "Gibt das Spiel an den Steam-Agenten, weckt den PC bei Bedarf. Läuft gerade ein Auftrag, wartet es in der Warteschlange. Ohne Antwort-Variable wartet der Aufrufer nicht. Antwort: queued, sent, woken.",
+      "fields": {
+        "appid": {
+          "name": "App-ID",
+          "description": "Steam-App-ID, mehrere mit Komma getrennt."
+        }
+      }
+    },
+    "uninstall": {
+      "name": "Spiel deinstallieren",
+      "description": "Deinstalliert das Spiel über den Steam-Agenten auf dem PC, weckt ihn bei Bedarf. Antwort: sent, reason.",
+      "fields": {
+        "appid": {
+          "name": "App-ID",
+          "description": "Steam-App-ID."
+        }
+      }
+    },
+    "check_owned": {
+      "name": "Gekaufte Spiele abgleichen",
+      "description": "Vergleicht die gekauften Spiele (Steam-Web-API) mit den installierten und meldet Neukäufe. Antwort: games (nicht installiert), new, skipped."
+    },
+    "set_auto_update": {
+      "name": "Automatische Updates für ein Spiel",
+      "description": "Schaltet automatische Updates für ein Spiel an oder aus. Ohne „An“ wird umgeschaltet. Antwort: appid, auto_update.",
+      "fields": {
+        "appid": {
+          "name": "App-ID",
+          "description": "Steam-App-ID."
+        },
+        "enabled": {
+          "name": "An",
+          "description": "An oder aus; weglassen zum Umschalten."
+        }
+      }
+    }
+  }
+}

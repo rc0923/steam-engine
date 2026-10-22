@@ -1,0 +1,56 @@
+pc_wake:
+  fields:
+    wait_for_entity:
+      required: false
+      selector:
+        entity:
+    wait_for_state:
+      required: false
+      example: "on"
+      selector:
+        text:
+    timeout_minutes:
+      required: false
+      default: 6
+      selector:
+        number:
+          min: 1
+          max: 30
+          unit_of_measurement: min
+pc_shutdown_when_idle:
+  fields:
+    max_wait_hours:
+      required: false
+      default: 6
+      selector:
+        number:
+          min: 1
+          max: 24
+          unit_of_measurement: h
+check_updates:
+check_owned:
+install:
+  fields:
+    appid:
+      required: true
+      example: "648800"
+      selector:
+        text:
+uninstall:
+  fields:
+    appid:
+      required: true
+      example: "648800"
+      selector:
+        text:
+set_auto_update:
+  fields:
+    appid:
+      required: true
+      example: "648800"
+      selector:
+        text:
+    enabled:
+      required: false
+      selector:
+        boolean:

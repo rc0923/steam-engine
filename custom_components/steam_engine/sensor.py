@@ -1,0 +1,199 @@
+"""Sensors of the Steam update check and the owned games (keep the entity IDs of the former
+template sensors)."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+
+from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.helpers.restore_state import RestoreEntity
+from homeassistant.util import dt as dt_util
+
+from .const import (
+    ENTITY_DOWNLOAD_PROGRESS,
+    LAST_ANSWER_SENSOR_ENTITY_ID,
+    NOT_INSTALLED_SENSOR_ENTITY_ID,
+    QUERY_SENSOR_ENTITY_ID,
+    UPDATES_SENSOR_ENTITY_ID,
+)
+from .steam_jobs import SteamJobs
+from .steam_owned import SteamOwned
+from .steam_progress import SteamProgress
+from .steam_updates import SteamUpdates
+
+
+async def async_setup_entry(
+    hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback
+) -> None:
+    updates: SteamUpdates = entry.runtime_data.updates
+    async_add_entities(
+        [
+            SteamUpdatesSensor(entry, updates, entry.runtime_data.jobs),
+            SteamLastAnswerSensor(entry, updates),
+            SteamQuerySensor(entry, updates),
+            SteamNotInstalledSensor(entry, entry.runtime_data.owned),
+            SteamDownloadProgressSensor(entry, entry.runtime_data.progress, entry.runtime_data.jobs),
+        ]
+    )
+
+
+class _UpdatesEntity(SensorEntity):
+    _attr_should_poll = False
+
+    def __init__(
+        self, entry: ConfigEntry, updates: SteamUpdates | SteamOwned | SteamProgress, key: str, entity_id: str
+    ) -> None:
+        self._updates = updates
+        self._attr_unique_id = f"{entry.entry_id}_{key}"
+        self.entity_id = entity_id
+        self._last: Any = None
+
+    async def async_added_to_hass(self) -> None:
+        self.async_on_remove(self._updates.async_add_listener(self._on_update))
+        self._on_update()
+
+    def _current(self) -> Any:
+        return (self.native_value, self.extra_state_attributes)
+
+    @callback
+    def _on_update(self) -> None:
+        current = self._current()
+        if current != self._last:
+            self._last = current
+            self.async_write_ha_state()
+
+
+class SteamUpdatesSensor(_UpdatesEntity, RestoreEntity):
+    """Number of installed games with an update, attribute games [{appid, name, size_mb}];
+    auto_update: app IDs whose updates start without asking."""
+
+    _attr_name = "Steam Updates"
+    _attr_icon = "mdi:steam"
+    _attr_native_unit_of_measurement = "Spiele"
+
+    def __init__(self, entry: ConfigEntry, updates: SteamUpdates, jobs: SteamJobs) -> None:
+        super().__init__(entry, updates, "updates", UPDATES_SENSOR_ENTITY_ID)
+        self._jobs = jobs
+
+    async def async_added_to_hass(self) -> None:
+        last = await self.async_get_last_state()
+        if last is not None and isinstance(last.attributes.get("games"), list):
+            self._updates.restore(list(last.attributes["games"]), None)
+        self.async_on_remove(self._jobs.async_add_listener(self._on_update))
+        await super().async_added_to_hass()
+
+    @property
+    def native_value(self) -> int:
+        return len(self._updates.outdated)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return {
+            "games": self._updates.outdated,
+            "pruefung_laeuft": self._updates.running,
+            "auto_update": self._jobs.auto_update,
+        }
+
+
+class SteamLastAnswerSensor(_UpdatesEntity, RestoreEntity):
+    """When api.steamcmd.net last answered."""
+
+    _attr_name = "Steam letzte Antwort"
+    _attr_icon = "mdi:cloud-check"
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+
+    def __init__(self, entry: ConfigEntry, updates: SteamUpdates) -> None:
+        super().__init__(entry, updates, "last_answer", LAST_ANSWER_SENSOR_ENTITY_ID)
+
+    async def async_added_to_hass(self) -> None:
+        last = await self.async_get_last_state()
+        if last is not None and last.state not in (STATE_UNKNOWN, STATE_UNAVAILABLE):
+            self._updates.restore(None, dt_util.parse_datetime(last.state))
+        await super().async_added_to_hass()
+
+    @property
+    def native_value(self) -> datetime | None:
+        return self._updates.last_answer
+
+    @property
+    def extra_state_attributes(self) -> None:
+        return None
+
+
+class SteamQuerySensor(_UpdatesEntity):
+    """ok, gestoert (no answer for 3 h) or nie."""
+
+    _attr_name = "Steam Abfrage"
+    _attr_icon = "mdi:cloud-search"
+
+    def __init__(self, entry: ConfigEntry, updates: SteamUpdates) -> None:
+        super().__init__(entry, updates, "query", QUERY_SENSOR_ENTITY_ID)
+
+    @property
+    def native_value(self) -> str:
+        return self._updates.query_state
+
+    @property
+    def extra_state_attributes(self) -> None:
+        return None
+
+
+class SteamNotInstalledSensor(_UpdatesEntity, RestoreEntity):
+    """Owned games that are not installed, attributes games [{appid, name}], besitz, neu."""
+
+    _attr_name = "Steam nicht installiert"
+    _attr_icon = "mdi:tray-arrow-down"
+    _attr_native_unit_of_measurement = "Spiele"
+
+    def __init__(self, entry: ConfigEntry, owned: SteamOwned) -> None:
+        super().__init__(entry, owned, "not_installed", NOT_INSTALLED_SENSOR_ENTITY_ID)
+        self._owned = owned
+
+    async def async_added_to_hass(self) -> None:
+        last = await self.async_get_last_state()
+        if last is not None:
+            games = last.attributes.get("games")
+            owned = last.attributes.get("besitz")
+            self._owned.restore(
+                list(games) if isinstance(games, list) else None,
+                [str(i) for i in owned] if isinstance(owned, list) else None,
+            )
+        await super().async_added_to_hass()
+
+    @property
+    def native_value(self) -> int:
+        return len(self._owned.missing)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return {"games": self._owned.missing, "besitz": self._owned.owned, "neu": self._owned.new}
+
+
+class SteamDownloadProgressSensor(_UpdatesEntity):
+    """Percentage of the running Steam job (0 when none runs), attributes auftrag and warteschlange."""
+
+    _attr_name = "Steam Download Fortschritt"
+    _attr_icon = "mdi:progress-download"
+    _attr_native_unit_of_measurement = "%"
+
+    def __init__(self, entry: ConfigEntry, progress: SteamProgress, jobs: SteamJobs) -> None:
+        super().__init__(entry, progress, "download_progress", ENTITY_DOWNLOAD_PROGRESS)
+        self._progress = progress
+        self._jobs = jobs
+
+    async def async_added_to_hass(self) -> None:
+        self.async_on_remove(self._jobs.async_add_listener(self._on_update))
+        await super().async_added_to_hass()
+
+    @property
+    def native_value(self) -> int:
+        return self._progress.percent
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return {"auftrag": self._jobs.job, "warteschlange": self._jobs.queue}

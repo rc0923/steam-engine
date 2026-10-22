@@ -1,0 +1,20 @@
+{
+  "domain": "steam_engine",
+  "name": "Steam Engine",
+  "after_dependencies": [
+    "mqtt",
+    "input_boolean"
+  ],
+  "codeowners": [
+    "@dust51490-spec"
+  ],
+  "config_flow": true,
+  "dependencies": [],
+  "documentation": "https://github.com/dust51490-spec/steam-engine",
+  "integration_type": "service",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/dust51490-spec/steam-engine/issues",
+  "requirements": [],
+  "single_config_entry": true,
+  "version": "0.1.0"
+}
