@@ -445,7 +445,7 @@ class PcPower:
                 reason = "Steam lädt oder installiert gerade"
             else:
                 busy = self._state(self.own.plugin_busy)
-                reason = "Belegt: " + ", ".join(busy.attributes.get("belegt_durch") or [] if busy else [])
+                reason = "Belegt: " + ", ".join(busy.attributes.get("busy_by") or [] if busy else [])
             _LOGGER.info("PC switch off refused: %s", reason)
             self._notify(
                 {

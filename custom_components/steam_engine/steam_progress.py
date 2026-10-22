@@ -3,7 +3,7 @@
 Replaces the UI template helpers binary_sensor.steam_laedt_wirklich and
 sensor.steam_download_fortschritt (same entity IDs, now from binary_sensor.py/sensor.py) and the
 template sensor steam_fortschritt_aktivitaet (package steam_meldungen). The time of the last real
-progress is now kept here and shown as attribute letzter_fortschritt.
+progress is now kept here and shown as attribute last_progress.
 """
 
 from __future__ import annotations
@@ -131,4 +131,4 @@ class SteamProgress:
 
     @property
     def attributes(self) -> dict[str, Any]:
-        return {"letzter_fortschritt": self.last_progress.isoformat() if self.last_progress else None}
+        return {"last_progress": self.last_progress.isoformat() if self.last_progress else None}

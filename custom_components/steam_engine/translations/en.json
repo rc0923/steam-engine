@@ -275,16 +275,23 @@
     },
     "sensor": {
       "updates": {
-        "name": "Steam updates"
+        "name": "Steam updates",
+        "unit_of_measurement": "games"
       },
       "last_answer": {
         "name": "Last Steam answer"
       },
       "query": {
-        "name": "Steam query"
+        "name": "Steam query",
+        "state": {
+          "ok": "OK",
+          "stale": "No answer",
+          "never": "Never"
+        }
       },
       "not_installed": {
-        "name": "Games not installed"
+        "name": "Games not installed",
+        "unit_of_measurement": "games"
       },
       "download_progress": {
         "name": "Download progress"

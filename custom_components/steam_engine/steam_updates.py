@@ -110,8 +110,8 @@ class SteamUpdates:
     @property
     def query_state(self) -> str:
         if self.last_answer is None:
-            return "nie"
-        return "ok" if dt_util.utcnow() - self.last_answer < STALE_AFTER else "gestoert"
+            return "never"
+        return "ok" if dt_util.utcnow() - self.last_answer < STALE_AFTER else "stale"
 
     # --- triggers --------------------------------------------------------------------------
 
@@ -158,7 +158,7 @@ class SteamUpdates:
 
     @callback
     def _on_query_tick(self, _now: datetime) -> None:
-        self._changed()  # the query sensor turns "gestoert" by time alone
+        self._changed()  # the query sensor turns "stale" by time alone
 
     # --- the check -------------------------------------------------------------------------
 

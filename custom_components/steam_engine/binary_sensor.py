@@ -33,7 +33,7 @@ async def async_setup_entry(
 class SafeToShutDownSensor(BinarySensorEntity):
     """On when the PC is idle long enough and nothing keeps it busy.
 
-    Attribute aus_um: when an automatically woken PC will shut down (for the dashboard countdown).
+    Attributes safe_since, and off_at: when an automatically woken PC will shut down (for a countdown).
     """
 
     _attr_should_poll = False
@@ -58,8 +58,8 @@ class SafeToShutDownSensor(BinarySensorEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         return {
-            "sicher_seit": self._power.safe_since.isoformat() if self._power.safe_since else None,
-            "aus_um": self._power.auto_off_at.isoformat() if self._power.auto_off_at else None,
+            "safe_since": self._power.safe_since.isoformat() if self._power.safe_since else None,
+            "off_at": self._power.auto_off_at.isoformat() if self._power.auto_off_at else None,
         }
 
     @callback
@@ -74,7 +74,7 @@ class SteamBusySensor(BinarySensorEntity, RestoreEntity):
     """On while the PC is on and Steam downloads or installs with progress in the last 6 h
     (our job), or the Steam client itself downloads (agent). Keeps the PC from shutting down.
 
-    Attribute letzter_fortschritt: last real progress of our job in any phase.
+    Attribute last_progress: last real progress of our job in any phase.
     """
 
     _attr_should_poll = False
@@ -90,8 +90,10 @@ class SteamBusySensor(BinarySensorEntity, RestoreEntity):
 
     async def async_added_to_hass(self) -> None:
         last = await self.async_get_last_state()
-        if last is not None and last.attributes.get("letzter_fortschritt"):
-            self._progress.restore(dt_util.parse_datetime(str(last.attributes["letzter_fortschritt"])))
+        # letzter_fortschritt: name until step 16c
+        restored = last.attributes.get("last_progress") or last.attributes.get("letzter_fortschritt") if last else None
+        if restored:
+            self._progress.restore(dt_util.parse_datetime(str(restored)))
         self.async_on_remove(self._progress.async_add_listener(self._on_update))
         self._on_update()
 
@@ -114,7 +116,7 @@ class SteamBusySensor(BinarySensorEntity, RestoreEntity):
 class PluginBusySensor(BinarySensorEntity):
     """On while an entity with the label "PC beschäftigt" is busy (plugin_busy.py). Blocks shutting down.
 
-    Attribute belegt_durch: names of the busy entities.
+    Attribute busy_by: names of the busy entities.
     """
 
     _attr_should_poll = False
@@ -136,4 +138,4 @@ class PluginBusySensor(BinarySensorEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        return {"belegt_durch": self._plugin_busy.names()}
+        return {"busy_by": self._plugin_busy.names()}

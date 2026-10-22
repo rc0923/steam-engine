@@ -86,12 +86,12 @@ For waking to be useful the PC has to start without anyone logging in (Windows a
 | `switch.pc_automatisch_ausschalten` | Main switch for auto off and the idle prompt |
 | `switch.buro_pc_von_automation_geweckt` | Set when the integration woke the PC; only then auto off applies |
 | `switch.steam_neukaeufe_automatisch_laden` | Install new purchases at once |
-| `binary_sensor.buro_pc_sicher_zum_abschalten` | PC is idle and nothing needs it (attribute `aus_um`: planned shutdown) |
+| `binary_sensor.buro_pc_sicher_zum_abschalten` | PC is idle and nothing needs it (attributes `safe_since`, `off_at`: planned shutdown) |
 | `binary_sensor.steam_laedt_wirklich` | Steam downloads or installs |
-| `binary_sensor.buro_pc_erweiterung_belegt` | A plugin keeps the PC busy |
-| `sensor.steam_updates` | Number of pending updates (attribute `auto_update`: games updated automatically) |
-| `sensor.steam_nicht_installiert` | Owned games that are not installed |
-| `sensor.steam_download_fortschritt` | Download progress in percent |
+| `binary_sensor.buro_pc_erweiterung_belegt` | A plugin keeps the PC busy (attribute `busy_by`) |
+| `sensor.steam_updates` | Number of pending updates (attributes `games`, `check_running`, `auto_update`: games updated automatically) |
+| `sensor.steam_nicht_installiert` | Owned games that are not installed (attributes `games`, `owned`, `new`) |
+| `sensor.steam_download_fortschritt` | Download progress in percent (attributes `job`, `queue`) |
 | `sensor.steam_letzte_antwort`, `sensor.steam_abfrage` | Details of the last update check |
 
 ## Services
