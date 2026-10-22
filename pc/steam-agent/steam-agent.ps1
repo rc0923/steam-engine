@@ -13,8 +13,6 @@ $telemetryTopic   = 'steam/agent/telemetry'   # every round: last input, network
 $libraryTopic     = 'steam/library'           # sent by report.ps1, announced here
 $historyTopic     = 'steam/history'           # sent by report.ps1, announced here
 $jobTopic         = 'steam/job'               # sent by install.ps1 and report.ps1, announced here
-# Until 0.1 the integration sent its commands to this topic in German; still understood during the switch
-$oldCommandTopic  = 'steam/agent/befehl'
 $telemetryExpireSec = 90
 $credFile        = Join-Path $env:LOCALAPPDATA 'SteamBibliothekReport\mqtt_credentials.txt'
 $logFile         = Join-Path $PSScriptRoot 'steam-agent.log'
@@ -26,10 +24,8 @@ $intervalSec     = 20
 # @{ Commands = @{ esphome_update = 'C:\ESPHome\update.ps1' }
 #    Busy     = @{ esphome = @{ Processes = @('esphome','cc1plus','ninja'); AfterSec = 120 } } }
 # Commands: a button in HA sends 'run:<name>' and starts the script. Busy: a sensor per entry, on while
-# one of the processes runs (plus AfterSec); give it the label "PC beschaeftigt" in HA.
-# Until 0.1 the file was erweiterungen.psd1 with the keys Befehle, Belegt, Prozesse and NachlaufSek.
-$pluginsFile    = Join-Path $PSScriptRoot 'plugins.psd1'
-$oldPluginsFile = Join-Path $PSScriptRoot 'erweiterungen.psd1'
+# one of the processes runs (plus AfterSec); give it the label "PC busy" in HA.
+$pluginsFile = Join-Path $PSScriptRoot 'plugins.psd1'
 $keepAliveSec = 60     # the broker disconnects after 1.5 x this much silence; the agent pings every round
 $refreshSec   = 300    # send the state regularly even without a change
 $expireSec    = 900    # HA marks the sensors unavailable when the agent is silent this long
@@ -124,13 +120,6 @@ function Get-Plugins {
             $result = @{ Commands = $p.Commands; Busy = @{} }
             if ($p.Busy) {
                 foreach ($k in $p.Busy.Keys) { $result.Busy[$k] = @{ Processes = $p.Busy[$k].Processes; AfterSec = $p.Busy[$k].AfterSec } }
-            }
-        } elseif (Test-Path $oldPluginsFile) {
-            # Old file of 0.1 with German keys
-            $p = Import-PowerShellDataFile $oldPluginsFile
-            $result = @{ Commands = $p.Befehle; Busy = @{} }
-            if ($p.Belegt) {
-                foreach ($k in $p.Belegt.Keys) { $result.Busy[$k] = @{ Processes = $p.Belegt[$k].Prozesse; AfterSec = $p.Belegt[$k].NachlaufSek } }
             }
         } else {
             return $empty
@@ -282,10 +271,8 @@ function Connect-Mqtt {
     # SUBSCRIBE to the command topics (QoS 1); the SUBACK arrives in Wait-Commands
     $sub = [System.Collections.Generic.List[byte]]::new()
     $sub.Add(0); $sub.Add(1)
-    foreach ($t in @($commandTopic, $oldCommandTopic)) {
-        $sub.AddRange((Get-MqttStringBytes $t))
-        $sub.Add(1)
-    }
+    $sub.AddRange((Get-MqttStringBytes $commandTopic))
+    $sub.Add(1)
     Write-MqttPacket 0x82 $sub.ToArray()
 
     Send-MqttText $statusTopic 'online' $true
@@ -305,27 +292,12 @@ function Send-Mqtt($topic, $obj, [bool]$retain) {
     Send-MqttText $topic ($obj | ConvertTo-Json -Compress -Depth 6) $retain
 }
 
-function Convert-OldCommand([string]$command) {
-    # Commands of 0.1 (German) -> 0.2
-    if ($command -match '^auftrag:(.*)$') { return 'install:' + $matches[1] }
-    if ($command -match '^deinstallieren:(.*)$') { return 'uninstall:' + $matches[1] }
-    if ($command -match '^ausfuehren:(.*)$') { return 'run:' + $matches[1] }
-    switch ($command) {
-        'bibliothek'     { return 'library' }
-        'herunterfahren' { return 'shutdown' }
-        'neustarten'     { return 'restart' }
-        'sperren'        { return 'lock' }
-    }
-    return $command
-}
-
 function Start-Script([string]$path, [string]$arguments) {
     Start-Process powershell.exe -WindowStyle Hidden -PassThru `
         -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File "' + $path + '"' + $arguments)
 }
 
 function Invoke-AgentCommand([string]$command) {
-    $command = Convert-OldCommand $command
     if ($command -match '^run:([a-z0-9_]+)(?::([a-z0-9_.,=;-]+))?$') {
         # Only commands from the plugin file (allow list), never any path from MQTT. The optional
         # argument (simple characters only) goes to the script as -Job.
@@ -404,7 +376,7 @@ function Wait-Commands([int]$seconds) {
             Write-MqttPacket 0x40 ([byte[]]@($b[$pos], $b[$pos + 1]))   # PUBACK
             $pos += 2
         }
-        if ($topic -ne $commandTopic -and $topic -ne $oldCommandTopic) { continue }
+        if ($topic -ne $commandTopic) { continue }
         if (($pkt.Flags -band 0x01) -ne 0) {
             Write-Log 'Retained command ignored (only fresh commands count).'
             continue

@@ -41,7 +41,7 @@ REQUEST_PAUSE = 1  # seconds between two apps, keeps api.steamcmd.net friendly
 LIBRARY_WAIT = 60  # seconds to wait for a fresh library after a Steam download
 STALE_AFTER = timedelta(hours=3)  # no answer this long = query disturbed
 QUERY_TICK = timedelta(minutes=5)
-EVENT_CHECK_DONE = "steam_pruefung_ende"  # steam_notify.py reports new updates on it
+EVENT_CHECK_DONE = "steam_engine_check_done"  # steam_notify.py reports new updates on it
 
 
 def _as_int(value: Any) -> int:
@@ -144,7 +144,7 @@ class SteamUpdates:
         unsub = async_track_state_change_event(self.hass, [self.agent.library], _on_library)
         try:
             await self.hass.services.async_call(
-                "mqtt", "publish", {"topic": AGENT_COMMAND_TOPIC, "payload": "bibliothek"}, blocking=True
+                "mqtt", "publish", {"topic": AGENT_COMMAND_TOPIC, "payload": "library"}, blocking=True
             )
             try:
                 await asyncio.wait_for(library_changed.wait(), LIBRARY_WAIT)

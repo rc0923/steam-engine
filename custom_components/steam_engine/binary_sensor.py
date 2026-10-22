@@ -114,7 +114,7 @@ class SteamBusySensor(BinarySensorEntity, RestoreEntity):
 
 
 class PluginBusySensor(BinarySensorEntity):
-    """On while an entity with the label "PC beschäftigt" is busy (plugin_busy.py). Blocks shutting down.
+    """On while an entity with the label "PC busy" is busy (plugin_busy.py). Blocks shutting down.
 
     Attribute busy_by: names of the busy entities.
     """

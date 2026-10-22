@@ -28,7 +28,7 @@ TICK = timedelta(minutes=1)  # the 6 h limit runs out by time alone
 
 def _percent(state: State | None) -> int:
     try:
-        return int(float(protocol.get(state.attributes, "percent")) + 0.5) if state is not None else 0
+        return int(float(state.attributes.get("percent")) + 0.5) if state is not None else 0
     except (TypeError, ValueError):
         return 0
 
@@ -91,7 +91,7 @@ class SteamProgress:
             # Real progress in any phase (download, verify, ...). Sending the same state again does not count.
             if new is not None and (
                 old is None
-                or protocol.job_state(old.state) != protocol.job_state(new.state)
+                or old.state != new.state
                 or any(old.attributes.get(k) != new.attributes.get(k) for k in protocol.PROGRESS_KEYS)
             ):
                 self.last_progress = dt_util.utcnow()
@@ -119,7 +119,7 @@ class SteamProgress:
         since = self._since(status)
         job_running = (
             status is not None
-            and protocol.job_state(status.state) in LOADING
+            and status.state in LOADING
             and since is not None
             and dt_util.utcnow() - since < BUSY_STALL_LIMIT
         )

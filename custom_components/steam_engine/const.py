@@ -34,17 +34,20 @@ LEGACY_QUEUE = "input_text.steam_warteschlange"
 LEGACY_REPORTED = "input_text.steam_gemeldet"
 LEGACY_AUTO_UPDATE = "input_text.steam_auto_update"
 
-# Label that plugins give their entities while they need the PC (label ID of "PC beschäftigt")
-LABEL_PC_BUSY = "pc_beschaftigt"
+# Labels that plugins give their entities while they need the PC: "PC busy" (pc_busy); the German
+# "PC beschäftigt" (pc_beschaftigt) of older setups counts too
+LABELS_PC_BUSY = ("pc_busy", "pc_beschaftigt")
+# Buttons of the PC pushes (mobile_app_notification_action)
+ACTION_PC_SHUTDOWN = "STEAM_ENGINE_PC_SHUTDOWN"
+ACTION_AUTO_OFF_ON = "STEAM_ENGINE_AUTO_OFF_ON"
 # The PC counts as on while the agent reported network traffic this recently (or the PC is reachable)
 AGENT_SEEN_WITHIN = timedelta(minutes=3)
 
 # Steam jobs and the integration's store
 STORAGE_KEY = "steam_engine.lists"
 STORAGE_VERSION = 1
-AGENT_COMMAND_TOPIC = "steam/agent/befehl"
-# Uninstall results; steam/deinstallation is the topic of 0.1, still read during the switch
-UNINSTALL_RESULT_TOPICS = ("steam/uninstall", "steam/deinstallation")
+AGENT_COMMAND_TOPIC = "steam/agent/command"
+UNINSTALL_RESULT_TOPIC = "steam/uninstall"
 # A second uninstall of the same game within this time is ignored (the list in the dashboard lags behind)
 UNINSTALL_GUARD = timedelta(minutes=2)
 # A Steam job without progress this long no longer keeps the PC on (and the stall push says so)

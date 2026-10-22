@@ -1,7 +1,7 @@
 """PC busy by a plugin (step 14c, was the template sensor buro_pc_erweiterung_belegt in the package buero_pc).
 
-Docking point for plugins (backup, ESPHome ...): every entity with the label "PC beschäftigt"
-(label ID pc_beschaftigt) blocks shutting down while it is on/1/true. Automations and scripts
+Docking point for plugins (backup, ESPHome ...): every entity with the label "PC busy" (label ID
+pc_busy, or pc_beschaftigt of older setups) blocks shutting down while it is on/1/true. Automations and scripts
 only count while they run (attribute current > 0), because an enabled automation is always on
 (step 9d, plugins as blueprints). The label is given in the HA UI, the core knows no foreign
 entity IDs. The label list is read again on every tick, so newly labelled entities count
@@ -17,7 +17,7 @@ from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_state_change_event, async_track_time_interval
 
-from .const import LABEL_PC_BUSY
+from .const import LABELS_PC_BUSY
 
 TICK = timedelta(seconds=30)
 
@@ -67,7 +67,9 @@ class PluginBusy:
 
     def _refresh_labelled(self) -> None:
         registry = er.async_get(self.hass)
-        labelled = frozenset(entry.entity_id for entry in er.async_entries_for_label(registry, LABEL_PC_BUSY))
+        labelled = frozenset(
+            entry.entity_id for label in LABELS_PC_BUSY for entry in er.async_entries_for_label(registry, label)
+        )
         if labelled == self._labelled:
             return
         self._labelled = labelled

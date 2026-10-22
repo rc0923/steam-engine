@@ -141,7 +141,7 @@ class SteamJobs:
 
     def _status(self) -> str | None:
         state = self.hass.states.get(self.agent.install_status)
-        return protocol.job_state(state.state) if state is not None else None
+        return state.state if state is not None else None
 
     def _list(self, key: str) -> list[str]:
         return list(self._lists[key])
@@ -195,10 +195,8 @@ class SteamJobs:
     def _on_status(self, event: Event) -> None:
         old, new = event.data["old_state"], event.data["new_state"]
         self._cancel_queue_timer()
-        if new is None or protocol.job_state(new.state) not in DONE:
+        if new is None or new.state not in DONE:
             return
-        if old is not None and protocol.job_state(old.state) == protocol.job_state(new.state):
-            return  # only the name changed (German -> English), the job did not finish now
         # Job done: clear it. Not when HA reads the retained status again after a restart. After
         # an abort the job stays, so the "aborted" push can name the open games.
         if old is not None and old.state not in (STATE_UNKNOWN, STATE_UNAVAILABLE):
@@ -250,7 +248,7 @@ class SteamJobs:
         for attempt in range(1, SEND_TRIES + 1):
             job = ",".join(self._list(JOB)) + ","
             try:
-                await self._publish(f"auftrag:{job}")
+                await self._publish(f"install:{job}")
             except Exception:  # noqa: BLE001 - try again like the former script (continue_on_error)
                 _LOGGER.warning("Could not publish the Steam job", exc_info=True)
             if await self._wait_until(lambda: self._status() in RUNNING, SEND_WAIT):
@@ -283,12 +281,12 @@ class SteamJobs:
                     "message": self.tx("agent_unreachable"),
                     "data": {
                         "clickAction": self.link,
-                        "tag": "steam-deinstallation",
+                        "tag": "steam_engine_uninstall",
                         "channel": self.tx("channel_steam"),
                         "notification_icon": "mdi:delete-alert-outline",
                     },
                 },
             )
             return {"sent": False, "reason": "agent_offline"}
-        await self._publish(f"deinstallieren:{appid}")
+        await self._publish(f"uninstall:{appid}")
         return {"sent": True}

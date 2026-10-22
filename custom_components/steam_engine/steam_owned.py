@@ -201,6 +201,6 @@ class SteamOwned:
             {
                 "title": self.tx("purchase_title"),
                 "message": message,
-                "data": {"clickAction": self.link, "tag": "steam-neu", "channel": self.tx("channel_steam"), "notification_icon": icon},
+                "data": {"clickAction": self.link, "tag": "steam_engine_new_purchase", "channel": self.tx("channel_steam"), "notification_icon": icon},
             },
         )

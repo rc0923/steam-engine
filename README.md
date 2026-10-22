@@ -12,7 +12,7 @@ on and off for it.
 - One settings page in Home Assistant for all wait times.
 
 > **Status: early beta.** It runs on one setup so far. Names and notifications are in English or
-> German, following the language of Home Assistant. The PC agent still reports in German.
+> German, following the language of Home Assistant.
 
 ## How it works
 
@@ -110,9 +110,13 @@ Entity names follow the language of Home Assistant (English and German so far).
 
 ## Plugins
 
-Your own automations can keep the PC on: give any entity the label **PC beschäftigt** (label ID
-`pc_beschaftigt`). While it is on (automations and scripts: while they run), the PC is not shut
-down. Use `steam_engine.pc_wake` before and `steam_engine.pc_shutdown_when_idle` after the work.
+Your own automations can keep the PC on: give any entity the label **PC busy** (label ID `pc_busy`).
+While it is on (automations and scripts: while they run), the PC is not shut down. Use
+`steam_engine.pc_wake` before and `steam_engine.pc_shutdown_when_idle` after the work.
+
+Scripts on the PC can be started from HA too: list them in `%LOCALAPPDATA%\SteamAgent\plugins.psd1`
+(`Commands`, see `PROTOCOL.md`), the agent then offers a button per script and a busy sensor per
+`Busy` entry.
 
 ## License
 

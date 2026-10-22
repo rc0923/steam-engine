@@ -114,10 +114,23 @@ foreach ($c in $copies) {
     Copy-Item $source $target -Force
     Info "$(Split-Path $target -Leaf): updated"
 }
-# Plugin file of 0.1 (erweiterungen.psd1): the agent still reads it; plugins.psd1 is the new name
+# Plugin file of 0.1 (erweiterungen.psd1 with German keys) -> plugins.psd1
 $oldPlugins = Join-Path $dirAgent 'erweiterungen.psd1'
-if ((Test-Path $oldPlugins) -and -not (Test-Path (Join-Path $dirAgent 'plugins.psd1'))) {
-    Info 'erweiterungen.psd1 found (0.1); the agent still reads it. New name: plugins.psd1 with Commands/Busy/Processes/AfterSec.'
+$newPlugins = Join-Path $dirAgent 'plugins.psd1'
+if ((Test-Path $oldPlugins) -and -not (Test-Path $newPlugins)) {
+    $p = Import-PowerShellDataFile $oldPlugins
+    $lines = @('# Plugins of the Steam agent (converted from erweiterungen.psd1 by Install-SteamEngine.ps1).', '@{', '    Commands = @{')
+    foreach ($k in @($p.Befehle.Keys)) { $lines += "        $k = '$($p.Befehle[$k])'" }
+    $lines += '    }', '    Busy = @{'
+    foreach ($k in @($p.Belegt.Keys)) {
+        $procs = (@($p.Belegt[$k].Prozesse) | ForEach-Object { "'$_'" }) -join ', '
+        $after = if ($p.Belegt[$k].NachlaufSek) { [int]$p.Belegt[$k].NachlaufSek } else { 0 }
+        $lines += "        $k = @{ Processes = @($procs); AfterSec = $after }"
+    }
+    $lines += '    }', '}'
+    $lines | Set-Content $newPlugins -Encoding ascii
+    Move-Item $oldPlugins ($oldPlugins + '.bak_' + (Get-Date -Format 'yyyyMMdd_HHmmss'))
+    Info 'erweiterungen.psd1 converted to plugins.psd1 (old file kept as .bak).'
 }
 
 if (-not $Update) {

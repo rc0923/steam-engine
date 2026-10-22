@@ -26,6 +26,8 @@ from homeassistant.helpers.event import (
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    ACTION_AUTO_OFF_ON,
+    ACTION_PC_SHUTDOWN,
     AGENT_SEEN_WITHIN,
     CONF_AFTER_DOWNLOAD_MINUTES,
     CONF_AFTER_GAME_MINUTES,
@@ -56,7 +58,8 @@ _LOGGER = logging.getLogger(__name__)
 
 TICK = timedelta(seconds=30)
 BAD_STATES = (STATE_UNKNOWN, STATE_UNAVAILABLE, "none", "")
-IDLE_PROMPT_TAG = "buero_pc_leerlauf"
+IDLE_PROMPT_TAG = "steam_engine_pc_idle"
+REMINDER_TAG = "steam_engine_auto_off_reminder"
 
 # Start type (step 13c, from the automation buro_pc_startart_merken). Safety margins, not settings.
 OFF_CONFIRM = timedelta(minutes=2)  # unreachable this long = PC is off
@@ -118,6 +121,7 @@ class PcPower:
         ]
         if self.reachable_entity:
             watched.append(self.reachable_entity)
+        self._unsubs.append(self.hass.bus.async_listen("mobile_app_notification_action", self._on_push_action))
         self._unsubs.append(async_track_state_change_event(self.hass, watched, self._on_state_change))
         self._unsubs.append(async_track_time_interval(self.hass, self._on_tick, TICK))
         self._unsubs.append(async_track_time_change(self.hass, self._on_full_hour, minute=0, second=0))
@@ -316,7 +320,7 @@ class PcPower:
                     "channel": self.tx("channel_pc"),
                     "notification_icon": "mdi:desktop-tower-monitor",
                     "clickAction": self.notify[CONF_LINK],
-                    "actions": [{"action": "PC_LEERLAUF_AUS", "title": self.tx("idle_button")}],
+                    "actions": [{"action": ACTION_PC_SHUTDOWN, "title": self.tx("idle_button")}],
                 },
             }
         )
@@ -345,16 +349,36 @@ class PcPower:
                 "title": self.tx("reminder_title"),
                 "message": self.tx("reminder_message", hours=after),
                 "data": {
-                    "tag": "pc_abschaltung",
+                    "tag": REMINDER_TAG,
                     "channel": self.tx("channel_pc"),
                     "importance": "default",
                     "actions": [
-                        {"action": "PC_AUTOAUS_AN", "title": self.tx("reminder_button")},
+                        {"action": ACTION_AUTO_OFF_ON, "title": self.tx("reminder_button")},
                         {"action": "URI", "title": self.tx("button_view"), "uri": self.notify[CONF_LINK]},
                     ],
                 },
             }
         )
+
+    @callback
+    def _on_push_action(self, event: Event) -> None:
+        """Buttons of the idle prompt (shut down) and of the reminder (switch auto off on again)."""
+        action = event.data.get("action")
+        if action == ACTION_PC_SHUTDOWN:
+            _LOGGER.info("Shutdown from the idle push")
+            self._notify({"message": "clear_notification", "data": {"tag": IDLE_PROMPT_TAG}})
+            # Through the PC switch, so its shutdown lock still applies
+            self.hass.async_create_task(
+                self.hass.services.async_call("switch", "turn_off", target={"entity_id": self.own.pc}, blocking=False)
+            )
+        elif action == ACTION_AUTO_OFF_ON:
+            _LOGGER.info("Auto off switched on from the reminder push")
+            self._notify({"message": "clear_notification", "data": {"tag": REMINDER_TAG}})
+            self.hass.async_create_task(
+                self.hass.services.async_call(
+                    "switch", "turn_on", target={"entity_id": self.own.auto_off_enabled}, blocking=False
+                )
+            )
 
     # --- start type: keep the wake flag honest ------------------------------------------------
     # The wake paths set switch.buro_pc_von_automation_geweckt themselves. Here it is reset
@@ -451,7 +475,7 @@ class PcPower:
                     "title": self.tx("lock_title"),
                     "message": self.tx("lock_message", reason=reason),
                     "data": {
-                        "tag": "pc_schutz",
+                        "tag": "steam_engine_pc_lock",
                         "channel": self.tx("channel_pc"),
                         "notification_icon": "mdi:shield-lock-outline",
                         "clickAction": self.notify[CONF_LINK],

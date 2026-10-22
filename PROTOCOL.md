@@ -1,8 +1,8 @@
 # MQTT protocol between the PC and Home Assistant
 
 The Windows side (Steam agent, `install.ps1`, `uninstall.ps1`, `report.ps1`) and the integration talk
-over MQTT. Up to version 0.1 every name in it was German; version 0.2 switches to the English names
-below. During the switch the integration understands both (see *Migration*).
+over MQTT. Up to version 0.1 every name in it was German; since version 0.2 the names are English.
+The old names are listed for reference (see *Migration*).
 
 Retained topics keep their last message, so Home Assistant has the state again after a restart.
 
@@ -30,7 +30,7 @@ Retained topics keep their last message, so Home Assistant has the state again a
 | `neustarten` | `restart` | restart the PC |
 | `sperren` | `lock` | lock the PC |
 | `ping` | `ping` | agent answers with its state |
-| `ausfuehren:<name>[:<arg>]` | `run:<name>[:<arg>]` | run a plugin script from `plugins.psd1` |
+| `ausfuehren:<name>[:<arg>]` | `run:<name>[:<arg>]` | run a plugin script from `plugins.psd1`; the argument goes to it as `-Job` |
 
 ## Agent state (`steam/agent/state`)
 
@@ -135,3 +135,7 @@ existed only from an older retained discovery message.
    listens on both command topics and understands old and new commands. Dashboards that read the old
    states or attributes are changed at the same time.
 3. The integration sends the new commands and drops the old names; the agent drops the old commands.
+   `Install-SteamEngine.ps1` converts `erweiterungen.psd1` (keys `Befehle`, `Belegt`, `Prozesse`,
+   `NachlaufSek`) to `plugins.psd1` (`Commands`, `Busy`, `Processes`, `AfterSec`).
+
+All three steps are done; nothing reads the old names any more.
