@@ -8,7 +8,8 @@ $ErrorActionPreference = 'Stop'
 $loginFile     = Join-Path $PSScriptRoot 'steam_login.txt'
 $logFile       = Join-Path $PSScriptRoot 'install.log'
 $lockFile      = Join-Path $PSScriptRoot 'install.lock'
-$reportScript  = Join-Path $env:LOCALAPPDATA 'SteamBibliothekReport\report.ps1'
+$seRoot = Join-Path $env:LOCALAPPDATA 'SteamEngine'
+$reportScript  = Join-Path $seRoot 'library\report.ps1'
 # Test switch: this file next to the script pretends that much free space (in GB)
 $spaceTestFile = Join-Path $PSScriptRoot 'space_test_free_gb.txt'
 # Reserve for the space check: 10 % of the game size, at least 5 GB
@@ -18,10 +19,10 @@ $spaceReserveMin   = 5GB
 $mqttClientId       = ($env:COMPUTERNAME.ToLower() + '-steam-installation')
 $mqttJobTopic       = 'steam/job'
 $mqttDiscoveryTopic = 'homeassistant/sensor/steam_installation_status/config'
-$mqttCredFile       = Join-Path $env:LOCALAPPDATA 'SteamBibliothekReport\mqtt_credentials.txt'
+$mqttCredFile       = Join-Path $seRoot 'mqtt_credentials.txt'
 $mqttRetainedStates = @('done', 'done_with_errors')
 
-. (Join-Path $env:LOCALAPPDATA 'SteamBibliothekReport\mqtt_publish.ps1')
+. (Join-Path $seRoot 'mqtt_publish.ps1')
 $seCfg              = Get-SteamEngineConfig
 $mqttHost           = $seCfg.MqttHost
 $mqttPort           = $seCfg.MqttPort

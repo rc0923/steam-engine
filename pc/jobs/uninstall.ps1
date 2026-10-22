@@ -11,9 +11,10 @@ $logFile      = Join-Path $PSScriptRoot 'uninstall.log'
 $installLock  = Join-Path $PSScriptRoot 'install.lock'
 $mqttClientId = ($env:COMPUTERNAME.ToLower() + '-steam-deinstallation')
 $mqttTopic    = 'steam/uninstall'
-$mqttCredFile = Join-Path $env:LOCALAPPDATA 'SteamBibliothekReport\mqtt_credentials.txt'
-$reportScript = Join-Path $env:LOCALAPPDATA 'SteamBibliothekReport\report.ps1'
-. (Join-Path $env:LOCALAPPDATA 'SteamBibliothekReport\mqtt_publish.ps1')
+$seRoot = Join-Path $env:LOCALAPPDATA 'SteamEngine'
+$mqttCredFile = Join-Path $seRoot 'mqtt_credentials.txt'
+$reportScript = Join-Path $seRoot 'library\report.ps1'
+. (Join-Path $seRoot 'mqtt_publish.ps1')
 $seCfg    = Get-SteamEngineConfig
 $mqttHost = $seCfg.MqttHost
 $mqttPort = $seCfg.MqttPort

@@ -8,7 +8,7 @@
 # CONNECT payload or lines read from the credentials file.
 
 # Shared local settings of Steam Engine. Install-SteamEngine.ps1 creates them:
-# %LOCALAPPDATA%\SteamBibliothekReport\steam-engine.local.psd1, e.g.
+# %LOCALAPPDATA%\SteamEngine\settings.psd1, e.g.
 # @{ MqttHost = 'homeassistant.local'; MqttPort = 1883; SteamCmdDir = 'C:\SteamCMD'; InstallLibrary = 'D:\SteamLibrary' }
 # Without the file or a value the default applies. SteamRoot comes from the registry of the Steam client.
 function Get-SteamEngineConfig {
@@ -21,7 +21,7 @@ function Get-SteamEngineConfig {
     }
     $reg = Get-ItemProperty 'HKCU:\Software\Valve\Steam' -ErrorAction SilentlyContinue
     if ($reg -and $reg.SteamPath) { $cfg.SteamRoot = ($reg.SteamPath -replace '/', '\') }
-    $f = Join-Path $env:LOCALAPPDATA 'SteamBibliothekReport\steam-engine.local.psd1'
+    $f = Join-Path $env:LOCALAPPDATA 'SteamEngine\settings.psd1'
     if (Test-Path $f) {
         try {
             $d = Import-PowerShellDataFile $f

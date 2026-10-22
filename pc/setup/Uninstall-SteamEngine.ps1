@@ -7,8 +7,9 @@ Removes the PC side of Steam Engine. Counterpart of Install-SteamEngine.ps1.
 What it does (with -Yes):
   1. Cleans up Home Assistant: clears the retained MQTT discovery of the agent (the entities disappear)
      and the retained states (steam/agent/..., steam/job, steam/library, steam/history and the old topics of 0.1).
-  2. Stops the Steam agent and removes the scheduled tasks SteamAgent and SteamBibliothekReport.
-  3. Deletes SteamAgent, SteamAuftrag and SteamBibliothekReport in %LOCALAPPDATA% (with the credentials).
+  2. Stops the Steam agent and removes the scheduled tasks "Steam Engine Agent" and "Steam Engine Library"
+     (and those of version 0.1, SteamAgent and SteamBibliothekReport).
+  3. Deletes %LOCALAPPDATA%\SteamEngine (with the credentials) and the folders of version 0.1.
   4. With -SteamCmd also the SteamCMD folder. Games and the Steam client stay untouched.
 Plugins (ESPHome build, backup) have their own parts and are not removed here.
 The switch of 0.1 still works: -Ja = -Yes.
@@ -21,9 +22,10 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $L = $env:LOCALAPPDATA
-$folders = @((Join-Path $L 'SteamAgent'), (Join-Path $L 'SteamAuftrag'), (Join-Path $L 'SteamBibliothekReport'))
-$tasks = @('SteamAgent', 'SteamBibliothekReport')
-$publish = Join-Path $L 'SteamBibliothekReport\mqtt_publish.ps1'
+$root = Join-Path $L 'SteamEngine'
+$folders = @($root, (Join-Path $L 'SteamAgent'), (Join-Path $L 'SteamAuftrag'), (Join-Path $L 'SteamBibliothekReport'))
+$tasks = @('Steam Engine Agent', 'Steam Engine Library', 'SteamAgent', 'SteamBibliothekReport')
+$publish = Join-Path $root 'mqtt_publish.ps1'
 
 function Info($text) { Write-Host "   $text" }
 function Invoke-Step($text, [scriptblock]$action) {
@@ -49,7 +51,7 @@ $topics = @(
     'homeassistant/sensor/steam_installation_status/config',
     'steam/agent/state', 'steam/agent/status', 'steam/job', 'steam/library', 'steam/history',
     'steam/installation', 'steam/bibliothek', 'steam/verlauf')
-foreach ($file in @((Join-Path $L 'SteamAgent\plugins.psd1'), (Join-Path $L 'SteamAgent\erweiterungen.psd1'))) {
+foreach ($file in @((Join-Path $root 'agent\plugins.psd1'), (Join-Path $L 'SteamAgent\erweiterungen.psd1'))) {
     if (-not (Test-Path $file)) { continue }
     $p = Import-PowerShellDataFile $file
     $commands = if ($p.Commands) { $p.Commands } else { $p.Befehle }
@@ -64,7 +66,7 @@ Write-Host ''; Write-Host '== Clean up Home Assistant (MQTT)' -ForegroundColor C
 if (Test-Path $publish) {
     . $publish
     $cfg = Get-SteamEngineConfig
-    $cred = Get-MqttCredentials (Join-Path $L 'SteamBibliothekReport\mqtt_credentials.txt')
+    $cred = Get-MqttCredentials (Join-Path $root 'mqtt_credentials.txt')
     foreach ($t in $topics) {
         Invoke-Step "clear $t" {
             try {

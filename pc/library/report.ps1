@@ -7,14 +7,15 @@ $ErrorActionPreference = 'Stop'
 
 $mqttTopic = 'steam/library'
 $mqttClientId = ($env:COMPUTERNAME.ToLower() + '-steam-bibliothek')
-$credFile = Join-Path $PSScriptRoot 'mqtt_credentials.txt'
+$seRoot = Join-Path $env:LOCALAPPDATA 'SteamEngine'
+$credFile = Join-Path $seRoot 'mqtt_credentials.txt'
 $logFile = Join-Path $PSScriptRoot 'report.log'
 
 function Write-Log($message) {
     "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')  $message" | Add-Content -Path $logFile
 }
 
-. (Join-Path $PSScriptRoot 'mqtt_publish.ps1')
+. (Join-Path $seRoot 'mqtt_publish.ps1')
 $seCfg = Get-SteamEngineConfig
 $mqttHost = $seCfg.MqttHost
 $mqttPort = $seCfg.MqttPort
@@ -28,7 +29,7 @@ if ([string]::IsNullOrWhiteSpace($mqttCreds.Username) -or [string]::IsNullOrWhit
 # Notice an interrupted Steam job: when the PC was switched off in the middle of install.ps1,
 # install.lock and the (not retained) state 'downloading' stay behind - HA would then report a stuck
 # download and keep the PC on for up to 6 h.
-$installDir  = Join-Path $env:LOCALAPPDATA 'SteamAuftrag'
+$installDir  = Join-Path $seRoot 'jobs'
 $installLock = Join-Path $installDir 'install.lock'
 if (Test-Path $installLock) {
     try {

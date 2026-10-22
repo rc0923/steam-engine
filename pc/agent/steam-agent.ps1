@@ -1,7 +1,8 @@
 # Steam agent: reports the state of the Steam client and the PC to Home Assistant over MQTT and takes
 # commands from it (see PROTOCOL.md): install:<appids>, uninstall:<appid>, library, shutdown, restart,
 # lock, ping and run:<plugin>[:<arg>].
-# Runs in the background, started by the scheduled task "SteamAgent" at logon.
+# Runs in the background, started by the scheduled task "Steam Engine Agent" at logon.
+# Lives in %LOCALAPPDATA%\SteamEngine\agent (see pc/setup/Install-SteamEngine.ps1).
 # ASCII only in this file (Windows PowerShell 5.1 reads .ps1 without BOM as ANSI).
 $ErrorActionPreference = 'Stop'
 
@@ -14,11 +15,12 @@ $libraryTopic     = 'steam/library'           # sent by report.ps1, announced he
 $historyTopic     = 'steam/history'           # sent by report.ps1, announced here
 $jobTopic         = 'steam/job'               # sent by install.ps1 and report.ps1, announced here
 $telemetryExpireSec = 90
-$credFile        = Join-Path $env:LOCALAPPDATA 'SteamBibliothekReport\mqtt_credentials.txt'
+$seRoot = Join-Path $env:LOCALAPPDATA 'SteamEngine'
+$credFile        = Join-Path $seRoot 'mqtt_credentials.txt'
 $logFile         = Join-Path $PSScriptRoot 'steam-agent.log'
-$reportScript    = Join-Path $env:LOCALAPPDATA 'SteamBibliothekReport\report.ps1'
-$installScript   = Join-Path $env:LOCALAPPDATA 'SteamAuftrag\install.ps1'
-$uninstallScript = Join-Path $env:LOCALAPPDATA 'SteamAuftrag\uninstall.ps1'
+$reportScript    = Join-Path $seRoot 'library\report.ps1'
+$installScript   = Join-Path $seRoot 'jobs\install.ps1'
+$uninstallScript = Join-Path $seRoot 'jobs\uninstall.ps1'
 $intervalSec     = 20
 # Plugins: a local file next to the agent, not in the repository, e.g.
 # @{ Commands = @{ esphome_update = 'C:\ESPHome\update.ps1' }
@@ -35,7 +37,7 @@ $downloadActiveSec = 180
 # 32768 Downloading, 65536 Staging, 131072 Committing (like install.ps1)
 $steamBusyBits = 231168
 
-. (Join-Path $env:LOCALAPPDATA 'SteamBibliothekReport\mqtt_publish.ps1')
+. (Join-Path $seRoot 'mqtt_publish.ps1')
 $seCfg    = Get-SteamEngineConfig
 $mqttHost = $seCfg.MqttHost
 $mqttPort = $seCfg.MqttPort

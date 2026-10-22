@@ -114,7 +114,7 @@ Your own automations can keep the PC on: give any entity the label **PC busy** (
 While it is on (automations and scripts: while they run), the PC is not shut down. Use
 `steam_engine.pc_wake` before and `steam_engine.pc_shutdown_when_idle` after the work.
 
-Scripts on the PC can be started from HA too: list them in `%LOCALAPPDATA%\SteamAgent\plugins.psd1`
+Scripts on the PC can be started from HA too: list them in `%LOCALAPPDATA%\SteamEngine\agent\plugins.psd1`
 (`Commands`, see `PROTOCOL.md`), the agent then offers a button per script and a busy sensor per
 `Busy` entry.
 
