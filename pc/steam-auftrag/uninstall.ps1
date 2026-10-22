@@ -1,43 +1,42 @@
 param([Parameter(Mandatory = $true)][string]$AppId)
-# Deinstalliert ein Steam-Spiel aus der Bibliothek des Steam-Clients.
-# Ohne SteamCMD: dessen app_uninstall kennt die Bibliotheken des Clients nicht ("Not installed", getestet 2026-10-20).
-# Gestartet vom Steam-Agenten (Befehl 'deinstallieren:<appid>'). Das Ergebnis geht per MQTT (Topic
-# steam/deinstallation, Schritt 11c1, vorher HA-Ereignis per REST) an Home Assistant; die Bibliothek meldet
-# danach der Agent (Manifest weg -> report.ps1).
-# Nur ASCII in dieser Datei (Windows PowerShell 5.1 liest .ps1 ohne BOM als ANSI).
+# Uninstalls a Steam game from the libraries of the Steam client.
+# Without SteamCMD: its app_uninstall does not know the client's libraries ("Not installed").
+# Started by the Steam agent (command uninstall:<appid>). The result goes to Home Assistant over MQTT
+# (topic steam/uninstall, see PROTOCOL.md); the agent then sends the library (manifest gone -> report.ps1).
+# ASCII only in this file (Windows PowerShell 5.1 reads .ps1 without BOM as ANSI).
 $ErrorActionPreference = 'Stop'
 
-$logFile     = Join-Path $PSScriptRoot 'uninstall.log'
-$installLock = Join-Path $PSScriptRoot 'install.lock'
+$logFile      = Join-Path $PSScriptRoot 'uninstall.log'
+$installLock  = Join-Path $PSScriptRoot 'install.lock'
 $mqttClientId = ($env:COMPUTERNAME.ToLower() + '-steam-deinstallation')
-$mqttTopic    = 'steam/deinstallation'
+$mqttTopic    = 'steam/uninstall'
 $mqttCredFile = Join-Path $env:LOCALAPPDATA 'SteamBibliothekReport\mqtt_credentials.txt'
 . (Join-Path $env:LOCALAPPDATA 'SteamBibliothekReport\mqtt_publish.ps1')
 $seCfg    = Get-SteamEngineConfig
 $mqttHost = $seCfg.MqttHost
 $mqttPort = $seCfg.MqttPort
-# Nur echte "gerade aktiv"-Bits (wie install.ps1 und steam-agent.ps1)
+# Only real "active right now" bits (like install.ps1 and steam-agent.ps1)
 $steamBusyBits = 231168
 
 function Write-Log($message) {
     "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')  $message" | Add-Content -Path $logFile
 }
 
-function Send-Ergebnis($ergebnis, $name, $grund, $freiGb) {
+function Send-Result($result, $name, $reason, $freeGb) {
     try {
         $creds = Get-MqttCredentials $mqttCredFile
-        $body = [ordered]@{ appid = $AppId; name = $name; ergebnis = $ergebnis; grund = $grund; frei_gb = $freiGb }
+        $body = [ordered]@{ appid = $AppId; name = $name; result = $result; reason = $reason; free_gb = $freeGb }
         $bytes = [System.Text.Encoding]::UTF8.GetBytes(($body | ConvertTo-Json -Compress))
         Publish-MqttRetained -BrokerHost $mqttHost -Port $mqttPort -ClientId $mqttClientId `
             -Username $creds.Username -Password $creds.Password -Topic $mqttTopic -PayloadBytes $bytes -Qos 1 -Retain $false
     } catch {
-        Write-Log "Warnung: Ergebnis konnte nicht an HA gemeldet werden: $($_.Exception.Message)"
+        Write-Log "Warning: could not report the result to HA: $($_.Exception.Message)"
     }
 }
 
-function Stop-Mit($grund, $name) {
-    Write-Log "FEHLER: appid=$AppId - $grund"
-    Send-Ergebnis 'fehler' $name $grund $null
+function Stop-With($reason, $name) {
+    Write-Log "ERROR: appid=$AppId - $reason"
+    Send-Result 'error' $name $reason $null
     exit 1
 }
 
@@ -59,13 +58,13 @@ function Get-LibraryPaths($steamRoot) {
     return @($paths | Sort-Object -Unique)
 }
 
-if ($AppId -notmatch '^\d+$') { Stop-Mit 'ungueltige appid' $null }
-Write-Log "Deinstallation angefordert: appid=$AppId"
+if ($AppId -notmatch '^\d+$') { Stop-With 'invalid appid' $null }
+Write-Log "Uninstall requested: appid=$AppId"
 
 if (Test-Path $installLock) {
     $lockPid = (Get-Content $installLock -Raw -ErrorAction SilentlyContinue).Trim()
     if ($lockPid -match '^\d+$' -and (Get-Process -Id ([int]$lockPid) -ErrorAction SilentlyContinue)) {
-        Stop-Mit 'es laeuft gerade ein Steam-Auftrag' $null
+        Stop-With 'a Steam job is running' $null
     }
 }
 
@@ -75,7 +74,7 @@ foreach ($lib in (Get-LibraryPaths $steamRoot)) {
     $p = Join-Path $lib ("steamapps\appmanifest_{0}.acf" -f $AppId)
     if (Test-Path $p) { $manifest = $p; $libRoot = $lib; break }
 }
-if (-not $manifest) { Stop-Mit 'nicht installiert' $null }
+if (-not $manifest) { Stop-With 'not installed' $null }
 
 $c = Get-Content $manifest -Raw
 $name       = if ($c -match '"name"\s+"([^"]*)"') { $matches[1] } else { $AppId }
@@ -83,33 +82,33 @@ $installDir = if ($c -match '"installdir"\s+"([^"]*)"') { $matches[1] } else { '
 $flags      = if ($c -match '"StateFlags"\s+"(\d+)"') { [int64]$matches[1] } else { 0 }
 $sizeGb     = if ($c -match '"SizeOnDisk"\s+"(\d+)"') { [math]::Round([int64]$matches[1] / 1GB, 1) } else { $null }
 
-if (($flags -band $steamBusyBits) -ne 0) { Stop-Mit "Steam bearbeitet das Spiel gerade (StateFlags=$flags)" $name }
-# installdir kommt aus dem Manifest; nur ein einfacher Ordnername darf geloescht werden
+if (($flags -band $steamBusyBits) -ne 0) { Stop-With "Steam is working on the game right now (StateFlags=$flags)" $name }
+# installdir comes from the manifest; only a plain folder name may be deleted
 if ([string]::IsNullOrWhiteSpace($installDir) -or $installDir -match '[\\/:]' -or $installDir -match '^\.+$') {
-    Stop-Mit "unerwarteter Installationsordner '$installDir'" $name
+    Stop-With "unexpected install folder '$installDir'" $name
 }
 $apps    = Join-Path $libRoot 'steamapps'
 $gameDir = Join-Path $apps ('common\' + $installDir)
 
 $reg = Get-ItemProperty 'HKCU:\Software\Valve\Steam' -ErrorAction SilentlyContinue
 if ($reg -and [int]$reg.RunningAppID -ne 0) {
-    Stop-Mit "es laeuft gerade ein Spiel (appid=$($reg.RunningAppID))" $name
+    Stop-With "a game is running (appid=$($reg.RunningAppID))" $name
 }
 
-# Steam-Client beenden, sonst haelt er das Spiel im Speicher fuer installiert. Danach wieder starten.
+# Stop the Steam client, otherwise it keeps the game as installed in memory. Start it again afterwards.
 $exe = if ($reg -and $reg.SteamExe) { $reg.SteamExe -replace '/', '\' } else { Join-Path $steamRoot 'steam.exe' }
-$steamLief = [bool](Get-Process steam -ErrorAction SilentlyContinue)
-if ($steamLief) {
-    Write-Log 'Beende Steam-Client.'
+$steamWasRunning = [bool](Get-Process steam -ErrorAction SilentlyContinue)
+if ($steamWasRunning) {
+    Write-Log 'Stopping the Steam client.'
     Start-Process -FilePath $exe -ArgumentList '-shutdown'
     for ($w = 0; $w -lt 60 -and (Get-Process steam -ErrorAction SilentlyContinue); $w++) { Start-Sleep -Seconds 1 }
-    if (Get-Process steam -ErrorAction SilentlyContinue) { Stop-Mit 'Steam-Client hat sich nach 60 s nicht beendet' $name }
+    if (Get-Process steam -ErrorAction SilentlyContinue) { Stop-With 'the Steam client did not exit within 60 s' $name }
     Start-Sleep -Seconds 3
 }
 
-$fehler = $null
+$failure = $null
 try {
-    # Erst die Spieldateien, dann das Manifest: bleibt etwas haengen, sieht Steam das Spiel nicht als weg an
+    # Game files first, then the manifest: if something stays behind, Steam does not see the game as gone
     if (Test-Path $gameDir) { Remove-Item -LiteralPath $gameDir -Recurse -Force }
     Remove-Item -LiteralPath $manifest -Force
     foreach ($rest in @(
@@ -120,20 +119,20 @@ try {
         if (Test-Path -LiteralPath $rest) { Remove-Item -LiteralPath $rest -Recurse -Force -ErrorAction SilentlyContinue }
     }
 } catch {
-    $fehler = $_.Exception.Message
+    $failure = $_.Exception.Message
 }
 
-if ($steamLief) {
+if ($steamWasRunning) {
     Start-Process -FilePath $exe -ArgumentList '-silent'
-    Write-Log 'Steam-Client neu gestartet.'
+    Write-Log 'Steam client started again.'
 }
 
-$freiGb = $null
-try { $freiGb = [math]::Round((Get-PSDrive ($libRoot.Substring(0, 1))).Free / 1GB, 1) } catch { }
+$freeGb = $null
+try { $freeGb = [math]::Round((Get-PSDrive ($libRoot.Substring(0, 1))).Free / 1GB, 1) } catch { }
 
-if ($fehler) {
-    Stop-Mit "Loeschen fehlgeschlagen: $fehler" $name
+if ($failure) {
+    Stop-With "deleting failed: $failure" $name
 }
-Write-Log "OK: appid=$AppId ($name) deinstalliert aus $gameDir (ca. $sizeGb GB), frei auf dem Laufwerk: $freiGb GB."
-Send-Ergebnis 'ok' $name $null $freiGb
+Write-Log "OK: appid=$AppId ($name) uninstalled from $gameDir (about $sizeGb GB), free on the drive: $freeGb GB."
+Send-Result 'ok' $name $null $freeGb
 exit 0

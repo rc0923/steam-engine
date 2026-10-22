@@ -1,40 +1,45 @@
-# Steam-Agent: meldet den Zustand des Steam-Clients per MQTT an Home Assistant.
-# Ersetzt schrittweise die Steam-Sensoren aus HASS.Agent (Schritt 5 im README).
-# Nimmt ueber steam/agent/befehl die Befehle 'auftrag:<appids>' (11c1), 'bibliothek' (Schritt 5c),
-# 'deinstallieren:<appid>' und 'herunterfahren', 'neustarten', 'sperren', 'ping' (Schritt 11a2) an.
-# Laeuft dauerhaft im Hintergrund, gestartet von der geplanten Aufgabe "SteamAgent" bei der Anmeldung.
-# Nur ASCII in dieser Datei (Windows PowerShell 5.1 liest .ps1 ohne BOM als ANSI).
+# Steam agent: reports the state of the Steam client and the PC to Home Assistant over MQTT and takes
+# commands from it (see PROTOCOL.md): install:<appids>, uninstall:<appid>, library, shutdown, restart,
+# lock, ping and run:<plugin>[:<arg>].
+# Runs in the background, started by the scheduled task "SteamAgent" at logon.
+# ASCII only in this file (Windows PowerShell 5.1 reads .ps1 without BOM as ANSI).
 $ErrorActionPreference = 'Stop'
 
-$mqttClientId = ($env:COMPUTERNAME.ToLower() + '-steam-agent')
-$stateTopic   = 'steam/agent/state'
-$statusTopic  = 'steam/agent/status'   # online/offline, offline setzt der Broker ueber den Last Will
-$befehlTopic  = 'steam/agent/befehl'   # Befehle von HA: auftrag, bibliothek, deinstallieren:<appid>
-$telemetrieTopic = 'steam/agent/telemetrie'   # jeden Durchlauf: letzte Eingabe, Netzwerkdurchsatz (Schritt 11a1)
-$telemetrieExpireSec = 90
-$credFile     = Join-Path $env:LOCALAPPDATA 'SteamBibliothekReport\mqtt_credentials.txt'
-$logFile      = Join-Path $PSScriptRoot 'steam-agent.log'
-$reportScript = Join-Path $env:LOCALAPPDATA 'SteamBibliothekReport\report.ps1'
-$installScript = Join-Path $env:LOCALAPPDATA 'SteamAuftrag\install.ps1'
+$mqttClientId     = ($env:COMPUTERNAME.ToLower() + '-steam-agent')
+$stateTopic       = 'steam/agent/state'
+$statusTopic      = 'steam/agent/status'      # online/offline; the broker sets offline by the last will
+$commandTopic     = 'steam/agent/command'
+$telemetryTopic   = 'steam/agent/telemetry'   # every round: last input, network rate
+$libraryTopic     = 'steam/library'           # sent by report.ps1, announced here
+$historyTopic     = 'steam/history'           # sent by report.ps1, announced here
+$jobTopic         = 'steam/job'               # sent by install.ps1 and report.ps1, announced here
+# Until 0.1 the integration sent its commands to this topic in German; still understood during the switch
+$oldCommandTopic  = 'steam/agent/befehl'
+$telemetryExpireSec = 90
+$credFile        = Join-Path $env:LOCALAPPDATA 'SteamBibliothekReport\mqtt_credentials.txt'
+$logFile         = Join-Path $PSScriptRoot 'steam-agent.log'
+$reportScript    = Join-Path $env:LOCALAPPDATA 'SteamBibliothekReport\report.ps1'
+$installScript   = Join-Path $env:LOCALAPPDATA 'SteamAuftrag\install.ps1'
 $uninstallScript = Join-Path $env:LOCALAPPDATA 'SteamAuftrag\uninstall.ps1'
-$intervalSec  = 20
-# Erweiterungen (Schritt 11a3): lokale Datei neben dem Agenten, nicht im Repo, z. B.
-# @{ Befehle = @{ esphome_update = 'C:\ESPHome\update.ps1' }
-#    Belegt  = @{ esphome = @{ Prozesse = @('esphome','cc1plus','ninja'); NachlaufSek = 120 } } }
-# Befehle: HA-Knopf -> 'ausfuehren:<name>' startet das Skript. Belegt: Belegt-Sensor je Eintrag
-# (an, solange einer der Prozesse laeuft, plus Nachlauf), in HA mit Label "PC beschaeftigt" markieren.
-$erweiterungenFile = Join-Path $PSScriptRoot 'erweiterungen.psd1'
-$keepAliveSec = 60     # Broker trennt nach 1,5 x so viel Stille; der Agent pingt jeden Durchlauf
-$refreshSec   = 300    # Stand auch ohne Aenderung regelmaessig senden
-$expireSec    = 900    # HA setzt die Sensoren auf "nicht verfuegbar", wenn der Agent so lange schweigt
-# Steam-Ordner fuer downloading\ gilt als aktiv, wenn dort in dieser Zeit geschrieben wurde
+$intervalSec     = 20
+# Plugins: a local file next to the agent, not in the repository, e.g.
+# @{ Commands = @{ esphome_update = 'C:\ESPHome\update.ps1' }
+#    Busy     = @{ esphome = @{ Processes = @('esphome','cc1plus','ninja'); AfterSec = 120 } } }
+# Commands: a button in HA sends 'run:<name>' and starts the script. Busy: a sensor per entry, on while
+# one of the processes runs (plus AfterSec); give it the label "PC beschaeftigt" in HA.
+# Until 0.1 the file was erweiterungen.psd1 with the keys Befehle, Belegt, Prozesse and NachlaufSek.
+$pluginsFile    = Join-Path $PSScriptRoot 'plugins.psd1'
+$oldPluginsFile = Join-Path $PSScriptRoot 'erweiterungen.psd1'
+$keepAliveSec = 60     # the broker disconnects after 1.5 x this much silence; the agent pings every round
+$refreshSec   = 300    # send the state regularly even without a change
+$expireSec    = 900    # HA marks the sensors unavailable when the agent is silent this long
+# A game folder in downloading\ counts as active when Steam wrote to it within this time
 $downloadActiveSec = 180
-# Nur echte "gerade aktiv"-Bits: 256 Update Running, 512 Paused, 1024 Started,
-# 32768 Downloading, 65536 Staging, 131072 Committing (wie install.ps1)
+# Only real "active right now" bits: 256 Update Running, 512 Paused, 1024 Started,
+# 32768 Downloading, 65536 Staging, 131072 Committing (like install.ps1)
 $steamBusyBits = 231168
 
 . (Join-Path $env:LOCALAPPDATA 'SteamBibliothekReport\mqtt_publish.ps1')
-# MQTT-Adresse aus steam-engine.local.psd1 (Schritt 11d1)
 $seCfg    = Get-SteamEngineConfig
 $mqttHost = $seCfg.MqttHost
 $mqttPort = $seCfg.MqttPort
@@ -63,7 +68,7 @@ function Get-LibraryPaths($steamRoot) {
     return @($paths | Sort-Object -Unique)
 }
 
-# --- Telemetrie (Schritt 11a1, ersetzt die HASS.Agent-Sensoren idle_time und netzwerkdurchsatz) ---
+# --- Telemetry: last input and network rate ---
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -71,7 +76,7 @@ public static class SteamAgentInput {
     [StructLayout(LayoutKind.Sequential)]
     struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }
     [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LASTINPUTINFO plii);
-    // Millisekunden seit der letzten Tastatur-/Mauseingabe in dieser Sitzung
+    // Milliseconds since the last keyboard or mouse input in this session
     public static uint IdleMilliseconds() {
         LASTINPUTINFO l = new LASTINPUTINFO();
         l.cbSize = (uint)Marshal.SizeOf(l);
@@ -83,13 +88,13 @@ public static class SteamAgentInput {
 
 $script:netLast = $null
 
-function Get-Telemetrie {
+function Get-Telemetry {
     $idleMs = [SteamAgentInput]::IdleMilliseconds()
-    $zuletzt = (Get-Date).ToUniversalTime().AddMilliseconds(-[double]$idleMs)
-    # Rechenrauschen glaetten: kleiner 3 s Unterschied = dieselbe Eingabe, sonst neuer Zustand in HA
-    if ($script:lastZuletzt -and [math]::Abs(($zuletzt - $script:lastZuletzt).TotalSeconds) -lt 3) { $zuletzt = $script:lastZuletzt }
-    $script:lastZuletzt = $zuletzt
-    # Durchsatz am Adapter mit Standardroute (HASS.Agent mass fest 'Ethernet', der PC haengt aber am WLAN)
+    $lastInput = (Get-Date).ToUniversalTime().AddMilliseconds(-[double]$idleMs)
+    # Smooth out rounding noise: less than 3 s apart = the same input, otherwise a new state in HA
+    if ($script:lastInput -and [math]::Abs(($lastInput - $script:lastInput).TotalSeconds) -lt 3) { $lastInput = $script:lastInput }
+    $script:lastInput = $lastInput
+    # Rate at the adapter with the default route (Wi-Fi or Ethernet, whatever the PC uses)
     $rate = $null
     try {
         $route = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction Stop | Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | Select-Object -First 1
@@ -98,44 +103,57 @@ function Get-Telemetrie {
             $bytes = [int64]$st.ReceivedBytes + [int64]$st.SentBytes
             $now = Get-Date
             if ($script:netLast -and $script:netLast.Name -eq $st.Name) {
-                $dt = ($now - $script:netLast.Zeit).TotalSeconds
+                $dt = ($now - $script:netLast.Time).TotalSeconds
                 if ($dt -gt 0.5) { $rate = [math]::Max(0, [math]::Round(($bytes - $script:netLast.Bytes) / $dt)) }
             }
-            $script:netLast = @{ Bytes = $bytes; Zeit = $now; Name = $st.Name }
+            $script:netLast = @{ Bytes = $bytes; Time = $now; Name = $st.Name }
         }
     } catch { }
     return [ordered]@{
-        zuletzt_aktiv = $zuletzt.ToString('yyyy-MM-ddTHH:mm:ss+00:00')
-        netz_bytes_s  = $rate
-        netz_adapter  = if ($script:netLast) { $script:netLast.Name } else { $null }
+        last_input      = $lastInput.ToString('yyyy-MM-ddTHH:mm:ss+00:00')
+        network_bytes_s = $rate
+        network_adapter = if ($script:netLast) { $script:netLast.Name } else { $null }
     }
 }
 
-function Get-Erweiterungen {
-    $leer = @{ Befehle = @{}; Belegt = @{} }
-    if (-not (Test-Path $erweiterungenFile)) { return $leer }
+function Get-Plugins {
+    $empty = @{ Commands = @{}; Busy = @{} }
     try {
-        $e = Import-PowerShellDataFile $erweiterungenFile
-        if (-not $e.Befehle) { $e.Befehle = @{} }
-        if (-not $e.Belegt) { $e.Belegt = @{} }
-        return $e
+        if (Test-Path $pluginsFile) {
+            $p = Import-PowerShellDataFile $pluginsFile
+            $result = @{ Commands = $p.Commands; Busy = @{} }
+            if ($p.Busy) {
+                foreach ($k in $p.Busy.Keys) { $result.Busy[$k] = @{ Processes = $p.Busy[$k].Processes; AfterSec = $p.Busy[$k].AfterSec } }
+            }
+        } elseif (Test-Path $oldPluginsFile) {
+            # Old file of 0.1 with German keys
+            $p = Import-PowerShellDataFile $oldPluginsFile
+            $result = @{ Commands = $p.Befehle; Busy = @{} }
+            if ($p.Belegt) {
+                foreach ($k in $p.Belegt.Keys) { $result.Busy[$k] = @{ Processes = $p.Belegt[$k].Prozesse; AfterSec = $p.Belegt[$k].NachlaufSek } }
+            }
+        } else {
+            return $empty
+        }
+        if (-not $result.Commands) { $result.Commands = @{} }
+        return $result
     } catch {
-        Write-Log "Warnung: $erweiterungenFile nicht lesbar: $($_.Exception.Message)"
-        return $leer
+        Write-Log "Warning: plugin file not readable: $($_.Exception.Message)"
+        return $empty
     }
 }
 
-$script:belegtZuletzt = @{}
+$script:busySeen = @{}
 
-function Get-Belegt {
-    # Je Belegt-Eintrag ON, solange einer der Prozesse laeuft, und noch NachlaufSek danach
+function Get-Busy {
+    # Per Busy entry ON while one of the processes runs, and AfterSec longer
     $r = [ordered]@{}
-    foreach ($name in ($script:erweiterungen.Belegt.Keys | Sort-Object)) {
-        $cfg = $script:erweiterungen.Belegt[$name]
-        $nachlauf = if ($cfg.NachlaufSek) { [int]$cfg.NachlaufSek } else { 0 }
-        if (Get-Process -Name @($cfg.Prozesse) -ErrorAction SilentlyContinue) { $script:belegtZuletzt[$name] = Get-Date }
-        $an = $script:belegtZuletzt.ContainsKey($name) -and ((Get-Date) - $script:belegtZuletzt[$name]).TotalSeconds -lt [math]::Max($nachlauf, 1)
-        $r[$name.ToLower()] = if ($an) { 'ON' } else { 'OFF' }
+    foreach ($name in ($script:plugins.Busy.Keys | Sort-Object)) {
+        $cfg = $script:plugins.Busy[$name]
+        $after = if ($cfg.AfterSec) { [int]$cfg.AfterSec } else { 0 }
+        if (Get-Process -Name @($cfg.Processes) -ErrorAction SilentlyContinue) { $script:busySeen[$name] = Get-Date }
+        $on = $script:busySeen.ContainsKey($name) -and ((Get-Date) - $script:busySeen[$name]).TotalSeconds -lt [math]::Max($after, 1)
+        $r[$name.ToLower()] = if ($on) { 'ON' } else { 'OFF' }
     }
     return $r
 }
@@ -145,22 +163,22 @@ function Get-SteamState {
     $reg = Get-ItemProperty 'HKCU:\Software\Valve\Steam' -ErrorAction SilentlyContinue
     $runningAppId = if ($reg -and $reg.RunningAppID) { [int]$reg.RunningAppID } else { 0 }
 
-    $laedtApps = New-Object System.Collections.ArrayList
+    $downloadingApps = New-Object System.Collections.ArrayList
     $manifestIds = New-Object System.Collections.ArrayList
-    $bibliotheken = New-Object System.Collections.ArrayList
+    $libraries = New-Object System.Collections.ArrayList
     $now = Get-Date
     $script:librariesOk = $true
     foreach ($lib in (Get-LibraryPaths $steamRoot)) {
         $apps = Join-Path $lib 'steamapps'
         if (-not (Test-Path $apps)) { $script:librariesOk = $false }
-        # Freier Platz je Bibliothek (Schritt 8a), ganze GB, damit ein Download nicht jeden Durchlauf meldet
+        # Free space per library in whole GB, so a download does not report every round
         try {
             $drive = [System.IO.DriveInfo]::new([System.IO.Path]::GetPathRoot($lib))
-            [void]$bibliotheken.Add([ordered]@{
-                pfad      = $lib
-                laufwerk  = $drive.Name.TrimEnd('\')
-                frei_gb   = [int][math]::Floor($drive.AvailableFreeSpace / 1GB)
-                gesamt_gb = [int][math]::Round($drive.TotalSize / 1GB)
+            [void]$libraries.Add([ordered]@{
+                path     = $lib
+                drive    = $drive.Name.TrimEnd('\')
+                free_gb  = [int][math]::Floor($drive.AvailableFreeSpace / 1GB)
+                total_gb = [int][math]::Round($drive.TotalSize / 1GB)
             })
         } catch { }
         foreach ($acf in (Get-ChildItem -Path $apps -Filter 'appmanifest_*.acf' -ErrorAction SilentlyContinue)) {
@@ -169,37 +187,37 @@ function Get-SteamState {
             $flags = if ($c -match '"StateFlags"\s+"(\d+)"') { [int64]$matches[1] } else { 0 }
             $appId = if ($c -match '"appid"\s+"(\d+)"') { $matches[1] } else { $acf.BaseName -replace 'appmanifest_', '' }
             [void]$manifestIds.Add($appId)
-            if (($flags -band $steamBusyBits) -ne 0 -and -not $laedtApps.Contains($appId)) { [void]$laedtApps.Add($appId) }
+            if (($flags -band $steamBusyBits) -ne 0 -and -not $downloadingApps.Contains($appId)) { [void]$downloadingApps.Add($appId) }
         }
-        # Zusaetzlich: schreibt Steam gerade in downloading\<appid>? (Fortschritt im Manifest taugt nicht)
+        # Also: is Steam writing to downloading\<appid> right now? (the manifest progress is not reliable)
         $dl = Join-Path $apps 'downloading'
         foreach ($dir in (Get-ChildItem -Path $dl -Directory -ErrorAction SilentlyContinue)) {
             if ($dir.Name -notmatch '^\d+$') { continue }
             $recent = Get-ChildItem -Path $dir.FullName -Recurse -File -ErrorAction SilentlyContinue |
                 Where-Object { ($now - $_.LastWriteTime).TotalSeconds -lt $downloadActiveSec } | Select-Object -First 1
-            if ($recent -and -not $laedtApps.Contains($dir.Name)) { [void]$laedtApps.Add($dir.Name) }
+            if ($recent -and -not $downloadingApps.Contains($dir.Name)) { [void]$downloadingApps.Add($dir.Name) }
         }
     }
 
-    # Fuer die Erkennung von Deinstallationen in der Hauptschleife (nicht Teil der MQTT-Meldung)
+    # For noticing uninstalls in the main loop (not part of the MQTT message)
     $script:manifestIds = @($manifestIds | Sort-Object -Unique)
 
-    $laeuft = [bool](Get-Process steam -ErrorAction SilentlyContinue)
+    $running = [bool](Get-Process steam -ErrorAction SilentlyContinue)
     return [ordered]@{
-        steam_laeuft = if ($laeuft) { 'ON' } else { 'OFF' }
-        steam_laedt  = if ($laedtApps.Count -gt 0) { 'ON' } else { 'OFF' }
-        laedt_appids = @($laedtApps.ToArray())
-        spiel_laeuft = if ($runningAppId -ne 0) { 'ON' } else { 'OFF' }
-        spiel_appid  = $runningAppId
-        # Groesster freie Platz ueber alle Bibliotheken, Einzelwerte in bibliotheken
-        frei_gb      = if ($bibliotheken.Count -gt 0) { ($bibliotheken | ForEach-Object { $_.frei_gb } | Measure-Object -Maximum).Maximum } else { $null }
-        bibliotheken = @($bibliotheken.ToArray())
-        belegt       = Get-Belegt
+        steam_running      = if ($running) { 'ON' } else { 'OFF' }
+        steam_downloading  = if ($downloadingApps.Count -gt 0) { 'ON' } else { 'OFF' }
+        downloading_appids = @($downloadingApps.ToArray())
+        game_running       = if ($runningAppId -ne 0) { 'ON' } else { 'OFF' }
+        game_appid         = $runningAppId
+        # Most free space of all libraries, the single values in libraries
+        free_gb            = if ($libraries.Count -gt 0) { ($libraries | ForEach-Object { $_.free_gb } | Measure-Object -Maximum).Maximum } else { $null }
+        libraries          = @($libraries.ToArray())
+        busy               = Get-Busy
     }
 }
 
-# --- Dauerhafte MQTT-Verbindung (Senden und Befehle empfangen) ---
-# Hilfsfunktionen aus mqtt_publish.ps1. Zugangsdaten nie loggen oder in Fehlermeldungen packen.
+# --- Permanent MQTT connection (send, and receive commands) ---
+# Helpers from mqtt_publish.ps1. Never log credentials or put them into error messages.
 $script:mqtt = $null
 $script:mqttStream = $null
 $script:lastRx = Get-Date
@@ -237,14 +255,14 @@ function Connect-Mqtt {
     $client = [System.Net.Sockets.TcpClient]::new()
     if (-not $client.ConnectAsync($mqttHost, $mqttPort).Wait(10000)) {
         $client.Close()
-        throw "Zeitueberschreitung beim Verbindungsaufbau zu ${mqttHost}:${mqttPort}."
+        throw "Timeout connecting to ${mqttHost}:${mqttPort}."
     }
     $script:mqtt = $client
     $script:mqttStream = $client.GetStream()
     $script:mqttStream.ReadTimeout = 10000
     $script:mqttStream.WriteTimeout = 10000
 
-    # CONNECT: Clean Session, Last Will 'offline' (retained, QoS 1), Benutzer + Passwort
+    # CONNECT: clean session, last will 'offline' (retained, QoS 1), user and password
     $body = [System.Collections.Generic.List[byte]]::new()
     $body.AddRange((Get-MqttStringBytes 'MQTT'))
     $body.Add(4)
@@ -258,21 +276,23 @@ function Connect-Mqtt {
     $body.AddRange((Get-MqttStringBytes $creds.Password))
     Write-MqttPacket 0x10 $body.ToArray()
     $ack = Read-MqttPacket
-    if ($ack.Type -ne 0x20 -or $ack.Body.Length -ne 2) { throw 'Unerwartete CONNACK-Antwort vom Broker.' }
-    if ($ack.Body[1] -ne 0) { throw "MQTT-Verbindung vom Broker abgelehnt, Return Code $($ack.Body[1])." }
+    if ($ack.Type -ne 0x20 -or $ack.Body.Length -ne 2) { throw 'Unexpected CONNACK from the broker.' }
+    if ($ack.Body[1] -ne 0) { throw "MQTT connection refused by the broker, return code $($ack.Body[1])." }
 
-    # SUBSCRIBE auf das Befehls-Topic (QoS 1), SUBACK kommt in Wait-Befehle an
+    # SUBSCRIBE to the command topics (QoS 1); the SUBACK arrives in Wait-Commands
     $sub = [System.Collections.Generic.List[byte]]::new()
     $sub.Add(0); $sub.Add(1)
-    $sub.AddRange((Get-MqttStringBytes $befehlTopic))
-    $sub.Add(1)
+    foreach ($t in @($commandTopic, $oldCommandTopic)) {
+        $sub.AddRange((Get-MqttStringBytes $t))
+        $sub.Add(1)
+    }
     Write-MqttPacket 0x82 $sub.ToArray()
 
     Send-MqttText $statusTopic 'online' $true
 }
 
 function Send-MqttText($topic, [string]$text, [bool]$retain) {
-    # QoS 0: die Verbindung selbst wird ueber PINGREQ/PINGRESP ueberwacht
+    # QoS 0: the connection itself is watched by PINGREQ/PINGRESP
     $body = [System.Collections.Generic.List[byte]]::new()
     $body.AddRange((Get-MqttStringBytes $topic))
     $body.AddRange([System.Text.Encoding]::UTF8.GetBytes($text))
@@ -285,86 +305,96 @@ function Send-Mqtt($topic, $obj, [bool]$retain) {
     Send-MqttText $topic ($obj | ConvertTo-Json -Compress -Depth 6) $retain
 }
 
-function Invoke-Befehl([string]$befehl) {
-    if ($befehl -match '^ausfuehren:([a-z0-9_]+)(?::([a-z0-9_.,=;-]+))?$') {
-        # Nur Befehle aus erweiterungen.psd1 (Whitelist), nie beliebige Pfade aus MQTT. Optionales
-        # Argument (Schritt 11c2, nur einfache Zeichen) geht als -Auftrag an das Skript.
+function Convert-OldCommand([string]$command) {
+    # Commands of 0.1 (German) -> 0.2
+    if ($command -match '^auftrag:(.*)$') { return 'install:' + $matches[1] }
+    if ($command -match '^deinstallieren:(.*)$') { return 'uninstall:' + $matches[1] }
+    if ($command -match '^ausfuehren:(.*)$') { return 'run:' + $matches[1] }
+    switch ($command) {
+        'bibliothek'     { return 'library' }
+        'herunterfahren' { return 'shutdown' }
+        'neustarten'     { return 'restart' }
+        'sperren'        { return 'lock' }
+    }
+    return $command
+}
+
+function Start-Script([string]$path, [string]$arguments) {
+    Start-Process powershell.exe -WindowStyle Hidden -PassThru `
+        -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File "' + $path + '"' + $arguments)
+}
+
+function Invoke-AgentCommand([string]$command) {
+    $command = Convert-OldCommand $command
+    if ($command -match '^run:([a-z0-9_]+)(?::([a-z0-9_.,=;-]+))?$') {
+        # Only commands from the plugin file (allow list), never any path from MQTT. The optional
+        # argument (simple characters only) goes to the script as -Job.
         $name = $matches[1]
         $argument = $matches[2]
-        $key = @($script:erweiterungen.Befehle.Keys | Where-Object { $_.ToLower() -eq $name }) | Select-Object -First 1
-        if (-not $key) { Write-Log "Befehl ausfuehren:$name ist nicht in erweiterungen.psd1 eingetragen, ignoriert."; return }
-        $skript = $script:erweiterungen.Befehle[$key]
-        $zusatz = if ($argument) { ' -Auftrag "' + $argument + '"' } else { '' }
-        Write-Log "Befehl ausfuehren:$name -> $skript$zusatz"
-        Start-Process powershell.exe -WindowStyle Hidden `
-            -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File "' + $skript + '"' + $zusatz) | Out-Null
+        $key = @($script:plugins.Commands.Keys | Where-Object { $_.ToLower() -eq $name }) | Select-Object -First 1
+        if (-not $key) { Write-Log "Command run:$name is not in the plugin file, ignored."; return }
+        $scriptPath = $script:plugins.Commands[$key]
+        $extra = if ($argument) { ' -Job "' + $argument + '"' } else { '' }
+        Write-Log "Command run:$name -> $scriptPath$extra"
+        Start-Script $scriptPath $extra | Out-Null
         return
     }
-    if ($befehl -match '^auftrag:([0-9,]+)$') {
-        # Schritt 11c1: App-IDs kommen mit dem Befehl, install.ps1 braucht kein HA-Token mehr.
-        # Doppelstarts verhindert install.ps1 selbst (install.lock)
+    if ($command -match '^install:([0-9,]+)$') {
+        # install.ps1 prevents a second run by itself (install.lock)
         $ids = $matches[1].Trim(',')
-        Write-Log "Befehl auftrag: install.ps1 fuer $ids gestartet."
-        Start-Process powershell.exe -WindowStyle Hidden `
-            -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File "' + $installScript + '" -AuftragIds ' + $ids) | Out-Null
+        Write-Log "Command install: install.ps1 started for $ids."
+        Start-Script $installScript (' -JobAppIds ' + $ids) | Out-Null
         return
     }
-    if ($befehl -match '^deinstallieren:(\d+)$') {
-        # Pruefungen (laufendes Spiel, laufender Auftrag) macht uninstall.ps1 selbst
+    if ($command -match '^uninstall:(\d+)$') {
+        # uninstall.ps1 checks by itself for a running game or job
         $appId = $matches[1]
-        Write-Log "Befehl deinstallieren: uninstall.ps1 fuer appid=$appId gestartet."
-        Start-Process powershell.exe -WindowStyle Hidden `
-            -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File "' + $uninstallScript + '" -AppId ' + $appId) | Out-Null
+        Write-Log "Command uninstall: uninstall.ps1 started for appid=$appId."
+        Start-Script $uninstallScript (' -AppId ' + $appId) | Out-Null
         return
     }
-    switch ($befehl) {
-        'auftrag' {
-            # Altes Format ohne App-IDs (vor Schritt 11c1); HA sendet jetzt auftrag:<ids>
-            Write-Log 'Befehl auftrag ohne App-IDs ignoriert (erwartet auftrag:<appid>,...).'
-        }
-        'bibliothek' {
+    switch ($command) {
+        'library' {
             if ($script:reportProc -and -not $script:reportProc.HasExited) {
-                Write-Log 'Befehl bibliothek: Report laeuft schon.'
+                Write-Log 'Command library: report is running already.'
             } else {
-                Write-Log 'Befehl bibliothek: report.ps1 gestartet.'
-                $script:reportProc = Start-Process powershell.exe -WindowStyle Hidden -PassThru `
-                    -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File "' + $reportScript + '"')
+                Write-Log 'Command library: report.ps1 started.'
+                $script:reportProc = Start-Script $reportScript ''
             }
         }
-        # PC-Befehle (Schritt 11a2, ersetzen die HASS.Agent-Befehle pc_shutdown/pc_restart/pc_lock).
-        # Die Abschalt-Sperre (Steam laedt, Erweiterung belegt) prueft HA vorher in switch.buro_pc.
-        'herunterfahren' {
-            Write-Log 'Befehl herunterfahren: shutdown /s.'
-            Start-Process shutdown.exe -ArgumentList '/s /t 10 /c "Steam Engine: PC wird heruntergefahren"' -WindowStyle Hidden
+        # The shutdown lock (Steam downloading, plugin busy) is checked by HA before it sends this.
+        'shutdown' {
+            Write-Log 'Command shutdown: shutdown /s.'
+            Start-Process shutdown.exe -ArgumentList '/s /t 10 /c "Steam Engine: shutting down the PC"' -WindowStyle Hidden
         }
-        'neustarten' {
-            Write-Log 'Befehl neustarten: shutdown /r.'
-            Start-Process shutdown.exe -ArgumentList '/r /t 10 /c "Steam Engine: PC wird neu gestartet"' -WindowStyle Hidden
+        'restart' {
+            Write-Log 'Command restart: shutdown /r.'
+            Start-Process shutdown.exe -ArgumentList '/r /t 10 /c "Steam Engine: restarting the PC"' -WindowStyle Hidden
         }
-        'sperren' {
-            Write-Log 'Befehl sperren.'
+        'lock' {
+            Write-Log 'Command lock.'
             Start-Process rundll32.exe -ArgumentList 'user32.dll,LockWorkStation'
         }
         'ping' {
-            # Nur zum Testen des Befehlswegs, tut nichts
-            Write-Log 'Befehl ping empfangen.'
+            # Only to test the command path, does nothing
+            Write-Log 'Command ping received.'
         }
         default {
-            $kurz = if ($befehl.Length -gt 40) { $befehl.Substring(0, 40) } else { $befehl }
-            Write-Log "Unbekannter Befehl ignoriert: '$kurz'"
+            $short = if ($command.Length -gt 40) { $command.Substring(0, 40) } else { $command }
+            Write-Log "Unknown command ignored: '$short'"
         }
     }
 }
 
-function Wait-Befehle([int]$seconds) {
-    # Ersetzt das Start-Sleep der Hauptschleife: wartet auf Befehle, haelt die Verbindung am Leben
+function Wait-Commands([int]$seconds) {
+    # Replaces a sleep in the main loop: waits for commands and keeps the connection alive
     Write-MqttPacket 0xC0 ([byte[]]@())   # PINGREQ
     $deadline = (Get-Date).AddSeconds($seconds)
     while ((Get-Date) -lt $deadline) {
         if (-not $script:mqtt.Client.Poll(1000000, [System.Net.Sockets.SelectMode]::SelectRead)) { continue }
-        if ($script:mqtt.Available -eq 0) { throw 'MQTT-Verbindung vom Broker getrennt.' }
+        if ($script:mqtt.Available -eq 0) { throw 'MQTT connection closed by the broker.' }
         $pkt = Read-MqttPacket
-        if ($pkt.Type -ne 0x30) { continue }   # SUBACK, PINGRESP, ... nur als Lebenszeichen
+        if ($pkt.Type -ne 0x30) { continue }   # SUBACK, PINGRESP, ... only count as a sign of life
         $b = $pkt.Body
         $tlen = ([int]$b[0] -shl 8) -bor [int]$b[1]
         $topic = [System.Text.Encoding]::UTF8.GetString($b, 2, $tlen)
@@ -374,35 +404,36 @@ function Wait-Befehle([int]$seconds) {
             Write-MqttPacket 0x40 ([byte[]]@($b[$pos], $b[$pos + 1]))   # PUBACK
             $pos += 2
         }
-        if ($topic -ne $befehlTopic) { continue }
+        if ($topic -ne $commandTopic -and $topic -ne $oldCommandTopic) { continue }
         if (($pkt.Flags -band 0x01) -ne 0) {
-            Write-Log 'Retained Befehl ignoriert (nur frische Befehle zaehlen).'
+            Write-Log 'Retained command ignored (only fresh commands count).'
             continue
         }
-        Invoke-Befehl ([System.Text.Encoding]::UTF8.GetString($b, $pos, $b.Length - $pos).Trim().ToLower())
+        Invoke-AgentCommand ([System.Text.Encoding]::UTF8.GetString($b, $pos, $b.Length - $pos).Trim().ToLower())
     }
     if (((Get-Date) - $script:lastRx).TotalSeconds -gt ($seconds * 3)) {
-        throw 'Keine Antwort vom MQTT-Broker.'
+        throw 'No answer from the MQTT broker.'
     }
 }
 
 function Send-Discovery {
-    $device = [ordered]@{ identifiers = @('steam_pc'); name = 'Steam PC'; manufacturer = 'Eigenbau' }
+    # The unique IDs are the ones of 0.1 (German), so existing entities keep their entity IDs.
+    $device = [ordered]@{ identifiers = @('steam_pc'); name = 'Steam PC'; manufacturer = 'Steam Engine' }
     $sensors = @(
-        @{ key = 'steam_laedt';  name = 'Steam laedt (Agent)';  icon = 'mdi:download';      cls = 'running'; attrs = '{{ {"appids": value_json.laedt_appids} | tojson }}' },
-        @{ key = 'steam_laeuft'; name = 'Steam laeuft (Agent)'; icon = 'mdi:steam';         cls = 'running'; attrs = $null },
-        @{ key = 'spiel_laeuft'; name = 'Spiel laeuft (Agent)'; icon = 'mdi:gamepad-variant'; cls = 'running'; attrs = '{{ {"appid": value_json.spiel_appid} | tojson }}' }
+        @{ uid = 'steam_laedt';  key = 'steam_downloading'; name = 'Steam downloading'; icon = 'mdi:download';        attrs = '{{ {"appids": value_json.downloading_appids} | tojson }}' },
+        @{ uid = 'steam_laeuft'; key = 'steam_running';     name = 'Steam running';     icon = 'mdi:steam';           attrs = $null },
+        @{ uid = 'spiel_laeuft'; key = 'game_running';      name = 'Game running';      icon = 'mdi:gamepad-variant'; attrs = '{{ {"appid": value_json.game_appid} | tojson }}' }
     )
     foreach ($s in $sensors) {
         $cfg = [ordered]@{
             name           = $s.name
-            unique_id      = 'steam_agent_' + $s.key
-            object_id      = 'steam_agent_' + $s.key
+            unique_id      = 'steam_agent_' + $s.uid
+            object_id      = 'steam_agent_' + $s.uid
             state_topic    = $stateTopic
             value_template = '{{ value_json.' + $s.key + ' }}'
             payload_on     = 'ON'
             payload_off    = 'OFF'
-            device_class   = $s.cls
+            device_class   = 'running'
             icon           = $s.icon
             expire_after   = $expireSec
             device         = $device
@@ -411,69 +442,104 @@ function Send-Discovery {
             $cfg['json_attributes_topic'] = $stateTopic
             $cfg['json_attributes_template'] = $s.attrs
         }
-        Send-Mqtt ('homeassistant/binary_sensor/steam_agent_' + $s.key + '/config') $cfg $true
+        Send-Mqtt ('homeassistant/binary_sensor/steam_agent_' + $s.uid + '/config') $cfg $true
     }
-    # Schritt 12a: die frueheren Kompatibilitaets-Sensoren (steam_busy/prozessaktiv im HASS.Agent-Format)
-    # sind entfernt. Leere retained Discovery loescht sie in HA, auch bei aelteren Installationen.
-    foreach ($k in @('steam_busy', 'prozessaktiv')) {
-        Send-MqttText ('homeassistant/sensor/steam_agent_compat_' + $k + '/config') '' $true
-    }
-    # Freier Platz (Schritt 8a): Zustand = groesster Wert, Liste je Bibliothek als Attribut
+    # Free space: the state is the largest value, the list per library is an attribute
     $cfg = [ordered]@{
-        name                     = 'Steam Bibliothek frei'
+        name                     = 'Steam library free space'
         unique_id                = 'steam_agent_bibliothek_frei'
         object_id                = 'steam_agent_bibliothek_frei'
         state_topic              = $stateTopic
-        value_template           = '{{ value_json.frei_gb }}'
+        value_template           = '{{ value_json.free_gb }}'
         unit_of_measurement      = 'GB'
         device_class             = 'data_size'
         state_class              = 'measurement'
         icon                     = 'mdi:harddisk'
         json_attributes_topic    = $stateTopic
-        json_attributes_template = '{{ {"bibliotheken": value_json.bibliotheken} | tojson }}'
+        json_attributes_template = '{{ {"libraries": value_json.libraries} | tojson }}'
         expire_after             = $expireSec
         device                   = $device
     }
     Send-Mqtt 'homeassistant/sensor/steam_agent_bibliothek_frei/config' $cfg $true
-    # Telemetrie (Schritt 11a1): jeden Durchlauf gesendet, deshalb kurzes expire_after
+    # Telemetry is sent every round, hence the short expire_after
     $cfg = [ordered]@{
-        name           = 'Zuletzt aktiv'
+        name           = 'Last input'
         unique_id      = 'steam_agent_zuletzt_aktiv'
         object_id      = 'steam_agent_zuletzt_aktiv'
-        state_topic    = $telemetrieTopic
-        value_template = '{{ value_json.zuletzt_aktiv }}'
+        state_topic    = $telemetryTopic
+        value_template = '{{ value_json.last_input }}'
         device_class   = 'timestamp'
         icon           = 'mdi:clock-time-three-outline'
-        expire_after   = $telemetrieExpireSec
+        expire_after   = $telemetryExpireSec
         device         = $device
     }
     Send-Mqtt 'homeassistant/sensor/steam_agent_zuletzt_aktiv/config' $cfg $true
     $cfg = [ordered]@{
-        name                     = 'Netzwerkdurchsatz'
+        name                     = 'Network throughput'
         unique_id                = 'steam_agent_netzwerk'
         object_id                = 'steam_agent_netzwerk'
-        state_topic              = $telemetrieTopic
-        value_template           = '{{ value_json.netz_bytes_s if value_json.netz_bytes_s is not none else 0 }}'
+        state_topic              = $telemetryTopic
+        value_template           = '{{ value_json.network_bytes_s if value_json.network_bytes_s is not none else 0 }}'
         unit_of_measurement      = 'B/s'
         device_class             = 'data_rate'
         state_class              = 'measurement'
         icon                     = 'mdi:lan-connect'
-        json_attributes_topic    = $telemetrieTopic
-        json_attributes_template = '{{ {"adapter": value_json.netz_adapter} | tojson }}'
-        expire_after             = $telemetrieExpireSec
+        json_attributes_topic    = $telemetryTopic
+        json_attributes_template = '{{ {"adapter": value_json.network_adapter} | tojson }}'
+        expire_after             = $telemetryExpireSec
         device                   = $device
     }
     Send-Mqtt 'homeassistant/sensor/steam_agent_netzwerk/config' $cfg $true
-    # PC-Knoepfe (Schritt 11a2): verfuegbar, solange der Agent online ist
+    # Library and history from report.ps1 (retained). Until 0.1 they were announced by nothing in
+    # this repository, so they only existed from an older retained message.
+    $cfg = [ordered]@{
+        name                     = 'Steam library'
+        unique_id                = 'steam_bibliothek'
+        object_id                = 'steam_bibliothek'
+        state_topic              = $libraryTopic
+        value_template           = '{{ value_json.count }}'
+        unit_of_measurement      = 'games'
+        icon                     = 'mdi:steam'
+        json_attributes_topic    = $libraryTopic
+        json_attributes_template = '{{ {"count": value_json.count, "games": value_json.games} | tojson }}'
+        device                   = $device
+    }
+    Send-Mqtt 'homeassistant/sensor/steam_bibliothek/config' $cfg $true
+    $cfg = [ordered]@{
+        name                     = 'Update history'
+        unique_id                = 'steam_verlauf'
+        object_id                = 'steam_verlauf'
+        state_topic              = $historyTopic
+        value_template           = '{{ value_json.latest }}'
+        device_class             = 'timestamp'
+        icon                     = 'mdi:history'
+        json_attributes_topic    = $historyTopic
+        json_attributes_template = '{{ {"total": value_json.total, "entries": value_json.entries} | tojson }}'
+        device                   = $device
+    }
+    Send-Mqtt 'homeassistant/sensor/steam_verlauf/config' $cfg $true
+    # Job state from install.ps1 (which announces it too); here so it follows a new topic at once
+    $cfg = [ordered]@{
+        name                  = 'Steam job'
+        unique_id             = 'steam_installation_status'
+        object_id             = 'steam_installation_status'
+        state_topic           = $jobTopic
+        value_template        = '{{ value_json.state }}'
+        json_attributes_topic = $jobTopic
+        icon                  = 'mdi:tray-arrow-down'
+        device                = $device
+    }
+    Send-Mqtt 'homeassistant/sensor/steam_installation_status/config' $cfg $true
+    # PC buttons, available while the agent is online
     foreach ($k in @(
-            @{ key = 'herunterfahren'; name = 'PC herunterfahren'; icon = 'mdi:power' },
-            @{ key = 'neustarten';     name = 'PC neu starten';    icon = 'mdi:restart' },
-            @{ key = 'sperren';        name = 'PC sperren';        icon = 'mdi:lock' })) {
+            @{ uid = 'herunterfahren'; key = 'shutdown'; name = 'Shut down PC'; icon = 'mdi:power' },
+            @{ uid = 'neustarten';     key = 'restart';  name = 'Restart PC';   icon = 'mdi:restart' },
+            @{ uid = 'sperren';        key = 'lock';     name = 'Lock PC';      icon = 'mdi:lock' })) {
         $cfg = [ordered]@{
             name                  = $k.name
-            unique_id             = 'steam_agent_' + $k.key
-            object_id             = 'steam_agent_' + $k.key
-            command_topic         = $befehlTopic
+            unique_id             = 'steam_agent_' + $k.uid
+            object_id             = 'steam_agent_' + $k.uid
+            command_topic         = $commandTopic
             payload_press         = $k.key
             availability_topic    = $statusTopic
             payload_available     = 'online'
@@ -481,9 +547,9 @@ function Send-Discovery {
             icon                  = $k.icon
             device                = $device
         }
-        Send-Mqtt ('homeassistant/button/steam_agent_' + $k.key + '/config') $cfg $true
+        Send-Mqtt ('homeassistant/button/steam_agent_' + $k.uid + '/config') $cfg $true
     }
-    # Agent erreichbar: online beim Verbinden, offline per Last Will (PC aus, Agent abgestuerzt)
+    # Agent reachable: online on connect, offline by the last will (PC off, agent crashed)
     $cfg = [ordered]@{
         name         = 'Agent online'
         unique_id    = 'steam_agent_online'
@@ -496,15 +562,15 @@ function Send-Discovery {
         device       = $device
     }
     Send-Mqtt 'homeassistant/binary_sensor/steam_agent_online/config' $cfg $true
-    # Erweiterungen (Schritt 11a3): Knopf je Befehl, Belegt-Sensor je Eintrag
-    foreach ($name in $script:erweiterungen.Befehle.Keys) {
+    # Plugins: a button per command, a busy sensor per entry
+    foreach ($name in $script:plugins.Commands.Keys) {
         $n = $name.ToLower()
         $cfg = [ordered]@{
-            name                  = 'Befehl ' + $n
+            name                  = 'Run ' + $n
             unique_id             = 'steam_agent_cmd_' + $n
             object_id             = 'steam_agent_cmd_' + $n
-            command_topic         = $befehlTopic
-            payload_press         = 'ausfuehren:' + $n
+            command_topic         = $commandTopic
+            payload_press         = 'run:' + $n
             availability_topic    = $statusTopic
             payload_available     = 'online'
             payload_not_available = 'offline'
@@ -513,14 +579,14 @@ function Send-Discovery {
         }
         Send-Mqtt ('homeassistant/button/steam_agent_cmd_' + $n + '/config') $cfg $true
     }
-    foreach ($name in $script:erweiterungen.Belegt.Keys) {
+    foreach ($name in $script:plugins.Busy.Keys) {
         $n = $name.ToLower()
         $cfg = [ordered]@{
-            name           = 'Belegt ' + $n
+            name           = 'Busy ' + $n
             unique_id      = 'steam_agent_busy_' + $n
             object_id      = 'steam_agent_busy_' + $n
             state_topic    = $stateTopic
-            value_template = '{{ value_json.belegt.' + $n + ' | default("OFF") }}'
+            value_template = '{{ value_json.busy.' + $n + ' | default("OFF") }}'
             payload_on     = 'ON'
             payload_off    = 'OFF'
             device_class   = 'running'
@@ -532,19 +598,19 @@ function Send-Discovery {
     }
 }
 
-# Nur eine Instanz pro Benutzer
+# One instance per user
 $mutex = New-Object System.Threading.Mutex($false, 'Local\SteamAgentHA')
 if (-not $mutex.WaitOne(0)) { exit 0 }
 
 try {
     $creds = Get-MqttCredentials $credFile
     if ([string]::IsNullOrWhiteSpace($creds.Username) -or [string]::IsNullOrWhiteSpace($creds.Password)) {
-        Write-Log "Abbruch: MQTT-Zugangsdaten fehlen in $credFile."
+        Write-Log "Stopped: MQTT credentials missing in $credFile."
         exit 1
     }
     Write-Log "Start (PID $PID)."
-    $script:erweiterungen = Get-Erweiterungen
-    Write-Log ("Erweiterungen: Befehle [{0}], Belegt [{1}]" -f (@($script:erweiterungen.Befehle.Keys) -join ', '), (@($script:erweiterungen.Belegt.Keys) -join ', '))
+    $script:plugins = Get-Plugins
+    Write-Log ("Plugins: commands [{0}], busy [{1}]" -f (@($script:plugins.Commands.Keys) -join ', '), (@($script:plugins.Busy.Keys) -join ', '))
     $discoverySent = $false
     $lastJson = ''
     $lastSent = [datetime]::MinValue
@@ -555,19 +621,18 @@ try {
             if (-not $script:mqtt) { Connect-Mqtt; $discoverySent = $false }
             if (-not $discoverySent) { Send-Discovery; $discoverySent = $true }
             $state = Get-SteamState
-            # Deinstallation (Manifest weg): Bibliothek sofort neu melden, sonst erst bei der naechsten
-            # Anmeldung. Neue Installationen/Updates meldet HA selbst nach Download-Ende.
+            # Uninstall (manifest gone): send the library at once, otherwise only at the next logon.
+            # HA asks for the library itself after a download.
             if (-not $script:librariesOk) {
-                $script:manifestIds = $knownIds   # Bibliothek gerade nicht lesbar: nichts folgern
+                $script:manifestIds = $knownIds   # library not readable right now: conclude nothing
             } elseif ($null -ne $knownIds) {
-                $weg = @($knownIds | Where-Object { $script:manifestIds -notcontains $_ })
-                if ($weg.Count -gt 0) {
+                $gone = @($knownIds | Where-Object { $script:manifestIds -notcontains $_ })
+                if ($gone.Count -gt 0) {
                     if ($script:reportProc -and -not $script:reportProc.HasExited) {
-                        $script:manifestIds = $knownIds   # laeuft noch, im naechsten Durchlauf erneut
+                        $script:manifestIds = $knownIds   # still running, try again next round
                     } else {
-                        Write-Log "Manifest entfernt (appid $($weg -join ', ')), Bibliotheks-Report gestartet."
-                        $script:reportProc = Start-Process powershell.exe -WindowStyle Hidden -PassThru `
-                            -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File "' + $reportScript + '"')
+                        Write-Log "Manifest removed (appid $($gone -join ', ')), library report started."
+                        $script:reportProc = Start-Script $reportScript ''
                     }
                 }
             }
@@ -575,17 +640,16 @@ try {
             $json = $state | ConvertTo-Json -Compress -Depth 6
             if ($json -ne $lastJson -or ((Get-Date) - $lastSent).TotalSeconds -ge $refreshSec) {
                 Send-Mqtt $stateTopic $state $true
-                if ($json -ne $lastJson) { Write-Log "Stand: $json" }
+                if ($json -ne $lastJson) { Write-Log "State: $json" }
                 $lastJson = $json
                 $lastSent = Get-Date
             }
-            # Telemetrie jeden Durchlauf (nicht retained, nicht geloggt); HA nutzt den Zeitpunkt
-            # zugleich als Lebenszeichen des PCs (switch.buro_pc)
-            Send-Mqtt $telemetrieTopic (Get-Telemetrie) $false
-            Wait-Befehle $intervalSec
+            # Telemetry every round (not retained, not logged); HA also takes it as the PC's sign of life
+            Send-Mqtt $telemetryTopic (Get-Telemetry) $false
+            Wait-Commands $intervalSec
         } catch {
-            # Broker kurz weg o. ae.: Verbindung neu aufbauen, Discovery und Stand neu senden
-            Write-Log "Warnung: $($_.Exception.Message)"
+            # Broker gone for a moment or similar: connect again, send discovery and state again
+            Write-Log "Warning: $($_.Exception.Message)"
             Close-Mqtt
             $lastJson = ''
             Start-Sleep -Seconds $intervalSec
@@ -593,7 +657,7 @@ try {
     }
 } finally {
     if ($script:mqtt) {
-        # Sauber beendet: offline selbst melden (bei DISCONNECT schickt der Broker den Last Will nicht)
+        # Stopped cleanly: report offline ourselves (on DISCONNECT the broker does not send the last will)
         try { Send-MqttText $statusTopic 'offline' $true; Write-MqttPacket 0xE0 ([byte[]]@()) } catch { }
         Close-Mqtt
     }

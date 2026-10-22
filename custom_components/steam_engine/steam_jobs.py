@@ -195,6 +195,8 @@ class SteamJobs:
         self._cancel_queue_timer()
         if new is None or protocol.job_state(new.state) not in DONE:
             return
+        if old is not None and protocol.job_state(old.state) == protocol.job_state(new.state):
+            return  # only the name changed (German -> English), the job did not finish now
         # Job done: clear it. Not when HA reads the retained status again after a restart. After
         # an abort the job stays, so the "aborted" push can name the open games.
         if old is not None and old.state not in (STATE_UNKNOWN, STATE_UNAVAILABLE):

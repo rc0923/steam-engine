@@ -1,16 +1,16 @@
-# Minimaler MQTT-3.1.1-Publisher (CONNECT + PUBLISH[+PUBACK] + DISCONNECT) ueber rohes TCP.
-# Kein externer MQTT-Client noetig; genuegt fuer einzelne retained Publishes wie hier gebraucht.
+# Minimal MQTT 3.1.1 publisher (CONNECT + PUBLISH[+PUBACK] + DISCONNECT) over plain TCP.
+# No external MQTT client needed; enough for single retained publishes like the ones needed here.
+# ASCII only in this file (Windows PowerShell 5.1 reads .ps1 without BOM as ANSI).
 #
-# Sicherheitshinweis: CONNECT enthaelt Benutzername/Passwort im Klartext (Port 1883,
-# unverschluesselt). Diese Datei darf Zugangsdaten NIRGENDS ausgeben oder loggen - weder
-# ueber Write-Host/Write-Verbose noch in geworfenen Fehlermeldungen. Bei Verbindungsfehlern
-# nur Rueckgabecodes/generische Meldungen werfen, nie den CONNECT-Payload oder gelesene
-# Zeilen aus der Zugangsdaten-Datei.
+# Security note: CONNECT carries user name and password in plain text (port 1883, unencrypted).
+# This file must NEVER print or log credentials - neither by Write-Host/Write-Verbose nor in thrown
+# error messages. On connection errors only throw return codes or generic messages, never the
+# CONNECT payload or lines read from the credentials file.
 
-# Gemeinsame lokale Einstellungen der Steam Engine (Schritt 11d1). Install-SteamEngine.ps1 legt sie an:
-# %LOCALAPPDATA%\SteamBibliothekReport\steam-engine.local.psd1, z. B.
+# Shared local settings of Steam Engine. Install-SteamEngine.ps1 creates them:
+# %LOCALAPPDATA%\SteamBibliothekReport\steam-engine.local.psd1, e.g.
 # @{ MqttHost = 'homeassistant.local'; MqttPort = 1883; SteamCmdDir = 'C:\SteamCMD'; InstallLibrary = 'D:\SteamLibrary' }
-# Fehlt die Datei oder ein Wert, gilt der Standard. SteamRoot kommt aus der Registry des Steam-Clients.
+# Without the file or a value the default applies. SteamRoot comes from the registry of the Steam client.
 function Get-SteamEngineConfig {
     $cfg = [ordered]@{
         MqttHost       = 'homeassistant.local'
@@ -28,7 +28,7 @@ function Get-SteamEngineConfig {
             foreach ($k in @($d.Keys)) { if ($null -ne $d[$k] -and "$($d[$k])" -ne '') { $cfg[$k] = $d[$k] } }
         } catch { }
     }
-    # Ziel-Bibliothek fuer SteamCMD: leer = Steam-Hauptordner
+    # Target library for SteamCMD: empty = the main Steam folder
     if ([string]::IsNullOrWhiteSpace($cfg.InstallLibrary)) { $cfg.InstallLibrary = $cfg.SteamRoot }
     $cfg.MqttPort = [int]$cfg.MqttPort
     return $cfg
@@ -71,7 +71,7 @@ function Read-MqttExactBytes([System.IO.Stream]$Stream, [int]$Count) {
     $offset = 0
     while ($offset -lt $Count) {
         $read = $Stream.Read($buffer, $offset, $Count - $offset)
-        if ($read -le 0) { throw "Verbindung geschlossen beim Lesen der MQTT-Antwort." }
+        if ($read -le 0) { throw "Connection closed while reading the MQTT answer." }
         $offset += $read
     }
     return $buffer
@@ -95,7 +95,7 @@ function Publish-MqttRetained {
     try {
         $connectTask = $client.ConnectAsync($BrokerHost, $Port)
         if (-not $connectTask.Wait($TimeoutMs)) {
-            throw "Zeitueberschreitung beim Verbindungsaufbau zu ${BrokerHost}:${Port}."
+            throw "Timeout connecting to ${BrokerHost}:${Port}."
         }
         $stream = $client.GetStream()
         $stream.ReadTimeout = $TimeoutMs
@@ -132,11 +132,11 @@ function Publish-MqttRetained {
 
         $connAckHeader = Read-MqttExactBytes $stream 2
         if ($connAckHeader[0] -ne 0x20 -or $connAckHeader[1] -ne 0x02) {
-            throw "Unerwartete CONNACK-Antwort vom Broker."
+            throw "Unexpected CONNACK from the broker."
         }
         $connAckBody = Read-MqttExactBytes $stream 2
         if ($connAckBody[1] -ne 0x00) {
-            throw "MQTT-Verbindung vom Broker abgelehnt, Return Code $($connAckBody[1])."
+            throw "MQTT connection refused by the broker, return code $($connAckBody[1])."
         }
 
         # --- PUBLISH ---
@@ -164,12 +164,12 @@ function Publish-MqttRetained {
         if ($Qos -gt 0) {
             $pubAckHeader = Read-MqttExactBytes $stream 2
             if ($pubAckHeader[0] -ne 0x40 -or $pubAckHeader[1] -ne 0x02) {
-                throw "Unerwartete PUBACK-Antwort vom Broker."
+                throw "Unexpected PUBACK from the broker."
             }
             $pubAckBody = Read-MqttExactBytes $stream 2
             $ackId = ([int]$pubAckBody[0] -shl 8) -bor [int]$pubAckBody[1]
             if ($ackId -ne $packetId) {
-                throw "PUBACK-Packet-ID passt nicht (erwartet $packetId, erhalten $ackId)."
+                throw "PUBACK packet ID does not match (expected $packetId, got $ackId)."
             }
         }
 

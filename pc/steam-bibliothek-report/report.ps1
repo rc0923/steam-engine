@@ -1,6 +1,11 @@
+# Library report: sends the installed Steam games (steam/library) and the update history
+# (steam/history) to Home Assistant, both retained (see PROTOCOL.md). Also notices a Steam job that
+# was interrupted. Runs at logon, every 30 minutes, after each game of a job and on the agent's
+# command 'library'.
+# ASCII only in this file (Windows PowerShell 5.1 reads .ps1 without BOM as ANSI).
 $ErrorActionPreference = 'Stop'
 
-$mqttTopic = 'steam/bibliothek'
+$mqttTopic = 'steam/library'
 $mqttClientId = ($env:COMPUTERNAME.ToLower() + '-steam-bibliothek')
 $credFile = Join-Path $PSScriptRoot 'mqtt_credentials.txt'
 $logFile = Join-Path $PSScriptRoot 'report.log'
@@ -16,55 +21,54 @@ $mqttPort = $seCfg.MqttPort
 
 $mqttCreds = Get-MqttCredentials $credFile
 if ([string]::IsNullOrWhiteSpace($mqttCreds.Username) -or [string]::IsNullOrWhiteSpace($mqttCreds.Password)) {
-    Write-Log "Abbruch: MQTT-Zugangsdaten fehlen/unvollstaendig in $credFile."
+    Write-Log "Stopped: MQTT credentials missing or incomplete in $credFile."
     exit 1
 }
 
-# Abgebrochenen Steam-Auftrag erkennen: Wurde der PC mitten in install.ps1 ausgeschaltet,
-# bleiben install.lock und der (nicht-retained) HA-Status 'laedt' haengen - HA meldet dann
-# beim naechsten Einschalten "Steam meldet sich nicht mehr" und blockiert die Abschaltautomatik
-# (steam_laedt_wirklich) bis zu 6 h. Dieses Skript laeuft bei jeder Anmeldung und alle 30 min.
+# Notice an interrupted Steam job: when the PC was switched off in the middle of install.ps1,
+# install.lock and the (not retained) state 'downloading' stay behind - HA would then report a stuck
+# download and keep the PC on for up to 6 h.
 $installDir  = Join-Path $env:LOCALAPPDATA 'SteamAuftrag'
 $installLock = Join-Path $installDir 'install.lock'
 if (Test-Path $installLock) {
     try {
-        function Test-InstallLaeuft {
-            if (-not (Test-Path $installLock)) { return $true }  # Sperrdatei weg = install.ps1 normal beendet
+        function Test-InstallRunning {
+            if (-not (Test-Path $installLock)) { return $true }  # lock file gone = install.ps1 finished normally
             $lockPid = (Get-Content $installLock -Raw -ErrorAction SilentlyContinue)
             if ($lockPid) { $lockPid = $lockPid.Trim() }
             if ($lockPid -notmatch '^\d+$') { return $false }
             $p = Get-Process -Id ([int]$lockPid) -ErrorAction SilentlyContinue
             if (-not $p) { return $false }
-            # Kommandozeile pruefen statt nur PID - nach einem Neustart kann die PID neu vergeben sein.
-            # Ist sie nicht lesbar, reicht ein laufender PowerShell-Prozess mit dieser PID.
+            # Check the command line, not only the PID - after a restart the PID may belong to another process.
+            # If it is not readable, a running PowerShell process with this PID is enough.
             $proc = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $lockPid) -ErrorAction SilentlyContinue
             if ($proc -and $proc.CommandLine) { return [bool]($proc.CommandLine -match 'install\.ps1') }
             return ($p.ProcessName -eq 'powershell')
         }
-        $stillRunning = Test-InstallLaeuft
+        $stillRunning = Test-InstallRunning
         if (-not $stillRunning) {
-            # Zweite Pruefung: Endet install.ps1 gerade normal, ist die Sperrdatei gleich weg.
+            # Second check: if install.ps1 is just finishing normally, the lock file is gone in a moment.
             Start-Sleep -Seconds 15
-            $stillRunning = Test-InstallLaeuft
+            $stillRunning = Test-InstallRunning
             if ($stillRunning) {
-                Write-Log 'Abbruch-Pruefung: install.ps1 schien beendet, war aber nur am Abschliessen (2. Pruefung ok) - kein Abbruch gemeldet.'
+                Write-Log 'Abort check: install.ps1 looked finished but was only completing (2nd check ok) - no abort reported.'
             }
         }
         if (-not $stillRunning) {
-            $statusBody = [ordered]@{ status = 'abgebrochen'; grund = 'Auftrag wurde unterbrochen (PC aus oder Skript beendet). Auftrag erneut ausloesen.' }
-            $statusBytes = [System.Text.Encoding]::UTF8.GetBytes(($statusBody | ConvertTo-Json -Compress))
+            $stateBody = [ordered]@{ state = 'aborted'; reason = 'The job was interrupted (PC off or script stopped). Start it again.' }
+            $stateBytes = [System.Text.Encoding]::UTF8.GetBytes(($stateBody | ConvertTo-Json -Compress))
             Publish-MqttRetained -BrokerHost $mqttHost -Port $mqttPort -ClientId ($env:COMPUTERNAME.ToLower() + '-steam-auftrag-check') `
-                -Username $mqttCreds.Username -Password $mqttCreds.Password -Topic 'steam/installation' -PayloadBytes $statusBytes -Qos 1 -Retain $true
+                -Username $mqttCreds.Username -Password $mqttCreds.Password -Topic 'steam/job' -PayloadBytes $stateBytes -Qos 1 -Retain $true
             Remove-Item $installLock -Force -ErrorAction SilentlyContinue
-            "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')  Abgebrochener Auftrag erkannt (Sperrdatei ohne laufendes install.ps1) - Status 'abgebrochen' gemeldet." | Add-Content -Path (Join-Path $installDir 'install.log')
-            Write-Log "Abgebrochenen Steam-Auftrag erkannt und als 'abgebrochen' gemeldet."
+            "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')  Interrupted job found (lock file without a running install.ps1) - state 'aborted' sent." | Add-Content -Path (Join-Path $installDir 'install.log')
+            Write-Log "Interrupted Steam job found and reported as 'aborted'."
         }
     } catch {
-        Write-Log "Warnung: Pruefung auf abgebrochenen Steam-Auftrag fehlgeschlagen: $($_.Exception.Message)"
+        Write-Log "Warning: check for an interrupted Steam job failed: $($_.Exception.Message)"
     }
 }
 
-# Apps, die zwar ein appmanifest besitzen, aber keine Spiele sind (nie in der Steam-Bibliotheks-UI gelistet).
+# Apps that have an appmanifest but are no games (never listed in the Steam library)
 $excludedAppIds = @('228980')  # Steamworks Common Redistributables
 
 $steamRoot = $seCfg.SteamRoot
@@ -85,8 +89,8 @@ if (-not $libraryPaths.Contains($steamRoot)) {
 $games = @()
 $lastUpdated = @{}
 
-# Zuletzt gespielt (Schritt 8c, Vorschlag bei Platzmangel): steht zuverlaessig in localconfig.vdf
-# des Steam-Kontos, im appmanifest oft nur 0. Mehrere Konten: der juengste Wert zaehlt.
+# Last played (for the deletion suggestions when space runs out): reliable in the Steam account's
+# localconfig.vdf, in the appmanifest often only 0. Several accounts: the latest value counts.
 $lastPlayed = @{}
 foreach ($lc in (Get-ChildItem (Join-Path $steamRoot 'userdata\*\config\localconfig.vdf') -ErrorAction SilentlyContinue)) {
     try {
@@ -98,7 +102,7 @@ foreach ($lc in (Get-ChildItem (Join-Path $steamRoot 'userdata\*\config\localcon
             }
         }
     } catch {
-        Write-Log "Warnung: localconfig.vdf nicht lesbar ($($lc.FullName)): $($_.Exception.Message)"
+        Write-Log "Warning: localconfig.vdf not readable ($($lc.FullName)): $($_.Exception.Message)"
     }
 }
 foreach ($libPath in $libraryPaths) {
@@ -117,29 +121,34 @@ foreach ($libPath in $libraryPaths) {
         }
         $lp = if ($lastPlayed.ContainsKey([string]$appid)) { $lastPlayed[[string]$appid] } elseif ($c -match '"LastPlayed"\s+"(\d+)"') { [int64]$matches[1] } else { 0 }
         $games += [ordered]@{
-            appid   = [string]$appid
-            name    = $name
-            buildid = [string]$buildid
-            size_mb = [math]::Round($sizeOnDisk / 1MB)
-            zuletzt_gespielt = if ($lp -gt 0) { [DateTimeOffset]::FromUnixTimeSeconds($lp).LocalDateTime.ToString('yyyy-MM-dd') } else { '' }
+            appid       = [string]$appid
+            name        = $name
+            buildid     = [string]$buildid
+            size_mb     = [math]::Round($sizeOnDisk / 1MB)
+            last_played = if ($lp -gt 0) { [DateTimeOffset]::FromUnixTimeSeconds($lp).LocalDateTime.ToString('yyyy-MM-dd') } else { '' }
         }
     }
 }
 
 $games = @($games | Sort-Object { $_.name })
 
-# --- Update-Verlauf ---
-# Vergleicht die Build-IDs mit dem letzten Stand und protokolliert jede Aenderung in verlauf.jsonl
-# (eine JSON-Zeile pro Ereignis). Die letzten Eintraege gehen retained an MQTT 'steam/verlauf'
-# (HA: sensor.steam_verlauf). Quelle 'HA' = install.ps1 hat das Spiel innerhalb von 20 min
-# erfolgreich installiert (OK-Zeile in install.log), sonst 'Steam' (Steam-Client selbst).
-$verlaufTopic  = 'steam/verlauf'
-$standFile     = Join-Path $PSScriptRoot 'verlauf_stand.json'
-$verlaufFile   = Join-Path $PSScriptRoot 'verlauf.jsonl'
-$verlaufAnzeige = 30
+# --- Update history ---
+# Compares the build IDs with the last known state and writes every change to history.jsonl
+# (one JSON line per event). The latest entries go retained to steam/history. Source 'ha' = install.ps1
+# installed the game successfully within 20 min (OK line in install.log), otherwise 'steam' (the client).
+$historyTopic  = 'steam/history'
+$stateFile     = Join-Path $PSScriptRoot 'history_state.json'
+$historyFile   = Join-Path $PSScriptRoot 'history.jsonl'
+$historyShown  = 30
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
-function Get-HaOkZeiten {
+# Files of 0.1 with German names: rename once (old lines are translated when read, see below)
+foreach ($pair in @(@('verlauf_stand.json', $stateFile), @('verlauf.jsonl', $historyFile))) {
+    $old = Join-Path $PSScriptRoot $pair[0]
+    if ((Test-Path $old) -and -not (Test-Path $pair[1])) { Move-Item $old $pair[1] }
+}
+
+function Get-HaOkTimes {
     $map = @{}
     $installLogFile = Join-Path $installDir 'install.log'
     if (Test-Path $installLogFile) {
@@ -154,92 +163,109 @@ function Get-HaOkZeiten {
     return $map
 }
 
-function New-VerlaufEintrag($haOk, [datetime]$zeit, $appid, $name, $art, $alt, $neu) {
-    $quelle = 'Steam'
-    if ($art -ne 'entfernt' -and $haOk.ContainsKey($appid)) {
+function New-HistoryEntry($haOk, [datetime]$time, $appid, $name, $kind, $oldBuild, $newBuild) {
+    $source = 'steam'
+    if ($kind -ne 'removed' -and $haOk.ContainsKey($appid)) {
         foreach ($t in $haOk[$appid]) {
-            if ([math]::Abs(($t - $zeit).TotalMinutes) -le 20) { $quelle = 'HA'; break }
+            if ([math]::Abs(($t - $time).TotalMinutes) -le 20) { $source = 'ha'; break }
         }
     }
     return [ordered]@{
-        zeit   = $zeit.ToString('yyyy-MM-ddTHH:mm:sszzz')
-        appid  = [string]$appid
-        name   = $name
-        art    = $art
-        quelle = $quelle
-        alt    = [string]$alt
-        neu    = [string]$neu
+        time      = $time.ToString('yyyy-MM-ddTHH:mm:sszzz')
+        appid     = [string]$appid
+        name      = $name
+        kind      = $kind
+        source    = $source
+        old_build = [string]$oldBuild
+        new_build = [string]$newBuild
     }
 }
 
-$verlaufNeu = $false
+function ConvertTo-HistoryEntry($line) {
+    # A line of history.jsonl; lines written by 0.1 have German keys and values
+    $e = $line | ConvertFrom-Json
+    if ($null -eq $e.zeit) { return $e }
+    $kinds = @{ installiert = 'installed'; aktualisiert = 'updated'; entfernt = 'removed' }
+    $kind = if ($kinds.ContainsKey([string]$e.art)) { $kinds[[string]$e.art] } else { [string]$e.art }
+    return [pscustomobject][ordered]@{
+        time      = $e.zeit
+        appid     = $e.appid
+        name      = $e.name
+        kind      = $kind
+        source    = ([string]$e.quelle).ToLower()
+        old_build = $e.alt
+        new_build = $e.neu
+    }
+}
+
+$historyChanged = $false
 try {
-    $haOk = Get-HaOkZeiten
-    $jetzt = Get-Date
-    $eintraege = New-Object System.Collections.ArrayList
-    $stand = @{}
-    $standDa = Test-Path $standFile
-    $standZeit = $jetzt
-    if ($standDa) {
-        $standZeit = (Get-Item $standFile).LastWriteTime
-        $raw = [System.IO.File]::ReadAllText($standFile, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
-        foreach ($p in $raw.PSObject.Properties) { $stand[$p.Name] = $p.Value }
+    $haOk = Get-HaOkTimes
+    $now = Get-Date
+    $entries = New-Object System.Collections.ArrayList
+    $known = @{}
+    $knownExists = Test-Path $stateFile
+    $knownTime = $now
+    if ($knownExists) {
+        $knownTime = (Get-Item $stateFile).LastWriteTime
+        $raw = [System.IO.File]::ReadAllText($stateFile, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+        foreach ($p in $raw.PSObject.Properties) { $known[$p.Name] = $p.Value }
     }
 
-    $aktuell = @{}
-    foreach ($g in $games) { $aktuell[$g.appid] = $g }
+    $current = @{}
+    foreach ($g in $games) { $current[$g.appid] = $g }
 
     foreach ($g in $games) {
         if ([string]::IsNullOrEmpty($g.buildid) -or $g.buildid -eq '0') { continue }
-        $zeit = $jetzt
-        if ($lastUpdated.ContainsKey($g.appid)) { $zeit = $lastUpdated[$g.appid] }
-        if (-not $standDa) {
-            # Erstlauf: Verlauf aus LastUpdated der Manifeste rekonstruieren (alte Build-ID unbekannt).
+        $time = $now
+        if ($lastUpdated.ContainsKey($g.appid)) { $time = $lastUpdated[$g.appid] }
+        if (-not $knownExists) {
+            # First run: rebuild the history from LastUpdated of the manifests (old build ID unknown).
             if ($lastUpdated.ContainsKey($g.appid)) {
-                [void]$eintraege.Add((New-VerlaufEintrag $haOk $zeit $g.appid $g.name 'aktualisiert' '' $g.buildid))
+                [void]$entries.Add((New-HistoryEntry $haOk $time $g.appid $g.name 'updated' '' $g.buildid))
             }
-        } elseif (-not $stand.ContainsKey($g.appid)) {
-            if ($zeit -lt $standZeit.AddMinutes(-5)) { $zeit = $jetzt }
-            [void]$eintraege.Add((New-VerlaufEintrag $haOk $zeit $g.appid $g.name 'installiert' '' $g.buildid))
-        } elseif ([string]$stand[$g.appid].buildid -ne $g.buildid) {
-            if ($zeit -lt $standZeit.AddMinutes(-5)) { $zeit = $jetzt }
-            [void]$eintraege.Add((New-VerlaufEintrag $haOk $zeit $g.appid $g.name 'aktualisiert' $stand[$g.appid].buildid $g.buildid))
+        } elseif (-not $known.ContainsKey($g.appid)) {
+            if ($time -lt $knownTime.AddMinutes(-5)) { $time = $now }
+            [void]$entries.Add((New-HistoryEntry $haOk $time $g.appid $g.name 'installed' '' $g.buildid))
+        } elseif ([string]$known[$g.appid].buildid -ne $g.buildid) {
+            if ($time -lt $knownTime.AddMinutes(-5)) { $time = $now }
+            [void]$entries.Add((New-HistoryEntry $haOk $time $g.appid $g.name 'updated' $known[$g.appid].buildid $g.buildid))
         }
     }
-    if ($standDa) {
-        foreach ($id in @($stand.Keys)) {
-            if (-not $aktuell.ContainsKey($id)) {
-                [void]$eintraege.Add((New-VerlaufEintrag $haOk $jetzt $id $stand[$id].name 'entfernt' $stand[$id].buildid ''))
+    if ($knownExists) {
+        foreach ($id in @($known.Keys)) {
+            if (-not $current.ContainsKey($id)) {
+                [void]$entries.Add((New-HistoryEntry $haOk $now $id $known[$id].name 'removed' $known[$id].buildid ''))
             }
         }
     }
 
-    if ($eintraege.Count -gt 0) {
-        $zeilen = @($eintraege | Sort-Object { $_.zeit } | ForEach-Object { ConvertTo-Json -InputObject $_ -Compress })
-        [System.IO.File]::AppendAllText($verlaufFile, (($zeilen -join "`n") + "`n"), $utf8NoBom)
-        $verlaufNeu = $true
-        foreach ($e in $eintraege) { Write-Log "Verlauf: $($e.art) appid=$($e.appid) ($($e.quelle)) $($e.alt) -> $($e.neu)" }
+    if ($entries.Count -gt 0) {
+        $lines = @($entries | Sort-Object { $_.time } | ForEach-Object { ConvertTo-Json -InputObject $_ -Compress })
+        [System.IO.File]::AppendAllText($historyFile, (($lines -join "`n") + "`n"), $utf8NoBom)
+        $historyChanged = $true
+        foreach ($e in $entries) { Write-Log "History: $($e.kind) appid=$($e.appid) ($($e.source)) $($e.old_build) -> $($e.new_build)" }
     }
 
-    # Neuen Stand schreiben; Spiele ohne gueltige Build-ID behalten ihren alten Stand.
-    $neuerStand = [ordered]@{}
+    # Write the new state; games without a valid build ID keep their old state.
+    $newKnown = [ordered]@{}
     foreach ($g in $games) {
         if ([string]::IsNullOrEmpty($g.buildid) -or $g.buildid -eq '0') {
-            if ($stand.ContainsKey($g.appid)) { $neuerStand[$g.appid] = $stand[$g.appid] }
+            if ($known.ContainsKey($g.appid)) { $newKnown[$g.appid] = $known[$g.appid] }
         } else {
-            $neuerStand[$g.appid] = [ordered]@{ buildid = $g.buildid; name = $g.name }
+            $newKnown[$g.appid] = [ordered]@{ buildid = $g.buildid; name = $g.name }
         }
     }
-    if (-not $standDa -or $eintraege.Count -gt 0) {
-        [System.IO.File]::WriteAllText($standFile, (ConvertTo-Json -InputObject $neuerStand -Depth 4), $utf8NoBom)
+    if (-not $knownExists -or $entries.Count -gt 0) {
+        [System.IO.File]::WriteAllText($stateFile, (ConvertTo-Json -InputObject $newKnown -Depth 4), $utf8NoBom)
     }
 } catch {
-    Write-Log "Warnung: Update-Verlauf fehlgeschlagen: $($_.Exception.Message)"
+    Write-Log "Warning: update history failed: $($_.Exception.Message)"
 }
 
 $payload = [ordered]@{
-    anzahl = $games.Count
-    games  = $games
+    count = $games.Count
+    games = $games
 }
 $bodyText = $payload | ConvertTo-Json -Depth 6
 $bodyBytes = [System.Text.Encoding]::UTF8.GetBytes($bodyText)
@@ -247,33 +273,33 @@ $bodyBytes = [System.Text.Encoding]::UTF8.GetBytes($bodyText)
 try {
     Publish-MqttRetained -BrokerHost $mqttHost -Port $mqttPort -ClientId $mqttClientId `
         -Username $mqttCreds.Username -Password $mqttCreds.Password -Topic $mqttTopic -PayloadBytes $bodyBytes -Qos 1 -Retain $true
-    Write-Log "OK: $($games.Count) installierte Spiele per MQTT gemeldet (retained, Topic $mqttTopic)."
+    Write-Log "OK: $($games.Count) installed games sent over MQTT (retained, topic $mqttTopic)."
 } catch {
-    # Nur die Fehlermeldung selbst loggen (Rueckgabecode/generischer Text) - nie CONNECT-Payload
-    # oder Zugangsdaten. Siehe Sicherheitshinweis in mqtt_publish.ps1.
-    Write-Log "Fehler beim MQTT-Publish: $($_.Exception.Message)"
+    # Only log the error message itself (return code or generic text) - never the CONNECT payload
+    # or credentials. See the security note in mqtt_publish.ps1.
+    Write-Log "MQTT publish failed: $($_.Exception.Message)"
     exit 1
 }
 
 try {
-    $alle = @()
-    if (Test-Path $verlaufFile) {
-        $alle = @([System.IO.File]::ReadAllLines($verlaufFile, [System.Text.Encoding]::UTF8) |
-            Where-Object { $_.Trim() } | ForEach-Object { $_ | ConvertFrom-Json })
+    $all = @()
+    if (Test-Path $historyFile) {
+        $all = @([System.IO.File]::ReadAllLines($historyFile, [System.Text.Encoding]::UTF8) |
+            Where-Object { $_.Trim() } | ForEach-Object { ConvertTo-HistoryEntry $_ })
     }
-    $letzte = @($alle | Sort-Object { $_.zeit } -Descending | Select-Object -First $verlaufAnzeige)
-    $verlaufPayload = [ordered]@{
-        letzte    = if ($letzte.Count -gt 0) { $letzte[0].zeit } else { $null }
-        gesamt    = $alle.Count
-        eintraege = $letzte
+    $latest = @($all | Sort-Object { $_.time } -Descending | Select-Object -First $historyShown)
+    $historyPayload = [ordered]@{
+        latest  = if ($latest.Count -gt 0) { $latest[0].time } else { $null }
+        total   = $all.Count
+        entries = $latest
     }
-    $verlaufBytes = [System.Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $verlaufPayload -Depth 5 -Compress))
+    $historyBytes = [System.Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $historyPayload -Depth 5 -Compress))
     Publish-MqttRetained -BrokerHost $mqttHost -Port $mqttPort -ClientId ($mqttClientId + '-verlauf') `
-        -Username $mqttCreds.Username -Password $mqttCreds.Password -Topic $verlaufTopic -PayloadBytes $verlaufBytes -Qos 1 -Retain $true
-    if ($verlaufNeu) { Write-Log "OK: Update-Verlauf gemeldet ($($letzte.Count) von $($alle.Count) Eintraegen, Topic $verlaufTopic)." }
+        -Username $mqttCreds.Username -Password $mqttCreds.Password -Topic $historyTopic -PayloadBytes $historyBytes -Qos 1 -Retain $true
+    if ($historyChanged) { Write-Log "OK: update history sent ($($latest.Count) of $($all.Count) entries, topic $historyTopic)." }
 } catch {
-    # Nur die Fehlermeldung selbst loggen (Rueckgabecode/generischer Text) - nie CONNECT-Payload
-    # oder Zugangsdaten. Siehe Sicherheitshinweis in mqtt_publish.ps1.
-    Write-Log "Fehler beim MQTT-Publish: $($_.Exception.Message)"
+    # Only log the error message itself (return code or generic text) - never the CONNECT payload
+    # or credentials. See the security note in mqtt_publish.ps1.
+    Write-Log "MQTT publish failed: $($_.Exception.Message)"
     exit 1
 }

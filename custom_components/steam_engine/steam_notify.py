@@ -170,7 +170,8 @@ class SteamNotify:
         if new is None:
             return
         state = protocol.job_state(new.state)
-        if old is not None and old.state != new.state and old.state not in NOT_FROM:
+        # Compared after translating, so the switch from the German to the English names is no new event
+        if old is not None and protocol.job_state(old.state) != state and old.state not in NOT_FROM:
             if state == protocol.STARTED:
                 self._started(new.attributes)
             elif state in DONE:

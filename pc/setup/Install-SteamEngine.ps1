@@ -1,57 +1,61 @@
 <#
-Richtet die PC-Seite der Steam Engine ein oder aktualisiert sie (Schritt 11d2).
+Sets up the PC side of Steam Engine or updates it.
 
-  Einrichten (neuer PC):     powershell -ExecutionPolicy Bypass -File Install-SteamEngine.ps1
-  Nur Skripte aktualisieren: powershell -ExecutionPolicy Bypass -File Install-SteamEngine.ps1 -Aktualisieren
+  Set up (new PC):       powershell -ExecutionPolicy Bypass -File Install-SteamEngine.ps1
+  Update scripts only:   powershell -ExecutionPolicy Bypass -File Install-SteamEngine.ps1 -Update
 
-Was es tut:
-  1. Prueft Windows PowerShell 5.1 und den Steam-Client.
-  2. Kopiert die Skripte aus diesem Repo nach %LOCALAPPDATA% (SteamAgent, SteamAuftrag, SteamBibliothekReport).
-  3. Legt steam-engine.local.psd1 (MQTT-Adresse, Bibliothek, SteamCMD-Ordner) und mqtt_credentials.txt an,
-     nur wenn sie fehlen oder -Neu angegeben ist. Passwoerter werden verdeckt abgefragt und nie ausgegeben.
-  4. Laedt SteamCMD, falls es fehlt, und fuehrt durch den ersten Login (Steam Guard), schreibt steam_login.txt.
-  5. Legt die geplanten Aufgaben SteamAgent und SteamBibliothekReport an (bei Anmeldung, ohne Fenster).
-  6. Startet den Agenten neu.
-Erweiterungen (ESPHome, Backup) bringen eigene Teile mit; ihre Eintraege in erweiterungen.psd1 bleiben erhalten.
-Damit der PC nach dem Wecken ohne Anmeldung startet, braucht es Autologon (siehe Hinweis am Ende).
-Nur ASCII in dieser Datei (Windows PowerShell 5.1 liest .ps1 ohne BOM als ANSI).
+What it does:
+  1. Checks for Windows PowerShell 5.1 and the Steam client.
+  2. Copies the scripts from this repository to %LOCALAPPDATA% (SteamAgent, SteamAuftrag, SteamBibliothekReport).
+  3. Creates steam-engine.local.psd1 (MQTT address, library, SteamCMD folder) and mqtt_credentials.txt,
+     only if they are missing or -New is given. Passwords are asked for hidden and never printed.
+  4. Downloads SteamCMD if it is missing and guides through the first login (Steam Guard), writes steam_login.txt.
+  5. Creates the scheduled tasks SteamAgent and SteamBibliothekReport (at logon, without a window).
+  6. Restarts the agent and sends the library once.
+  7. Clears the retained messages of the old German topics (version 0.1).
+Plugins (ESPHome, backup) bring their own parts; their entries in plugins.psd1 stay.
+For the PC to start without anyone logging in after a wake-up, it needs autologon (see the note at the end).
+The switches of 0.1 still work: -Aktualisieren = -Update, -Neu = -New.
+ASCII only in this file (Windows PowerShell 5.1 reads .ps1 without BOM as ANSI).
 #>
 param(
-    [switch]$Aktualisieren,
-    [switch]$Neu,
+    [Alias('Aktualisieren')][switch]$Update,
+    [Alias('Neu')][switch]$New,
     [string]$MqttHost,
     [string]$InstallLibrary,
     [string]$SteamCmdDir = 'C:\SteamCMD'
 )
 $ErrorActionPreference = 'Stop'
 
-$repoPc   = Split-Path $PSScriptRoot -Parent
-$L        = $env:LOCALAPPDATA
-$dirAgent = Join-Path $L 'SteamAgent'
-$dirAuftr = Join-Path $L 'SteamAuftrag'
-$dirRep   = Join-Path $L 'SteamBibliothekReport'
-$cfgFile  = Join-Path $dirRep 'steam-engine.local.psd1'
-$credFile = Join-Path $dirRep 'mqtt_credentials.txt'
-$loginFile = Join-Path $dirAuftr 'steam_login.txt'
+$repoPc    = Split-Path $PSScriptRoot -Parent
+$L         = $env:LOCALAPPDATA
+$dirAgent  = Join-Path $L 'SteamAgent'
+$dirJobs   = Join-Path $L 'SteamAuftrag'
+$dirReport = Join-Path $L 'SteamBibliothekReport'
+$cfgFile   = Join-Path $dirReport 'steam-engine.local.psd1'
+$credFile  = Join-Path $dirReport 'mqtt_credentials.txt'
+$loginFile = Join-Path $dirJobs 'steam_login.txt'
+# Retained topics of version 0.1, cleared after the update
+$oldTopics = @('steam/installation', 'steam/bibliothek', 'steam/verlauf')
 
-function Schritt($text) { Write-Host ''; Write-Host "== $text" -ForegroundColor Cyan }
+function Step($text) { Write-Host ''; Write-Host "== $text" -ForegroundColor Cyan }
 function Info($text) { Write-Host "   $text" }
-function Warnung($text) { Write-Host "   $text" -ForegroundColor Yellow }
+function Warn($text) { Write-Host "   $text" -ForegroundColor Yellow }
 
-function Read-Wert($frage, $standard) {
-    $hinweis = if ($standard) { " [$standard]" } else { '' }
-    $a = Read-Host ("   $frage$hinweis")
-    if ([string]::IsNullOrWhiteSpace($a)) { return $standard }
+function Read-Value($question, $default) {
+    $hint = if ($default) { " [$default]" } else { '' }
+    $a = Read-Host ("   $question$hint")
+    if ([string]::IsNullOrWhiteSpace($a)) { return $default }
     return $a.Trim()
 }
 
-function Read-Geheim($frage) {
-    $s = Read-Host ("   $frage") -AsSecureString
+function Read-Secret($question) {
+    $s = Read-Host ("   $question") -AsSecureString
     $b = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($s)
     try { return [Runtime.InteropServices.Marshal]::PtrToStringBSTR($b) } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($b) }
 }
 
-function Get-SteamBibliotheken($steamRoot) {
+function Get-SteamLibraries($steamRoot) {
     $paths = @($steamRoot)
     $vdf = Join-Path $steamRoot 'steamapps\libraryfolders.vdf'
     if (Test-Path $vdf) {
@@ -60,76 +64,81 @@ function Get-SteamBibliotheken($steamRoot) {
     return @($paths | Sort-Object -Unique)
 }
 
-function Register-Aufgabe($name, $skript, $verzoegerung, $wiederholung, $zeitlimit) {
-    $arg = '--headless powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $skript + '"'
+function Register-Task($name, $script, $delay, $repeatMinutes, $timeLimit) {
+    $arg = '--headless powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $script + '"'
     $action = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument $arg
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
-    $trigger.Delay = $verzoegerung
-    if ($wiederholung) {
-        $rep = (New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes $wiederholung)).Repetition
+    $trigger.Delay = $delay
+    if ($repeatMinutes) {
+        $rep = (New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes $repeatMinutes)).Repetition
         $trigger.Repetition = $rep
     }
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew `
-        -ExecutionTimeLimit ([System.Xml.XmlConvert]::ToTimeSpan($zeitlimit))
+        -ExecutionTimeLimit ([System.Xml.XmlConvert]::ToTimeSpan($timeLimit))
     $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
-    $vorhanden = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
-    if ($vorhanden) {
-        $sicherung = Join-Path $dirAgent 'task_backup'
-        New-Item -ItemType Directory -Force $sicherung | Out-Null
-        Export-ScheduledTask -TaskName $name | Set-Content (Join-Path $sicherung ("{0}_{1}.xml" -f $name, (Get-Date -Format 'yyyyMMdd_HHmmss'))) -Encoding Unicode
+    $existing = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
+    if ($existing) {
+        $backup = Join-Path $dirAgent 'task_backup'
+        New-Item -ItemType Directory -Force $backup | Out-Null
+        Export-ScheduledTask -TaskName $name | Set-Content (Join-Path $backup ("{0}_{1}.xml" -f $name, (Get-Date -Format 'yyyyMMdd_HHmmss'))) -Encoding Unicode
     }
     Register-ScheduledTask -TaskName $name -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Force | Out-Null
-    Info "Aufgabe $name angelegt$(if ($vorhanden) { ' (alte Definition in task_backup gesichert)' })."
+    Info "Task $name created$(if ($existing) { ' (old definition saved in task_backup)' })."
 }
 
-# --- 1. Voraussetzungen -----------------------------------------------------------
-Schritt 'Voraussetzungen'
-if ($PSVersionTable.PSEdition -ne 'Desktop') { throw 'Bitte mit Windows PowerShell 5.1 starten (powershell.exe, nicht pwsh).' }
+# --- 1. Requirements ------------------------------------------------------------------
+Step 'Requirements'
+if ($PSVersionTable.PSEdition -ne 'Desktop') { throw 'Please run with Windows PowerShell 5.1 (powershell.exe, not pwsh).' }
 $reg = Get-ItemProperty 'HKCU:\Software\Valve\Steam' -ErrorAction SilentlyContinue
-if (-not ($reg -and $reg.SteamPath)) { throw 'Steam-Client nicht gefunden. Bitte Steam installieren und einmal anmelden.' }
+if (-not ($reg -and $reg.SteamPath)) { throw 'Steam client not found. Please install Steam and log in once.' }
 $steamRoot = $reg.SteamPath -replace '/', '\'
 Info "Steam: $steamRoot"
 foreach ($q in 'steam-agent\steam-agent.ps1', 'steam-auftrag\install.ps1', 'steam-auftrag\uninstall.ps1', 'steam-bibliothek-report\report.ps1', 'steam-bibliothek-report\mqtt_publish.ps1') {
-    if (-not (Test-Path (Join-Path $repoPc $q))) { throw "Quelle fehlt: $(Join-Path $repoPc $q). Skript aus dem Repo-Ordner pc\setup starten." }
+    if (-not (Test-Path (Join-Path $repoPc $q))) { throw "Source missing: $(Join-Path $repoPc $q). Start the script from the repository folder pc\setup." }
 }
 
-# --- 2. Skripte kopieren ------------------------------------------------------------
-Schritt 'Skripte kopieren'
-foreach ($d in $dirAgent, $dirAuftr, $dirRep) { New-Item -ItemType Directory -Force $d | Out-Null }
-$kopien = @(
+# --- 2. Copy scripts ------------------------------------------------------------------
+Step 'Copy scripts'
+foreach ($d in $dirAgent, $dirJobs, $dirReport) { New-Item -ItemType Directory -Force $d | Out-Null }
+$copies = @(
     @('steam-agent\steam-agent.ps1', $dirAgent),
-    @('steam-auftrag\install.ps1', $dirAuftr),
-    @('steam-auftrag\uninstall.ps1', $dirAuftr),
-    @('steam-bibliothek-report\report.ps1', $dirRep),
-    @('steam-bibliothek-report\mqtt_publish.ps1', $dirRep))
-foreach ($k in $kopien) {
-    $quelle = Join-Path $repoPc $k[0]
-    $ziel = Join-Path $k[1] (Split-Path $quelle -Leaf)
-    if ((Test-Path $ziel) -and ((Get-FileHash $quelle).Hash -eq (Get-FileHash $ziel).Hash)) { Info "$(Split-Path $ziel -Leaf): unveraendert"; continue }
-    if (Test-Path $ziel) { Copy-Item $ziel ($ziel + '.bak_' + (Get-Date -Format 'yyyyMMdd_HHmmss')) }
-    Copy-Item $quelle $ziel -Force
-    Info "$(Split-Path $ziel -Leaf): aktualisiert"
+    @('steam-auftrag\install.ps1', $dirJobs),
+    @('steam-auftrag\uninstall.ps1', $dirJobs),
+    @('steam-bibliothek-report\report.ps1', $dirReport),
+    @('steam-bibliothek-report\mqtt_publish.ps1', $dirReport))
+foreach ($c in $copies) {
+    $source = Join-Path $repoPc $c[0]
+    $target = Join-Path $c[1] (Split-Path $source -Leaf)
+    if ((Test-Path $target) -and ((Get-FileHash $source).Hash -eq (Get-FileHash $target).Hash)) { Info "$(Split-Path $target -Leaf): unchanged"; continue }
+    if (Test-Path $target) { Copy-Item $target ($target + '.bak_' + (Get-Date -Format 'yyyyMMdd_HHmmss')) }
+    Copy-Item $source $target -Force
+    Info "$(Split-Path $target -Leaf): updated"
+}
+# Plugin file of 0.1 (erweiterungen.psd1): the agent still reads it; plugins.psd1 is the new name
+$oldPlugins = Join-Path $dirAgent 'erweiterungen.psd1'
+if ((Test-Path $oldPlugins) -and -not (Test-Path (Join-Path $dirAgent 'plugins.psd1'))) {
+    Info 'erweiterungen.psd1 found (0.1); the agent still reads it. New name: plugins.psd1 with Commands/Busy/Processes/AfterSec.'
 }
 
-if (-not $Aktualisieren) {
-    # --- 3. Einstellungen und Zugangsdaten ------------------------------------------
-    Schritt 'Einstellungen'
-    if ((Test-Path $cfgFile) -and -not $Neu) {
-        Info "steam-engine.local.psd1 vorhanden, bleibt (mit -Neu neu anlegen)."
+if (-not $Update) {
+    # --- 3. Settings and credentials ----------------------------------------------------
+    Step 'Settings'
+    if ((Test-Path $cfgFile) -and -not $New) {
+        Info "steam-engine.local.psd1 exists, kept (use -New to create it again)."
     } else {
-        $libs = Get-SteamBibliotheken $steamRoot
-        Info 'Steam-Bibliotheken:'
+        $libs = Get-SteamLibraries $steamRoot
+        Info 'Steam libraries:'
         for ($i = 0; $i -lt $libs.Count; $i++) {
-            $frei = [math]::Floor(([IO.DriveInfo]::new([IO.Path]::GetPathRoot($libs[$i]))).AvailableFreeSpace / 1GB)
-            Info ("  [{0}] {1} ({2} GB frei)" -f ($i + 1), $libs[$i], $frei)
+            $free = [math]::Floor(([IO.DriveInfo]::new([IO.Path]::GetPathRoot($libs[$i]))).AvailableFreeSpace / 1GB)
+            Info ("  [{0}] {1} ({2} GB free)" -f ($i + 1), $libs[$i], $free)
         }
-        if (-not $MqttHost) { $MqttHost = Read-Wert 'Adresse des MQTT-Brokers (Home Assistant)' 'homeassistant.local' }
+        if (-not $MqttHost) { $MqttHost = Read-Value 'Address of the MQTT broker (Home Assistant)' 'homeassistant.local' }
         if (-not $InstallLibrary) {
-            $wahl = Read-Wert 'In welche Bibliothek soll installiert werden? Nummer' '1'
-            $InstallLibrary = $libs[[int]$wahl - 1]
+            $choice = Read-Value 'Which library should games be installed to? Number' '1'
+            $InstallLibrary = $libs[[int]$choice - 1]
         }
         @(
-            '# Lokale Einstellungen der Steam Engine, angelegt von Install-SteamEngine.ps1. Nicht ins Repo.',
+            '# Local settings of Steam Engine, created by Install-SteamEngine.ps1. Not for the repository.',
             '@{',
             "    MqttHost       = '$MqttHost'",
             '    MqttPort       = 1883',
@@ -137,68 +146,85 @@ if (-not $Aktualisieren) {
             "    InstallLibrary = '$InstallLibrary'",
             '}'
         ) | Set-Content $cfgFile -Encoding ascii
-        Info "steam-engine.local.psd1 angelegt (MQTT $MqttHost, Bibliothek $InstallLibrary)."
+        Info "steam-engine.local.psd1 created (MQTT $MqttHost, library $InstallLibrary)."
     }
 
-    Schritt 'MQTT-Zugang'
-    if ((Test-Path $credFile) -and -not $Neu) {
-        Info 'mqtt_credentials.txt vorhanden, bleibt.'
+    Step 'MQTT login'
+    if ((Test-Path $credFile) -and -not $New) {
+        Info 'mqtt_credentials.txt exists, kept.'
     } else {
-        Info 'Benutzer des Mosquitto-Brokers in Home Assistant (Einstellungen > Personen > Benutzer oder Mosquitto-Login).'
-        $u = Read-Wert 'MQTT-Benutzer' ''
-        $pw = Read-Geheim 'MQTT-Passwort (wird nicht angezeigt)'
+        Info 'A user of the Mosquitto broker in Home Assistant (Settings > People > Users, or the Mosquitto login).'
+        $u = Read-Value 'MQTT user' ''
+        $pw = Read-Secret 'MQTT password (not shown)'
         @("username=$u", "password=$pw") | Set-Content $credFile -Encoding ascii
         $pw = $null
-        Info 'mqtt_credentials.txt angelegt.'
+        Info 'mqtt_credentials.txt created.'
     }
 
-    # --- 4. SteamCMD ----------------------------------------------------------------
-    Schritt 'SteamCMD'
+    # --- 4. SteamCMD --------------------------------------------------------------------
+    Step 'SteamCMD'
     $steamCmdExe = Join-Path $SteamCmdDir 'steamcmd.exe'
     if (-not (Test-Path $steamCmdExe)) {
-        if ($SteamCmdDir -match '[^\x00-\x7F]') { throw "SteamCMD-Ordner darf keine Umlaute enthalten ($SteamCmdDir)." }
+        if ($SteamCmdDir -match '[^\x00-\x7F]') { throw "The SteamCMD folder must not contain non-ASCII characters ($SteamCmdDir)." }
         New-Item -ItemType Directory -Force $SteamCmdDir | Out-Null
         $zip = Join-Path $env:TEMP 'steamcmd.zip'
-        Info 'Lade SteamCMD von Valve ...'
+        Info 'Downloading SteamCMD from Valve ...'
         Invoke-WebRequest -Uri 'https://steamcdn-a.akamaihd.net/client/installer/steamcmd.zip' -OutFile $zip -UseBasicParsing
         Expand-Archive $zip -DestinationPath $SteamCmdDir -Force
         Remove-Item $zip -Force
-        Info "SteamCMD liegt in $SteamCmdDir."
+        Info "SteamCMD is in $SteamCmdDir."
     } else {
-        Info "SteamCMD vorhanden ($steamCmdExe)."
+        Info "SteamCMD found ($steamCmdExe)."
     }
-    if ((Test-Path $loginFile) -and -not $Neu) {
-        Info 'steam_login.txt vorhanden, SteamCMD-Login bleibt.'
+    if ((Test-Path $loginFile) -and -not $New) {
+        Info 'steam_login.txt exists, the SteamCMD login stays.'
     } else {
-        $steamUser = Read-Wert 'Steam-Kontoname fuer SteamCMD (derselbe wie im Steam-Client)' ''
-        Info 'Gleich oeffnet sich SteamCMD: Passwort und Steam-Guard-Code eingeben, danach "quit" tippen.'
+        $steamUser = Read-Value 'Steam account name for SteamCMD (the same as in the Steam client)' ''
+        Info 'SteamCMD opens now: enter the password and the Steam Guard code, then type "quit".'
         Start-Process -FilePath $steamCmdExe -ArgumentList ('+login ' + $steamUser) -Wait
         Set-Content $loginFile $steamUser -Encoding ascii
-        Info 'steam_login.txt angelegt.'
+        Info 'steam_login.txt created.'
     }
 
-    # --- 5. Geplante Aufgaben -------------------------------------------------------
-    Schritt 'Geplante Aufgaben'
-    Register-Aufgabe 'SteamAgent' (Join-Path $dirAgent 'steam-agent.ps1') 'PT1M' $null 'PT0S'
-    Register-Aufgabe 'SteamBibliothekReport' (Join-Path $dirRep 'report.ps1') 'PT2M' 30 'PT5M'
+    # --- 5. Scheduled tasks -------------------------------------------------------------
+    Step 'Scheduled tasks'
+    Register-Task 'SteamAgent' (Join-Path $dirAgent 'steam-agent.ps1') 'PT1M' $null 'PT0S'
+    Register-Task 'SteamBibliothekReport' (Join-Path $dirReport 'report.ps1') 'PT2M' 30 'PT5M'
 }
 
-# --- 6. Agent neu starten -------------------------------------------------------------
-Schritt 'Steam-Agent neu starten'
+# --- 6. Restart the agent, send the library ------------------------------------------------
+Step 'Restart the Steam agent'
 Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like '*steam-agent.ps1*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
 Start-Sleep 2
 Start-ScheduledTask -TaskName 'SteamAgent'
 Start-Sleep 10
 $log = Join-Path $dirAgent 'steam-agent.log'
 if (Test-Path $log) { Get-Content $log -Tail 2 | ForEach-Object { Info ($_.Substring(0, [Math]::Min(110, $_.Length))) } }
+Start-ScheduledTask -TaskName 'SteamBibliothekReport'
+Info 'Library report started.'
 
-Schritt 'Fertig'
-if (-not $Aktualisieren) {
+# --- 7. Clear the old topics of 0.1 ------------------------------------------------------
+Step 'Clear old topics'
+if (Test-Path $credFile) {
+    . (Join-Path $dirReport 'mqtt_publish.ps1')
+    $cfg = Get-SteamEngineConfig
+    $cred = Get-MqttCredentials $credFile
+    foreach ($t in $oldTopics) {
+        try {
+            Publish-MqttRetained -BrokerHost $cfg.MqttHost -Port $cfg.MqttPort -ClientId ('steam-engine-setup-' + $env:COMPUTERNAME) `
+                -Username $cred.Username -Password $cred.Password -Topic $t -PayloadBytes ([byte[]]@()) -Qos 1 -Retain $true
+            Info "$t cleared."
+        } catch { Warn "$t not cleared: $($_.Exception.Message)" }
+    }
+}
+
+Step 'Done'
+if (-not $Update) {
     $w = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' -ErrorAction SilentlyContinue
     if ($w.AutoAdminLogon -ne '1') {
-        Warnung 'Autologon ist aus. Damit Home Assistant den PC wecken und Steam ohne Anmeldung arbeiten lassen kann,'
-        Warnung 'Autologon einrichten, am besten mit "Autologon" von Sysinternals (speichert das Passwort verschluesselt):'
-        Warnung 'https://learn.microsoft.com/sysinternals/downloads/autologon'
+        Warn 'Autologon is off. For Home Assistant to wake the PC and let Steam work without anyone logging in,'
+        Warn 'set up autologon, best with "Autologon" from Sysinternals (stores the password encrypted):'
+        Warn 'https://learn.microsoft.com/sysinternals/downloads/autologon'
     }
-    Info 'In Home Assistant: MQTT-Integration pruefen, die Steam-Engine-Pakete einspielen, danach erscheint das Geraet "Steam PC".'
+    Info 'In Home Assistant: check the MQTT integration and add the Steam Engine integration; the device "Steam PC" appears.'
 }

@@ -1,35 +1,36 @@
 <#
-Entfernt die PC-Seite der Steam Engine (Schritt 11d2). Gegenstueck zu Install-SteamEngine.ps1.
+Removes the PC side of Steam Engine. Counterpart of Install-SteamEngine.ps1.
 
-  Nur anzeigen, was passieren wuerde:  powershell -ExecutionPolicy Bypass -File Uninstall-SteamEngine.ps1
-  Wirklich entfernen:                   powershell -ExecutionPolicy Bypass -File Uninstall-SteamEngine.ps1 -Ja
+  Only show what would happen:  powershell -ExecutionPolicy Bypass -File Uninstall-SteamEngine.ps1
+  Really remove:                powershell -ExecutionPolicy Bypass -File Uninstall-SteamEngine.ps1 -Yes
 
-Was es tut (mit -Ja):
-  1. Raeumt in Home Assistant auf: leert die retained MQTT-Discovery des Agenten (Entities verschwinden)
-     und die retained Zustaende (steam/agent/..., steam/installation, steam/bibliothek, steam/verlauf).
-  2. Stoppt den Steam-Agenten und entfernt die geplanten Aufgaben SteamAgent und SteamBibliothekReport.
-  3. Loescht SteamAgent, SteamAuftrag und SteamBibliothekReport unter %LOCALAPPDATA% (mit Zugangsdaten).
-  4. Mit -SteamCmd zusaetzlich den SteamCMD-Ordner. Spiele und der Steam-Client bleiben unberuehrt.
-Erweiterungen (ESPHome-Build, Backup) haben eigene Teile und werden hier nicht entfernt.
-Nur ASCII in dieser Datei (Windows PowerShell 5.1 liest .ps1 ohne BOM als ANSI).
+What it does (with -Yes):
+  1. Cleans up Home Assistant: clears the retained MQTT discovery of the agent (the entities disappear)
+     and the retained states (steam/agent/..., steam/job, steam/library, steam/history and the old topics of 0.1).
+  2. Stops the Steam agent and removes the scheduled tasks SteamAgent and SteamBibliothekReport.
+  3. Deletes SteamAgent, SteamAuftrag and SteamBibliothekReport in %LOCALAPPDATA% (with the credentials).
+  4. With -SteamCmd also the SteamCMD folder. Games and the Steam client stay untouched.
+Plugins (ESPHome build, backup) have their own parts and are not removed here.
+The switch of 0.1 still works: -Ja = -Yes.
+ASCII only in this file (Windows PowerShell 5.1 reads .ps1 without BOM as ANSI).
 #>
 param(
-    [switch]$Ja,
+    [Alias('Ja')][switch]$Yes,
     [switch]$SteamCmd
 )
 $ErrorActionPreference = 'Stop'
 
 $L = $env:LOCALAPPDATA
-$ordner = @((Join-Path $L 'SteamAgent'), (Join-Path $L 'SteamAuftrag'), (Join-Path $L 'SteamBibliothekReport'))
-$aufgaben = @('SteamAgent', 'SteamBibliothekReport')
+$folders = @((Join-Path $L 'SteamAgent'), (Join-Path $L 'SteamAuftrag'), (Join-Path $L 'SteamBibliothekReport'))
+$tasks = @('SteamAgent', 'SteamBibliothekReport')
 $publish = Join-Path $L 'SteamBibliothekReport\mqtt_publish.ps1'
 
 function Info($text) { Write-Host "   $text" }
-function Tue($text, [scriptblock]$aktion) {
-    if ($Ja) { Info $text; & $aktion } else { Info "(wuerde) $text" }
+function Invoke-Step($text, [scriptblock]$action) {
+    if ($Yes) { Info $text; & $action } else { Info "(would) $text" }
 }
 
-# Discovery-Topics des Agenten (wie in steam-agent.ps1) und der Installation
+# Discovery topics of the agent (as in steam-agent.ps1) and the states
 $topics = @(
     'homeassistant/binary_sensor/steam_agent_steam_laedt/config',
     'homeassistant/binary_sensor/steam_agent_steam_laeuft/config',
@@ -40,56 +41,61 @@ $topics = @(
     'homeassistant/sensor/steam_agent_bibliothek_frei/config',
     'homeassistant/sensor/steam_agent_zuletzt_aktiv/config',
     'homeassistant/sensor/steam_agent_netzwerk/config',
+    'homeassistant/sensor/steam_bibliothek/config',
+    'homeassistant/sensor/steam_verlauf/config',
     'homeassistant/button/steam_agent_herunterfahren/config',
     'homeassistant/button/steam_agent_neustarten/config',
     'homeassistant/button/steam_agent_sperren/config',
     'homeassistant/sensor/steam_installation_status/config',
-    'steam/agent/state', 'steam/agent/status', 'steam/installation', 'steam/bibliothek', 'steam/verlauf')
-$erw = Join-Path $L 'SteamAgent\erweiterungen.psd1'
-if (Test-Path $erw) {
-    $e = Import-PowerShellDataFile $erw
-    foreach ($n in @($e.Befehle.Keys)) { $topics += 'homeassistant/button/steam_agent_cmd_' + $n.ToLower() + '/config' }
-    foreach ($n in @($e.Belegt.Keys)) { $topics += 'homeassistant/binary_sensor/steam_agent_busy_' + $n.ToLower() + '/config' }
+    'steam/agent/state', 'steam/agent/status', 'steam/job', 'steam/library', 'steam/history',
+    'steam/installation', 'steam/bibliothek', 'steam/verlauf')
+foreach ($file in @((Join-Path $L 'SteamAgent\plugins.psd1'), (Join-Path $L 'SteamAgent\erweiterungen.psd1'))) {
+    if (-not (Test-Path $file)) { continue }
+    $p = Import-PowerShellDataFile $file
+    $commands = if ($p.Commands) { $p.Commands } else { $p.Befehle }
+    $busy = if ($p.Busy) { $p.Busy } else { $p.Belegt }
+    foreach ($n in @($commands.Keys)) { $topics += 'homeassistant/button/steam_agent_cmd_' + $n.ToLower() + '/config' }
+    foreach ($n in @($busy.Keys)) { $topics += 'homeassistant/binary_sensor/steam_agent_busy_' + $n.ToLower() + '/config' }
 }
 
-if (-not $Ja) { Write-Host 'Probelauf, es wird nichts geaendert. Mit -Ja wirklich entfernen.' -ForegroundColor Yellow }
+if (-not $Yes) { Write-Host 'Dry run, nothing is changed. Use -Yes to really remove.' -ForegroundColor Yellow }
 
-Write-Host ''; Write-Host '== Home Assistant aufraeumen (MQTT)' -ForegroundColor Cyan
+Write-Host ''; Write-Host '== Clean up Home Assistant (MQTT)' -ForegroundColor Cyan
 if (Test-Path $publish) {
     . $publish
     $cfg = Get-SteamEngineConfig
     $cred = Get-MqttCredentials (Join-Path $L 'SteamBibliothekReport\mqtt_credentials.txt')
     foreach ($t in $topics) {
-        Tue "leere $t" {
+        Invoke-Step "clear $t" {
             try {
                 Publish-MqttRetained -BrokerHost $cfg.MqttHost -Port $cfg.MqttPort -ClientId ('steam-engine-uninstall-' + $env:COMPUTERNAME) `
                     -Username $cred.Username -Password $cred.Password -Topic $t -PayloadBytes ([byte[]]@()) -Qos 1 -Retain $true
-            } catch { Write-Host "   Warnung: $t nicht geleert: $($_.Exception.Message)" -ForegroundColor Yellow }
+            } catch { Write-Host "   Warning: $t not cleared: $($_.Exception.Message)" -ForegroundColor Yellow }
         }
     }
 } else {
-    Info 'mqtt_publish.ps1 fehlt, Home Assistant muss von Hand aufgeraeumt werden (Geraet "Steam PC").'
+    Info 'mqtt_publish.ps1 missing, Home Assistant has to be cleaned up by hand (device "Steam PC").'
 }
 
-Write-Host ''; Write-Host '== Agent und Aufgaben' -ForegroundColor Cyan
-Tue 'Steam-Agent beenden' {
+Write-Host ''; Write-Host '== Agent and tasks' -ForegroundColor Cyan
+Invoke-Step 'stop the Steam agent' {
     Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like '*steam-agent.ps1*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
 }
-foreach ($a in $aufgaben) {
-    if (Get-ScheduledTask -TaskName $a -ErrorAction SilentlyContinue) { Tue "Aufgabe $a entfernen" { Unregister-ScheduledTask -TaskName $a -Confirm:$false } }
-    else { Info "Aufgabe $a gibt es nicht." }
+foreach ($t in $tasks) {
+    if (Get-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue) { Invoke-Step "remove task $t" { Unregister-ScheduledTask -TaskName $t -Confirm:$false } }
+    else { Info "There is no task $t." }
 }
 
-Write-Host ''; Write-Host '== Dateien' -ForegroundColor Cyan
-foreach ($o in $ordner) {
-    if (Test-Path $o) { Tue "Ordner $o loeschen" { Remove-Item $o -Recurse -Force } } else { Info "$o gibt es nicht." }
+Write-Host ''; Write-Host '== Files' -ForegroundColor Cyan
+foreach ($f in $folders) {
+    if (Test-Path $f) { Invoke-Step "delete folder $f" { Remove-Item $f -Recurse -Force } } else { Info "There is no $f." }
 }
 if ($SteamCmd) {
     $dir = 'C:\SteamCMD'
     if (Test-Path $publish) { $dir = (Get-SteamEngineConfig).SteamCmdDir }
-    if (Test-Path $dir) { Tue "SteamCMD-Ordner $dir loeschen" { Remove-Item $dir -Recurse -Force } }
+    if (Test-Path $dir) { Invoke-Step "delete the SteamCMD folder $dir" { Remove-Item $dir -Recurse -Force } }
 } else {
-    Info 'SteamCMD bleibt (mit -SteamCmd mitloeschen).'
+    Info 'SteamCMD stays (use -SteamCmd to delete it too).'
 }
 Write-Host ''
-if (-not $Ja) { Write-Host 'Probelauf beendet.' -ForegroundColor Yellow }
+if (-not $Yes) { Write-Host 'Dry run finished.' -ForegroundColor Yellow }
