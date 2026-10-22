@@ -1,4 +1,4 @@
-"""PC busy by a plugin (step 14c, was the template sensor buro_pc_erweiterung_belegt in the package buero_pc).
+"""PC busy by a plugin.
 
 Docking point for plugins (backup, ESPHome ...): every entity with the label "PC busy" (label ID
 pc_busy, or pc_beschaftigt of older setups) blocks shutting down while it is on/1/true. Automations and scripts

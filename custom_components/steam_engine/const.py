@@ -6,7 +6,7 @@ from datetime import timedelta
 
 DOMAIN = "steam_engine"
 
-# Entity IDs this integration creates its entities with (step 16b). An entity that already exists
+# Entity IDs this integration creates its entities with. An entity that already exists
 # keeps the entity ID it has in the registry (older setups have German ones), so the logic looks its
 # own entities up by unique ID (own_entities.py). The agent's entities are found by unique ID too
 # (agent_entities.py).

@@ -1,9 +1,6 @@
-"""Steam download state (step 13i1): "Steam laedt wirklich" and the download percentage.
-
-Replaces the UI template helpers binary_sensor.steam_laedt_wirklich and
-sensor.steam_download_fortschritt (same entity IDs, now from binary_sensor.py/sensor.py) and the
-template sensor steam_fortschritt_aktivitaet (package steam_meldungen). The time of the last real
-progress is now kept here and shown as attribute last_progress.
+"""Steam download state: whether Steam really downloads (our job or the Steam client itself) and
+the download percentage. The time of the last real progress is kept and shown as attribute
+last_progress; a job without progress for 6 hours no longer keeps the PC on.
 """
 
 from __future__ import annotations

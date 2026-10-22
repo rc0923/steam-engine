@@ -1,10 +1,7 @@
-"""Steam jobs (step 13f): install/update and uninstall through the Steam agent, with a queue.
+"""Steam jobs: install/update and uninstall through the Steam agent, with a queue.
 
-Replaces script.steam_jetzt_updaten and script.steam_deinstallieren (removed in step 13i3, the
-dashboard calls the services) and the automations "Warteschlange nachschieben" and "Auftrag nach Abschluss
-zuruecksetzen". Since step 13i2 the job list, the queue and the reported updates live in the
-integration's store (.storage/steam_engine.lists) instead of input_text helpers, since step 13j
-also the games with automatic updates (service set_auto_update).
+The job list, the queue, the updates already reported and the games with automatic updates live in
+the integration's store (.storage/steam_engine.lists).
 """
 
 from __future__ import annotations

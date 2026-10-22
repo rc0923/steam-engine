@@ -1,13 +1,10 @@
-"""Steam Engine: Steam automation and office PC control for Home Assistant.
+"""Steam Engine: keeps the Steam games of a Windows PC up to date and switches the PC on and off.
 
-Step 13 moves the logic from YAML packages into this integration piece by piece. So far it
-holds the PC power logic (auto off, idle prompt, reminder, start type) with its settings page,
-the services pc_wake / pc_shutdown_when_idle for plugins and the Steam parts, and the Steam
-update check (step 13e, service check_updates) and the Steam jobs (step 13f, services install
-and uninstall), the Steam pushes (step 13g) and the owned games with new purchases (step 13h,
-service check_owned) and the download state (step 13i1: steam_laedt_wirklich, download percentage), automatic updates
-per game (step 13j, service set_auto_update) and the switch for new purchases. Since step 14c also
-the PC switch, the auto off and wake flag switches and the plugin busy sensor (package buero_pc gone).
+The integration talks to a small agent on the PC over MQTT (see PROTOCOL.md). Its parts:
+pc_power.py (wake, auto off, idle prompt, reminder, the PC switch), steam_updates.py (update
+check), steam_jobs.py (install and uninstall jobs with a queue), steam_notify.py (pushes),
+steam_owned.py (owned games and new purchases), steam_progress.py (download state) and
+plugin_busy.py (plugins that keep the PC busy). All settings are on one options page.
 """
 
 from __future__ import annotations
@@ -93,7 +90,7 @@ type SteamEngineConfigEntry = ConfigEntry[SteamEngineData]
 
 
 def _take_over_pc_entities(hass: HomeAssistant, entry: SteamEngineConfigEntry) -> None:
-    """Until step 14b the PC entities were fixed; take them over once into the options."""
+    """Older versions had fixed PC entities; take them over once into the options."""
     if SECTION_PC in entry.options:
         return
     pc = {

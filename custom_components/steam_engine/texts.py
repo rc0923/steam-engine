@@ -1,4 +1,4 @@
-"""Push texts in the language of Home Assistant (step 16c2). German and English so far; every other
+"""Push texts in the language of Home Assistant. German and English so far; every other
 language gets English.
 
 Keys ending in _one / _other are picked by a count (Texts.n). The German texts are the ones the

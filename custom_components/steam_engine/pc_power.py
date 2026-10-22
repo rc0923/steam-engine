@@ -1,10 +1,8 @@
-"""PC power logic (step 13b/13c): safe-to-shut-down, auto off, idle prompt, reminder, start type.
+"""PC power logic: safe to shut down, auto off, idle prompt, reminder, start type and the PC switch.
 
-Since step 14c also the state and on/off of the PC switch (with the shutdown lock).
-
-Replaces the package automations buro_pc_automatisch_herunterfahren, buro_pc_leerlauf_nachfragen,
-pc_abschaltung_erinnerung, buro_pc_startart_merken and the template sensor
-buro_pc_sicher_zum_abschalten. The wait times come from the settings page instead of being fixed.
+A PC that the integration woke shuts down again once it has been idle and quiet long enough. A PC
+started by hand only gets a push asking whether to shut it down. Steam downloads, a running game and
+busy plugins always keep the PC on. The wait times come from the settings page.
 """
 
 from __future__ import annotations
@@ -61,7 +59,7 @@ BAD_STATES = (STATE_UNKNOWN, STATE_UNAVAILABLE, "none", "")
 IDLE_PROMPT_TAG = "steam_engine_pc_idle"
 REMINDER_TAG = "steam_engine_auto_off_reminder"
 
-# Start type (step 13c, from the automation buro_pc_startart_merken). Safety margins, not settings.
+# Start type. Safety margins, not settings.
 OFF_CONFIRM = timedelta(minutes=2)  # unreachable this long = PC is off
 LONG_OFF = timedelta(minutes=3)  # off at least this long before it came on = a real start
 WAKE_WINDOW = timedelta(minutes=20)  # a wake press this recent explains the start
@@ -91,7 +89,7 @@ class PcPower:
         self.auto_off = options[SECTION_AUTO_OFF]
         self.prompt = options[SECTION_IDLE_PROMPT]
         self.reminder = options[SECTION_REMINDER]
-        # Chosen on the settings page since step 14b ("" when not set yet)
+        # Chosen on the settings page ("" when not set yet)
         self.reachable_entity: str = options[SECTION_PC][CONF_REACHABLE_ENTITY] or ""
         self.wake_entity: str = options[SECTION_PC][CONF_WAKE_ENTITY] or ""
         self._unsubs: list[CALLBACK_TYPE] = []
@@ -380,8 +378,8 @@ class PcPower:
                 )
             )
 
-    # --- start type: keep the wake flag honest ------------------------------------------------
-    # The wake paths set switch.buro_pc_von_automation_geweckt themselves. Here it is reset
+    # --- start type: keep the wake flag honest ---------------------------------------------
+    # The wake paths set the wake flag switch themselves. Here it is reset
     # when the PC is off, when a wake evidently failed and the PC was later started by hand, or
     # when someone sits down at an automatically woken PC (then it counts as manual).
 
@@ -440,7 +438,7 @@ class PcPower:
             return
         self._clear_woken("input at an automatically woken PC, counts as manual now")
 
-    # --- the PC switch (step 14c, was a template switch) ------------------------------------
+    # --- the PC switch ---------------------------------------------------------------------
 
     def pc_on(self) -> bool:
         """On while the PC is reachable or the agent reported network traffic in the last 3 minutes."""
@@ -487,7 +485,7 @@ class PcPower:
             "button", "press", target={"entity_id": self.agent.shutdown_button}, blocking=True
         )
 
-    # --- services for plugins and the Steam parts (step 13d, were the package scripts) ---------
+    # --- services for plugins and the Steam parts ------------------------------------------
 
     async def async_wake(
         self, wait_for_entity: str | None, wait_for_state: str | None, timeout: timedelta

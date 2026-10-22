@@ -161,7 +161,7 @@ class SteamNotInstalledSensor(_UpdatesEntity, RestoreEntity):
         last = await self.async_get_last_state()
         if last is not None:
             games = last.attributes.get("games")
-            owned = last.attributes.get("owned", last.attributes.get("besitz"))  # besitz until step 16c
+            owned = last.attributes.get("owned", last.attributes.get("besitz"))  # besitz in older versions
             self._owned.restore(
                 list(games) if isinstance(games, list) else None,
                 [str(i) for i in owned] if isinstance(owned, list) else None,

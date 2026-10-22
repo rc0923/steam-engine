@@ -3,12 +3,13 @@
 Home Assistant integration that keeps the Steam games on a Windows PC up to date and switches the PC
 on and off for it.
 
-- Checks your Steam library for updates every hour and installs them through SteamCMD, also for
-  games you bought on another device (optional).
+- Checks your installed Steam games for updates every hour and installs them with SteamCMD, also games
+  you bought on another device (optional).
 - Wakes the PC when there is work to do (Wake-on-LAN box, smart plug, script, anything with a
   button or switch in Home Assistant) and shuts it down again once it has been idle long enough.
 - Asks by push notification whether to shut down a PC that someone started by hand and then left
   idle, and never shuts down while Steam downloads, a game runs or a plugin needs the PC.
+- Pushes with buttons: install all updates, delete a large game when space runs out, shut down.
 - One settings page in Home Assistant for all wait times.
 
 > **Status: early beta.** It runs on one setup so far. Names and notifications are in English or
@@ -17,19 +18,26 @@ on and off for it.
 ## How it works
 
 ```
-Home Assistant (this integration)  <-- MQTT -->  Windows PC (Steam agent + SteamCMD scripts)
+Home Assistant                                Windows PC
+  Steam Engine integration  <---- MQTT ---->    Steam agent (scheduled task at logon)
+  (logic, settings, pushes)                     install.ps1 / uninstall.ps1 (SteamCMD)
+                                                report.ps1 (library and update history)
 ```
 
-The PC side is a small PowerShell agent that runs as a scheduled task at logon. It reports the
-Steam library, download state, idle time and network traffic over MQTT discovery and takes jobs
-(install, uninstall, shut down, lock, restart). No Home Assistant token is stored on the PC.
+The PC side is a small PowerShell agent. It reports the Steam library, the download state, the last
+input and the network traffic by MQTT discovery and takes commands (install, uninstall, shut down,
+restart, lock). The integration decides when to wake the PC, what to install and when to shut down.
+No Home Assistant token is stored on the PC. The messages are described in [PROTOCOL.md](PROTOCOL.md).
+
+Update checks and new purchases are looked up online (api.steamcmd.net, Steam Web API), so the PC
+stays off until there really is something to do.
 
 ## Requirements
 
 - Home Assistant 2026.3 or newer with the MQTT integration (e.g. the Mosquitto broker app).
 - A Windows 10/11 PC with the Steam client and Windows PowerShell 5.1.
-- Something in Home Assistant that can switch the PC on: a button, switch or script.
-  Optional: a binary sensor that shows whether the PC is reachable (e.g. Ping).
+- Something in Home Assistant that can switch the PC on: a button, switch or script (for example a
+  Wake-on-LAN button). Optional: a binary sensor that shows whether the PC is reachable (e.g. Ping).
 - The Home Assistant Companion App for push notifications.
 - Optional: a Steam Web API key and your SteamID64 to notice new purchases.
 
@@ -42,28 +50,43 @@ install **Steam Engine** and restart Home Assistant.
 
 Manually: copy `custom_components/steam_engine` to `/config/custom_components/` and restart.
 
-Then add it under *Settings → Devices & services → Add integration → Steam Engine*.
+Then add it under *Settings → Devices & services → Add integration → Steam Engine* and fill in the
+settings page (see below).
 
 ### 2. The PC
 
-Copy the `pc` folder to the PC and run in Windows PowerShell:
+Copy the `pc` folder of this repository to the PC and run in Windows PowerShell:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File pc\setup\Install-SteamEngine.ps1
 ```
 
-It asks for the MQTT broker address and login, downloads SteamCMD if needed, walks you through the
-first Steam login (Steam Guard) and creates the scheduled tasks. To update the scripts later:
+It asks for the MQTT broker address and login, lets you pick the Steam library for new games,
+downloads SteamCMD if needed, walks you through the first SteamCMD login (Steam Guard) and creates
+the scheduled tasks "Steam Engine Agent" and "Steam Engine Library".
+
+After the agent's first start the device **Steam PC** appears in Home Assistant. Reload the Steam
+Engine integration once so it finds the agent's entities.
+
+For waking to be useful the PC has to start without anyone logging in (Windows autologon, e.g. with
+Sysinternals Autologon).
+
+### Updating
+
+Update the integration in HACS and restart Home Assistant. Then update the PC side with the scripts
+of the same version:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File pc\setup\Install-SteamEngine.ps1 -Aktualisieren
+powershell -ExecutionPolicy Bypass -File pc\setup\Install-SteamEngine.ps1 -Update
 ```
 
-`Uninstall-SteamEngine.ps1 -Ja` removes everything again (without `-Ja` it only shows what it
-would do; games and the Steam client stay). After the agent's first start, reload the
-integration once so it finds the agent's entities.
+It only replaces changed scripts (the old ones stay as `.bak_<time>`) and restarts the agent.
 
-For waking to be useful the PC has to start without anyone logging in (Windows autologon).
+### Uninstalling
+
+`pc\setup\Uninstall-SteamEngine.ps1 -Yes` removes the PC side and the agent's entities in Home
+Assistant (without `-Yes` it only shows what it would do; games, SteamCMD and the Steam client stay).
+Then remove the integration under *Settings → Devices & services*.
 
 ## Settings
 
@@ -76,11 +99,14 @@ For waking to be useful the PC has to start without anyone logging in (Windows a
 | Auto off | Idle time, quiet time, minimum time after waking, network limit |
 | Idle prompt | When to ask about a PC that was started by hand |
 | Reminder | Reminder while auto off is switched off |
-| Steam | Update check interval, stall limit, dashboard link, Steam Web API key and SteamID64 |
+| Steam | Update check interval, stall limit, page to open, Steam Web API key and SteamID64 |
 
 ## Entities
 
-Entity names follow the language of Home Assistant (English and German so far).
+Entity names follow the language of Home Assistant (English and German so far). The integration
+brings no dashboard; use the entities in any card you like.
+
+From the integration:
 
 | Entity | Meaning |
 |---|---|
@@ -95,6 +121,11 @@ Entity names follow the language of Home Assistant (English and German so far).
 | `sensor.steam_engine_not_installed` | Owned games that are not installed (attributes `games`, `owned`, `new`) |
 | `sensor.steam_engine_download_progress` | Download progress in percent (attributes `job`, `queue`) |
 | `sensor.steam_engine_last_answer`, `sensor.steam_engine_query` | Details of the last update check |
+
+From the agent on the PC (device "Steam PC", entity IDs depend on your setup): Steam job (state and
+progress of a job), Steam library, update history, Steam library free space, Steam running,
+Steam downloading, game running, last input, network throughput, agent online, and the buttons
+Shut down PC, Restart PC and Lock PC.
 
 ## Services
 
@@ -114,9 +145,33 @@ Your own automations can keep the PC on: give any entity the label **PC busy** (
 While it is on (automations and scripts: while they run), the PC is not shut down. Use
 `steam_engine.pc_wake` before and `steam_engine.pc_shutdown_when_idle` after the work.
 
-Scripts on the PC can be started from HA too: list them in `%LOCALAPPDATA%\SteamEngine\agent\plugins.psd1`
-(`Commands`, see `PROTOCOL.md`), the agent then offers a button per script and a busy sensor per
-`Busy` entry.
+Scripts on the PC can be started from Home Assistant too. List them in
+`%LOCALAPPDATA%\SteamEngine\agent\plugins.psd1` and restart the agent:
+
+```powershell
+@{
+    Commands = @{ my_backup = 'C:\Scripts\backup.ps1' }
+    Busy     = @{ my_backup = @{ Processes = @('robocopy'); AfterSec = 60 } }
+}
+```
+
+The agent then offers a button "Run my_backup" (MQTT command `run:my_backup`, an optional argument
+goes to the script as `-Job`) and a sensor "Busy my_backup" that is on while one of the processes
+runs. Give that sensor the label **PC busy**.
+
+## Files on the PC
+
+Everything lives in `%LOCALAPPDATA%\SteamEngine`:
+
+| Path | Content |
+|---|---|
+| `settings.psd1` | MQTT address, SteamCMD folder, install library |
+| `mqtt_credentials.txt` | MQTT user and password (plain text in your user profile; use an MQTT user just for this) |
+| `agent\` | `steam-agent.ps1`, `plugins.psd1`, `steam-agent.log` |
+| `jobs\` | `install.ps1`, `uninstall.ps1`, `steam_login.txt` (SteamCMD account name), `install.log`, `uninstall.log` |
+| `library\` | `report.ps1`, `history.jsonl` (update history), `report.log` |
+
+The logs are the first place to look when something does not work.
 
 ## License
 

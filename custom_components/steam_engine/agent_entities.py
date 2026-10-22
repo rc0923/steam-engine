@@ -1,4 +1,4 @@
-"""Entities of the Steam agent and install.ps1 on the PC (step 14a).
+"""Entities of the Steam agent and install.ps1 on the PC.
 
 They come by MQTT discovery with fixed unique IDs, but their entity IDs differ from setup to setup
 (they follow the device name, or were renamed). So the integration looks them up in the entity

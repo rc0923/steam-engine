@@ -1,4 +1,4 @@
-"""Entities of this integration, looked up by unique ID (step 16a).
+"""Entities of this integration, looked up by unique ID.
 
 The logic reads the state of some of its own entities (the PC switch, the auto off switches, the
 busy sensors). Their entity IDs differ from setup to setup (kept from an older setup, renamed by

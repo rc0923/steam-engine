@@ -1,4 +1,4 @@
-"""Switches: the PC, auto off, wake flag (step 14c) and new purchases (step 13j).
+"""Switches: the PC, auto off, wake flag and new purchases.
 
 On the first start the three stored switches take over the value of the former helper they replace.
 """

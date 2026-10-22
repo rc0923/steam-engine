@@ -1,11 +1,5 @@
-"""Steam pushes: progress and result of a job, aborted job, stalled download (step 13g1),
-uninstall result with the "make space" buttons, silent agent and new updates (step 13g2).
-
-Replaces the automations "Fortschritt und Ergebnis als Push", "Auftrag abgebrochen melden",
-"Download haengt oder meldet sich nicht", "Agent meldet sich nicht" (package steam_meldungen),
-"Deinstallation melden", "Deinstallieren aus Push" (steam_installation) and "Updates melden"
-(steam_updates). Texts, tags and icons are the same as before. The template sensor
-steam_fortschritt_aktivitaet is gone since step 13i1, the stall check asks steam_progress.py.
+"""Steam pushes: start, progress and result of a job, aborted job, stalled download, uninstall
+result with the "make space" buttons, silent agent and new updates.
 """
 
 from __future__ import annotations
@@ -329,7 +323,7 @@ class SteamNotify:
         )
 
     def _new_installs(self, source: list[dict[str, Any]], ok_ids: list[Any], attrs: dict[str, Any]) -> list[str]:
-        """Names of freshly installed games. install.ps1 reports them since step 10a (new);
+        """Names of freshly installed games. install.ps1 reports them (new);
         only without that list it is guessed from the Steam history."""
         history_state = self.hass.states.get(self.agent.history)
         history = history_state.attributes.get("entries") if history_state is not None else None

@@ -1,9 +1,7 @@
-"""Steam update check (step 13e): compares the installed build IDs with the public ones.
+"""Steam update check: compares the installed build IDs with the public ones.
 
-Replaces rest_command.steam_buildid, script.steam_nach_updates_suchen (removed in step 13i3, the
-dashboard calls check_updates), the automations "stündlich nach Updates suchen" and "Nach Steam-Aktivität Bibliothek
-aktualisieren und nach Updates suchen" and the template sensors steam_updates, steam_letzte_antwort
-and steam_abfrage. The PC stays off: api.steamcmd.net answers for every app without a login.
+The PC stays off: api.steamcmd.net answers for every app without a login. Runs on the settings
+page's interval and after each Steam download (then with a fresh library from the agent).
 """
 
 from __future__ import annotations

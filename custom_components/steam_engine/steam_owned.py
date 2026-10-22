@@ -1,10 +1,7 @@
-"""Owned Steam games (step 13h): which bought games are not installed, and new purchases.
+"""Owned Steam games: which bought games are not installed, and new purchases.
 
-Replaces rest_command.steam_besitz, the template sensor steam_nicht_installiert (now the
-not-installed sensor in sensor.py), script.steam_besitz_pruefen (removed in step 13i3, use the
-service check_owned) and the automations "gekaufte Spiele stündlich abgleichen", "Neukäufe melden" and
-"nach Bibliotheks-Änderung abgleichen". The PC stays off: the Steam Web API answers for the
-account. Like before, free games that were never played are not part of the answer.
+The PC stays off: the Steam Web API answers for the account (key and SteamID64 on the settings page).
+Free games that were never played are not part of the answer.
 """
 
 from __future__ import annotations
