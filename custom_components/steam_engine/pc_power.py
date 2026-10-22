@@ -40,11 +40,6 @@ from .const import (
     CONF_REACHABLE_ENTITY,
     CONF_REMINDER_EVERY_HOURS,
     CONF_WAKE_ENTITY,
-    ENTITY_AUTO_OFF_ENABLED,
-    ENTITY_PC,
-    ENTITY_PLUGIN_BUSY,
-    ENTITY_STEAM_BUSY,
-    ENTITY_WOKEN_BY_AUTOMATION,
     SECTION_AUTO_OFF,
     SECTION_PC,
     WAKE_ACTIONS,
@@ -53,6 +48,7 @@ from .const import (
     SECTION_REMINDER,
 )
 from .agent_entities import AgentEntities
+from .own_entities import OwnEntities
 from .push import send_push
 
 _LOGGER = logging.getLogger(__name__)
@@ -80,9 +76,12 @@ def _minutes_text(minutes: int) -> str:
 class PcPower:
     """Watches the PC and decides about shutting down or asking."""
 
-    def __init__(self, hass: HomeAssistant, options: dict[str, dict], agent: AgentEntities) -> None:
+    def __init__(
+        self, hass: HomeAssistant, options: dict[str, dict], agent: AgentEntities, own: OwnEntities
+    ) -> None:
         self.hass = hass
         self.agent = agent
+        self.own = own
         self.notify = options[SECTION_NOTIFY]
         self.auto_off = options[SECTION_AUTO_OFF]
         self.prompt = options[SECTION_IDLE_PROMPT]
@@ -108,12 +107,12 @@ class PcPower:
         watched = [
             self.agent.last_input,
             self.agent.network,
-            ENTITY_STEAM_BUSY,
-            ENTITY_PLUGIN_BUSY,
+            self.own.steam_busy,
+            self.own.plugin_busy,
             self.agent.game_running,
-            ENTITY_AUTO_OFF_ENABLED,
-            ENTITY_WOKEN_BY_AUTOMATION,
-            ENTITY_PC,
+            self.own.auto_off_enabled,
+            self.own.woken_by_automation,
+            self.own.pc,
         ]
         if self.reachable_entity:
             watched.append(self.reachable_entity)
@@ -204,7 +203,7 @@ class PcPower:
             self._on_reachable_change(event.data["old_state"], event.data["new_state"])
         elif entity_id == self.agent.last_input:
             self._on_input(event.data["new_state"])
-        if entity_id in (self.agent.last_input, ENTITY_PC):
+        if entity_id in (self.agent.last_input, self.own.pc):
             self._maybe_clear_prompt()
         self._evaluate()
 
@@ -236,8 +235,8 @@ class PcPower:
             and network is not None
             and now - last_input > timedelta(minutes=self.auto_off[CONF_IDLE_MINUTES])
             and network < self.auto_off[CONF_NETWORK_LIMIT_KBS] * 1000
-            and self._is(ENTITY_STEAM_BUSY, "off")
-            and not self._is(ENTITY_PLUGIN_BUSY, "on")
+            and self._is(self.own.steam_busy, "off")
+            and not self._is(self.own.plugin_busy, "on")
             and not self._is(self.agent.game_running, "on")
         )
         if safe and not self.safe:
@@ -251,9 +250,9 @@ class PcPower:
         quiet = timedelta(minutes=self.auto_off[CONF_QUIET_MINUTES])
         after_wake = timedelta(minutes=self.auto_off[CONF_MIN_AFTER_WAKE_MINUTES])
         active = (
-            self._is(ENTITY_AUTO_OFF_ENABLED, "on")
-            and self._is(ENTITY_WOKEN_BY_AUTOMATION, "on")
-            and self._is(ENTITY_PC, "on")
+            self._is(self.own.auto_off_enabled, "on")
+            and self._is(self.own.woken_by_automation, "on")
+            and self._is(self.own.pc, "on")
         )
         if not active or last_input is None:
             self.auto_off_at = None
@@ -296,10 +295,10 @@ class PcPower:
         )
         prompt_minutes = self.prompt[CONF_PROMPT_AFTER_MINUTES]
         eligible = (
-            self._is(ENTITY_AUTO_OFF_ENABLED, "on")
-            and self._is(ENTITY_WOKEN_BY_AUTOMATION, "off")
-            and self._is(ENTITY_PC, "on")
-            and self._off_for(ENTITY_STEAM_BUSY, self.prompt[CONF_AFTER_DOWNLOAD_MINUTES], now)
+            self._is(self.own.auto_off_enabled, "on")
+            and self._is(self.own.woken_by_automation, "off")
+            and self._is(self.own.pc, "on")
+            and self._off_for(self.own.steam_busy, self.prompt[CONF_AFTER_DOWNLOAD_MINUTES], now)
             and game_free
             and now - last_input >= timedelta(minutes=prompt_minutes)
         )
@@ -328,7 +327,7 @@ class PcPower:
         if self._prompted_input is None:
             return
         last_input = self._timestamp(self.agent.last_input)
-        if not (self._is(ENTITY_PC, "off") or (last_input is not None and last_input > self._prompted_input)):
+        if not (self._is(self.own.pc, "off") or (last_input is not None and last_input > self._prompted_input)):
             return
         self._prompted_input = None
         self._notify({"message": "clear_notification", "data": {"tag": IDLE_PROMPT_TAG}})
@@ -337,7 +336,7 @@ class PcPower:
         """Remind while the auto off switch has been off for a long time."""
         if local_now.hour % self.reminder[CONF_REMINDER_EVERY_HOURS]:
             return
-        state = self._state(ENTITY_AUTO_OFF_ENABLED)
+        state = self._state(self.own.auto_off_enabled)
         after = self.reminder[CONF_REMINDER_AFTER_HOURS]
         if state is None or state.state != "off" or dt_util.utcnow() - state.last_changed < timedelta(hours=after):
             return
@@ -372,7 +371,7 @@ class PcPower:
         _LOGGER.info("Wake flag cleared: %s", reason)
         self.hass.async_create_task(
             self.hass.services.async_call(
-                "switch", "turn_off", target={"entity_id": ENTITY_WOKEN_BY_AUTOMATION}, blocking=False
+                "switch", "turn_off", target={"entity_id": self.own.woken_by_automation}, blocking=False
             )
         )
 
@@ -384,7 +383,7 @@ class PcPower:
         if new.state == "off":
             self._off_timer = async_call_later(self.hass, OFF_CONFIRM, self._on_off_confirmed)
             return
-        if new.state != "on" or old is None or old.state != "off" or not self._is(ENTITY_WOKEN_BY_AUTOMATION, "on"):
+        if new.state != "on" or old is None or old.state != "off" or not self._is(self.own.woken_by_automation, "on"):
             return
         woken = self._last_wake()
         if new.last_changed - old.last_changed > LONG_OFF and (
@@ -396,7 +395,7 @@ class PcPower:
     def _on_off_confirmed(self, _now: datetime) -> None:
         self._off_timer = None
         reachable = self._state(self.reachable_entity)
-        flag = self._state(ENTITY_WOKEN_BY_AUTOMATION)
+        flag = self._state(self.own.woken_by_automation)
         if reachable is None or reachable.state != "off" or flag is None or flag.state != "on":
             return
         # Only if the flag was set before the PC went off. A new wake within the two minutes
@@ -405,7 +404,7 @@ class PcPower:
             self._clear_woken("PC is off")
 
     def _on_input(self, new: State | None) -> None:
-        if new is None or not self._is(ENTITY_WOKEN_BY_AUTOMATION, "on"):
+        if new is None or not self._is(self.own.woken_by_automation, "on"):
             return
         now = dt_util.utcnow()
         reachable = self._state(self.reachable_entity)
@@ -440,12 +439,12 @@ class PcPower:
 
     async def async_pc_turn_off(self) -> None:
         """Shut down, unless Steam downloads or a plugin keeps the PC busy (then only a push)."""
-        steam_busy = self._is(ENTITY_STEAM_BUSY, "on")
-        if steam_busy or self._is(ENTITY_PLUGIN_BUSY, "on"):
+        steam_busy = self._is(self.own.steam_busy, "on")
+        if steam_busy or self._is(self.own.plugin_busy, "on"):
             if steam_busy:
                 reason = "Steam lädt oder installiert gerade"
             else:
-                busy = self._state(ENTITY_PLUGIN_BUSY)
+                busy = self._state(self.own.plugin_busy)
                 reason = "Belegt: " + ", ".join(busy.attributes.get("belegt_durch") or [] if busy else [])
             _LOGGER.info("PC switch off refused: %s", reason)
             self._notify(
@@ -473,19 +472,19 @@ class PcPower:
     ) -> dict[str, bool]:
         """Wake the PC if it is off (and mark it as woken, which allows auto off), then wait
         until the Steam agent and optionally another entity are ready."""
-        was_off = self._is(ENTITY_PC, "off")
+        was_off = self._is(self.own.pc, "off")
         if was_off:
             if self._wake_action() is None:
                 _LOGGER.warning("No wake entity chosen (settings page, section PC), cannot wake the PC")
                 return {"woken": False, "ready": False}
             await self.hass.services.async_call(
-                "switch", "turn_on", target={"entity_id": ENTITY_WOKEN_BY_AUTOMATION}, blocking=True
+                "switch", "turn_on", target={"entity_id": self.own.woken_by_automation}, blocking=True
             )
             await self._press_wake()
 
         def ready() -> bool:
             shutdown = self._state(self.agent.shutdown_button)
-            if not self._is(ENTITY_PC, "on") or shutdown is None or shutdown.state == STATE_UNAVAILABLE:
+            if not self._is(self.own.pc, "on") or shutdown is None or shutdown.state == STATE_UNAVAILABLE:
                 return False
             if not wait_for_entity:
                 return True
@@ -502,23 +501,23 @@ class PcPower:
 
     async def async_shutdown_when_idle(self, max_wait: timedelta) -> dict[str, Any]:
         """Shut down a PC that an automation woke, once Steam, game and plugins are done."""
-        if not self._is(ENTITY_WOKEN_BY_AUTOMATION, "on"):
+        if not self._is(self.own.woken_by_automation, "on"):
             return {"shutdown": False, "reason": "not_woken_by_automation"}
 
         def free() -> bool:
             return (
-                self._is(ENTITY_STEAM_BUSY, "off")
-                and not self._is(ENTITY_PLUGIN_BUSY, "on")
+                self._is(self.own.steam_busy, "off")
+                and not self._is(self.own.plugin_busy, "on")
                 and not self._is(self.agent.game_running, "on")
             )
 
         if not await self._wait_until(free, max_wait):
             return {"shutdown": False, "reason": "still_busy"}
-        if not self._is(ENTITY_WOKEN_BY_AUTOMATION, "on"):
+        if not self._is(self.own.woken_by_automation, "on"):
             return {"shutdown": False, "reason": "user_took_over"}
         _LOGGER.info("Shutdown when idle: PC is free, switching off")
         # Through switch.buro_pc, so its shutdown lock still applies
-        await self.hass.services.async_call("switch", "turn_off", target={"entity_id": ENTITY_PC}, blocking=True)
+        await self.hass.services.async_call("switch", "turn_off", target={"entity_id": self.own.pc}, blocking=True)
         return {"shutdown": True, "reason": "idle"}
 
     async def _wait_until(self, check: Callable[[], bool], timeout: timedelta) -> bool:

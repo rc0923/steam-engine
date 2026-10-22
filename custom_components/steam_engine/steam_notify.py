@@ -28,13 +28,12 @@ from .const import (
     CONF_STEAM_LINK,
     BUSY_STALL_LIMIT,
     DOMAIN,
-    ENTITY_NOT_INSTALLED,
-    ENTITY_PC,
     SECTION_NOTIFY,
     SECTION_STEAM,
     UNINSTALL_RESULT_TOPIC,
 )
 from .agent_entities import AgentEntities
+from .own_entities import OwnEntities
 from .push import send_push
 from .steam_jobs import SteamJobs
 from .steam_progress import SteamProgress
@@ -87,9 +86,11 @@ class SteamNotify:
         jobs: SteamJobs,
         updates: SteamUpdates,
         agent: AgentEntities,
+        own: OwnEntities,
     ) -> None:
         self.hass = hass
         self.agent = agent
+        self.own = own
         self.progress = progress
         self.jobs = jobs
         self.updates = updates
@@ -110,7 +111,7 @@ class SteamNotify:
         self._unsubs.append(async_track_state_change_event(self.hass, [self.agent.install_status], self._on_status))
         self._unsubs.append(async_track_time_interval(self.hass, self._on_stall_tick, STALL_TICK))
         self._unsubs.append(
-            async_track_state_change_event(self.hass, [ENTITY_PC, self.agent.steam_running], self._on_agent_change)
+            async_track_state_change_event(self.hass, [self.own.pc, self.agent.steam_running], self._on_agent_change)
         )
         self._unsubs.append(async_track_time_interval(self.hass, self._on_agent_tick, AGENT_TICK))
         self._unsubs.append(self.hass.bus.async_listen("mobile_app_notification_action", self._on_push_action))
@@ -146,7 +147,7 @@ class SteamNotify:
         return _games(self.hass.states.get(self.agent.library))
 
     def _name_source(self) -> list[dict[str, Any]]:
-        return self._library() + _games(self.hass.states.get(ENTITY_NOT_INSTALLED))
+        return self._library() + _games(self.hass.states.get(self.own.not_installed))
 
     @staticmethod
     def _name(source: list[dict[str, Any]], appid: Any) -> str | None:
@@ -370,7 +371,7 @@ class SteamNotify:
 
     @callback
     def _on_stall_tick(self, _now: datetime) -> None:
-        pc = self.hass.states.get(ENTITY_PC)
+        pc = self.hass.states.get(self.own.pc)
         status = self.hass.states.get(self.agent.install_status)
         if pc is None or pc.state != "on" or status is None or status.state not in LOADING:
             return
@@ -509,7 +510,7 @@ class SteamNotify:
 
     def _agent_silent_since(self) -> datetime | None:
         """Since when the PC is on while the agent sends nothing; None if that is not the case."""
-        pc = self.hass.states.get(ENTITY_PC)
+        pc = self.hass.states.get(self.own.pc)
         agent = self.hass.states.get(self.agent.steam_running)
         if pc is None or pc.state != "on":
             return None

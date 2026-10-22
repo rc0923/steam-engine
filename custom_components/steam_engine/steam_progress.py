@@ -18,7 +18,8 @@ from homeassistant.helpers.event import async_track_state_change_event, async_tr
 from homeassistant.util import dt as dt_util
 
 from .agent_entities import AgentEntities
-from .const import BUSY_STALL_LIMIT, ENTITY_PC
+from .own_entities import OwnEntities
+from .const import BUSY_STALL_LIMIT
 
 LOADING = ("laedt", "gestartet")
 TICK = timedelta(minutes=1)  # the 6 h limit runs out by time alone
@@ -35,9 +36,10 @@ def _percent(state: State | None) -> int:
 class SteamProgress:
     """Knows whether Steam really downloads (and not only hangs) and how far it is."""
 
-    def __init__(self, hass: HomeAssistant, agent: AgentEntities) -> None:
+    def __init__(self, hass: HomeAssistant, agent: AgentEntities, own: OwnEntities) -> None:
         self.hass = hass
         self.agent = agent
+        self.own = own
         self._unsubs: list[CALLBACK_TYPE] = []
         self._listeners: list[Callable[[], None]] = []
         # Public state for the sensors
@@ -51,7 +53,7 @@ class SteamProgress:
     def async_start(self) -> None:
         self._unsubs.append(
             async_track_state_change_event(
-                self.hass, [self.agent.install_status, ENTITY_PC, self.agent.steam_loading], self._on_change
+                self.hass, [self.agent.install_status, self.own.pc, self.agent.steam_loading], self._on_change
             )
         )
         self._unsubs.append(async_track_time_interval(self.hass, self._on_tick, TICK))
@@ -111,7 +113,7 @@ class SteamProgress:
 
     @callback
     def _evaluate(self) -> None:
-        pc = self.hass.states.get(ENTITY_PC)
+        pc = self.hass.states.get(self.own.pc)
         status = self.hass.states.get(self.agent.install_status)
         agent = self.hass.states.get(self.agent.steam_loading)
         since = self._since(status)

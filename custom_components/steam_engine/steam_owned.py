@@ -28,11 +28,11 @@ from .const import (
     CONF_STEAM_ID,
     CONF_STEAM_LINK,
     DOMAIN,
-    ENTITY_AUTO_INSTALL_PURCHASES,
     SECTION_NOTIFY,
     SECTION_STEAM,
 )
 from .agent_entities import AgentEntities
+from .own_entities import OwnEntities
 from .push import send_push
 
 _LOGGER = logging.getLogger(__name__)
@@ -44,9 +44,12 @@ REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=30)
 class SteamOwned:
     """Compares the owned games with the installed ones."""
 
-    def __init__(self, hass: HomeAssistant, options: dict[str, dict], agent: AgentEntities) -> None:
+    def __init__(
+        self, hass: HomeAssistant, options: dict[str, dict], agent: AgentEntities, own: OwnEntities
+    ) -> None:
         self.hass = hass
         self.agent = agent
+        self.own = own
         self.api_key: str = (options[SECTION_STEAM].get(CONF_API_KEY) or "").strip()
         self.steam_id: str = (options[SECTION_STEAM].get(CONF_STEAM_ID) or "").strip()
         self.notify_service: str = options[SECTION_NOTIFY][CONF_NOTIFY_SERVICE]
@@ -182,7 +185,7 @@ class SteamOwned:
     async def _report_purchases(self, new: list[str]) -> None:
         """New purchases that are not installed. With the switch on, they are installed at once."""
         names = ", ".join(g["name"] for g in self.missing if g["appid"] in new)
-        auto = self.hass.states.get(ENTITY_AUTO_INSTALL_PURCHASES)
+        auto = self.hass.states.get(self.own.auto_install_purchases)
         if auto is not None and auto.state == "on":
             await self.hass.services.async_call(DOMAIN, "install", {"appid": ",".join(new)}, blocking=True)
             message = f"{names} wird automatisch installiert. Der Rechner wird dafür bei Bedarf eingeschaltet."

@@ -33,6 +33,7 @@ from .const import (
     SECTION_PC,
     merged_options,
 )
+from .own_entities import OwnEntities
 from .pc_power import PcPower
 from .plugin_busy import PluginBusy
 from .steam_jobs import SteamJobs, parse_appids
@@ -106,13 +107,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: SteamEngineConfigEntry) 
     _take_over_pc_entities(hass, entry)
     options = merged_options(dict(entry.options))
     agent = resolve_agent_entities(hass)
-    power = PcPower(hass, options, agent)
-    updates = SteamUpdates(hass, options, agent)
+    own = OwnEntities(hass, entry.entry_id)
+    power = PcPower(hass, options, agent, own)
+    updates = SteamUpdates(hass, options, agent, own)
     jobs = SteamJobs(hass, options, power, agent)
     await jobs.async_load()
-    progress = SteamProgress(hass, agent)
-    notify = SteamNotify(hass, options, progress, jobs, updates, agent)
-    owned = SteamOwned(hass, options, agent)
+    progress = SteamProgress(hass, agent, own)
+    notify = SteamNotify(hass, options, progress, jobs, updates, agent, own)
+    owned = SteamOwned(hass, options, agent, own)
     plugin_busy = PluginBusy(hass)
     entry.runtime_data = SteamEngineData(power, updates, jobs, notify, owned, progress, plugin_busy)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)

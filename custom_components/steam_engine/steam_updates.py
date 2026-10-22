@@ -26,10 +26,10 @@ from homeassistant.helpers.event import (
 from homeassistant.util import dt as dt_util
 
 from .agent_entities import AgentEntities
+from .own_entities import OwnEntities
 from .const import (
     AGENT_COMMAND_TOPIC,
     CONF_CHECK_EVERY_HOURS,
-    ENTITY_STEAM_BUSY,
     SECTION_STEAM,
 )
 
@@ -54,9 +54,12 @@ def _as_int(value: Any) -> int:
 class SteamUpdates:
     """Finds installed games with a newer public build."""
 
-    def __init__(self, hass: HomeAssistant, options: dict[str, dict], agent: AgentEntities) -> None:
+    def __init__(
+        self, hass: HomeAssistant, options: dict[str, dict], agent: AgentEntities, own: OwnEntities
+    ) -> None:
         self.hass = hass
         self.agent = agent
+        self.own = own
         self.every_hours: int = options[SECTION_STEAM][CONF_CHECK_EVERY_HOURS]
         self._unsubs: list[CALLBACK_TYPE] = []
         self._listeners: list[Callable[[], None]] = []
@@ -71,7 +74,7 @@ class SteamUpdates:
     @callback
     def async_start(self) -> None:
         self._unsubs.append(async_track_time_change(self.hass, self._on_full_hour, minute=0, second=0))
-        self._unsubs.append(async_track_state_change_event(self.hass, [ENTITY_STEAM_BUSY], self._on_steam_busy))
+        self._unsubs.append(async_track_state_change_event(self.hass, [self.own.steam_busy], self._on_steam_busy))
         self._unsubs.append(async_track_time_interval(self.hass, self._on_query_tick, QUERY_TICK))
 
     @callback
