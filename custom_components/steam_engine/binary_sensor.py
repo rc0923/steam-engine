@@ -1,5 +1,4 @@
-"""Binary sensors: PC safe to shut down, Steam really downloads, PC busy by a plugin (keep the entity
-IDs of the former template sensors)."""
+"""Binary sensors: PC safe to shut down, Steam really downloads, PC busy by a plugin."""
 
 from __future__ import annotations
 
@@ -39,7 +38,8 @@ class SafeToShutDownSensor(BinarySensorEntity):
 
     _attr_should_poll = False
     _attr_icon = "mdi:power-sleep"
-    _attr_name = "Büro-PC sicher zum Abschalten"
+    _attr_has_entity_name = True
+    _attr_translation_key = "safe_to_shut_down"
 
     def __init__(self, entry: ConfigEntry, power: PcPower) -> None:
         self._power = power
@@ -78,7 +78,8 @@ class SteamBusySensor(BinarySensorEntity, RestoreEntity):
     """
 
     _attr_should_poll = False
-    _attr_name = "Steam laedt wirklich"
+    _attr_has_entity_name = True
+    _attr_translation_key = "steam_busy"
     _attr_device_class = BinarySensorDeviceClass.RUNNING
 
     def __init__(self, entry: ConfigEntry, progress: SteamProgress) -> None:
@@ -117,7 +118,8 @@ class PluginBusySensor(BinarySensorEntity):
     """
 
     _attr_should_poll = False
-    _attr_name = "Büro-PC durch Erweiterung belegt"
+    _attr_has_entity_name = True
+    _attr_translation_key = "plugin_busy"
     _attr_icon = "mdi:puzzle-check-outline"
 
     def __init__(self, entry: ConfigEntry, plugin_busy: PluginBusy) -> None:

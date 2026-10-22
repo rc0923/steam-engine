@@ -1,8 +1,6 @@
-"""Switches: office PC, auto off, wake flag (step 14c) and new purchases (step 13j).
+"""Switches: the PC, auto off, wake flag (step 14c) and new purchases (step 13j).
 
-The entity IDs are kept from the former template switch switch.buro_pc and the helpers
-input_boolean.steam_neukaeufe_automatisch_laden; the two PC flags were input_booleans
-(pc_automatisch_ausschalten, buro_pc_von_automation_geweckt) and keep their object ID.
+On the first start the three stored switches take over the value of the former helper they replace.
 """
 
 from __future__ import annotations
@@ -39,7 +37,6 @@ async def async_setup_entry(
                 "auto_off_enabled",
                 ENTITY_AUTO_OFF_ENABLED,
                 LEGACY_AUTO_OFF_ENABLED,
-                "PC automatisch ausschalten",
                 "mdi:power-sleep",
             ),
             StoredSwitch(
@@ -47,7 +44,6 @@ async def async_setup_entry(
                 "woken_by_automation",
                 ENTITY_WOKEN_BY_AUTOMATION,
                 LEGACY_WOKEN_BY_AUTOMATION,
-                "Büro-PC von Automation geweckt",
                 "mdi:alarm",
             ),
             StoredSwitch(
@@ -55,7 +51,6 @@ async def async_setup_entry(
                 "auto_install_purchases",
                 ENTITY_AUTO_INSTALL_PURCHASES,
                 LEGACY_AUTO_INSTALL_PURCHASES,
-                "Steam Neukäufe automatisch laden",
                 "mdi:cart-arrow-down",
             ),
         ]
@@ -67,7 +62,8 @@ class PcSwitch(SwitchEntity):
     off shuts it down unless Steam downloads or a plugin keeps it busy (then a push)."""
 
     _attr_should_poll = False
-    _attr_name = "Büro PC"
+    _attr_has_entity_name = True
+    _attr_translation_key = "pc"
     _attr_icon = "mdi:desktop-tower-monitor"
 
     def __init__(self, entry: ConfigEntry, power: PcPower) -> None:
@@ -102,12 +98,13 @@ class StoredSwitch(SwitchEntity, RestoreEntity):
     """
 
     _attr_should_poll = False
+    _attr_has_entity_name = True
 
-    def __init__(self, entry: ConfigEntry, key: str, entity_id: str, legacy: str, name: str, icon: str) -> None:
+    def __init__(self, entry: ConfigEntry, key: str, entity_id: str, legacy: str, icon: str) -> None:
         self._attr_unique_id = f"{entry.entry_id}_{key}"
         self.entity_id = entity_id
         self._legacy = legacy
-        self._attr_name = name
+        self._attr_translation_key = key
         self._attr_icon = icon
         self._attr_is_on = False
 

@@ -246,5 +246,49 @@
         }
       }
     }
+  },
+  "entity": {
+    "switch": {
+      "pc": {
+        "name": "PC"
+      },
+      "auto_off_enabled": {
+        "name": "Auto off"
+      },
+      "woken_by_automation": {
+        "name": "Woken by automation"
+      },
+      "auto_install_purchases": {
+        "name": "Install new purchases"
+      }
+    },
+    "binary_sensor": {
+      "safe_to_shut_down": {
+        "name": "Safe to shut down"
+      },
+      "steam_busy": {
+        "name": "Steam busy"
+      },
+      "plugin_busy": {
+        "name": "Busy by plugin"
+      }
+    },
+    "sensor": {
+      "updates": {
+        "name": "Steam updates"
+      },
+      "last_answer": {
+        "name": "Last Steam answer"
+      },
+      "query": {
+        "name": "Steam query"
+      },
+      "not_installed": {
+        "name": "Games not installed"
+      },
+      "download_progress": {
+        "name": "Download progress"
+      }
+    }
   }
 }

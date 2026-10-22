@@ -1,6 +1,6 @@
 """PC power logic (step 13b/13c): safe-to-shut-down, auto off, idle prompt, reminder, start type.
 
-Since step 14c also the state and on/off of switch.buro_pc (with the shutdown lock).
+Since step 14c also the state and on/off of the PC switch (with the shutdown lock).
 
 Replaces the package automations buro_pc_automatisch_herunterfahren, buro_pc_leerlauf_nachfragen,
 pc_abschaltung_erinnerung, buro_pc_startart_merken and the template sensor
@@ -417,7 +417,7 @@ class PcPower:
             return
         self._clear_woken("input at an automatically woken PC, counts as manual now")
 
-    # --- switch.buro_pc (step 14c, was the template switch in the package buero_pc) ----------
+    # --- the PC switch (step 14c, was a template switch) ------------------------------------
 
     def pc_on(self) -> bool:
         """On while the PC is reachable or the agent reported network traffic in the last 3 minutes."""
@@ -516,7 +516,7 @@ class PcPower:
         if not self._is(self.own.woken_by_automation, "on"):
             return {"shutdown": False, "reason": "user_took_over"}
         _LOGGER.info("Shutdown when idle: PC is free, switching off")
-        # Through switch.buro_pc, so its shutdown lock still applies
+        # Through the PC switch, so its shutdown lock still applies
         await self.hass.services.async_call("switch", "turn_off", target={"entity_id": self.own.pc}, blocking=True)
         return {"shutdown": True, "reason": "idle"}
 

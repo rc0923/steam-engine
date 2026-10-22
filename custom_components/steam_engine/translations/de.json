@@ -246,5 +246,49 @@
         }
       }
     }
+  },
+  "entity": {
+    "switch": {
+      "pc": {
+        "name": "Büro PC"
+      },
+      "auto_off_enabled": {
+        "name": "PC automatisch ausschalten"
+      },
+      "woken_by_automation": {
+        "name": "Büro-PC von Automation geweckt"
+      },
+      "auto_install_purchases": {
+        "name": "Steam Neukäufe automatisch laden"
+      }
+    },
+    "binary_sensor": {
+      "safe_to_shut_down": {
+        "name": "Büro-PC sicher zum Abschalten"
+      },
+      "steam_busy": {
+        "name": "Steam laedt wirklich"
+      },
+      "plugin_busy": {
+        "name": "Büro-PC durch Erweiterung belegt"
+      }
+    },
+    "sensor": {
+      "updates": {
+        "name": "Steam Updates"
+      },
+      "last_answer": {
+        "name": "Steam letzte Antwort"
+      },
+      "query": {
+        "name": "Steam Abfrage"
+      },
+      "not_installed": {
+        "name": "Steam nicht installiert"
+      },
+      "download_progress": {
+        "name": "Steam Download Fortschritt"
+      }
+    }
   }
 }

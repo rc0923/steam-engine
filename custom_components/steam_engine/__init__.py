@@ -7,7 +7,7 @@ update check (step 13e, service check_updates) and the Steam jobs (step 13f, ser
 and uninstall), the Steam pushes (step 13g) and the owned games with new purchases (step 13h,
 service check_owned) and the download state (step 13i1: steam_laedt_wirklich, download percentage), automatic updates
 per game (step 13j, service set_auto_update) and the switch for new purchases. Since step 14c also
-switch.buro_pc, the auto off and wake flag switches and the plugin busy sensor (package buero_pc gone).
+the PC switch, the auto off and wake flag switches and the plugin busy sensor (package buero_pc gone).
 """
 
 from __future__ import annotations

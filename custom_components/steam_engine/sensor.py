@@ -1,5 +1,4 @@
-"""Sensors of the Steam update check and the owned games (keep the entity IDs of the former
-template sensors)."""
+"""Sensors of the Steam update check, the owned games and the download progress."""
 
 from __future__ import annotations
 
@@ -72,7 +71,8 @@ class SteamUpdatesSensor(_UpdatesEntity, RestoreEntity):
     """Number of installed games with an update, attribute games [{appid, name, size_mb}];
     auto_update: app IDs whose updates start without asking."""
 
-    _attr_name = "Steam Updates"
+    _attr_has_entity_name = True
+    _attr_translation_key = "updates"
     _attr_icon = "mdi:steam"
     _attr_native_unit_of_measurement = "Spiele"
 
@@ -103,7 +103,8 @@ class SteamUpdatesSensor(_UpdatesEntity, RestoreEntity):
 class SteamLastAnswerSensor(_UpdatesEntity, RestoreEntity):
     """When api.steamcmd.net last answered."""
 
-    _attr_name = "Steam letzte Antwort"
+    _attr_has_entity_name = True
+    _attr_translation_key = "last_answer"
     _attr_icon = "mdi:cloud-check"
     _attr_device_class = SensorDeviceClass.TIMESTAMP
 
@@ -128,7 +129,8 @@ class SteamLastAnswerSensor(_UpdatesEntity, RestoreEntity):
 class SteamQuerySensor(_UpdatesEntity):
     """ok, gestoert (no answer for 3 h) or nie."""
 
-    _attr_name = "Steam Abfrage"
+    _attr_has_entity_name = True
+    _attr_translation_key = "query"
     _attr_icon = "mdi:cloud-search"
 
     def __init__(self, entry: ConfigEntry, updates: SteamUpdates) -> None:
@@ -146,7 +148,8 @@ class SteamQuerySensor(_UpdatesEntity):
 class SteamNotInstalledSensor(_UpdatesEntity, RestoreEntity):
     """Owned games that are not installed, attributes games [{appid, name}], besitz, neu."""
 
-    _attr_name = "Steam nicht installiert"
+    _attr_has_entity_name = True
+    _attr_translation_key = "not_installed"
     _attr_icon = "mdi:tray-arrow-down"
     _attr_native_unit_of_measurement = "Spiele"
 
@@ -177,7 +180,8 @@ class SteamNotInstalledSensor(_UpdatesEntity, RestoreEntity):
 class SteamDownloadProgressSensor(_UpdatesEntity):
     """Percentage of the running Steam job (0 when none runs), attributes auftrag and warteschlange."""
 
-    _attr_name = "Steam Download Fortschritt"
+    _attr_has_entity_name = True
+    _attr_translation_key = "download_progress"
     _attr_icon = "mdi:progress-download"
     _attr_native_unit_of_measurement = "%"
 
