@@ -19,16 +19,16 @@ from homeassistant.util import dt as dt_util
 
 from .agent_entities import AgentEntities
 from .own_entities import OwnEntities
+from . import protocol
 from .const import BUSY_STALL_LIMIT
 
-LOADING = ("laedt", "gestartet")
+LOADING = (protocol.DOWNLOADING, protocol.STARTED)
 TICK = timedelta(minutes=1)  # the 6 h limit runs out by time alone
-PROGRESS_KEYS = ("phase", "phase_prozent", "prozent")
 
 
 def _percent(state: State | None) -> int:
     try:
-        return int(float(state.attributes.get("prozent")) + 0.5) if state is not None else 0
+        return int(float(protocol.get(state.attributes, "percent")) + 0.5) if state is not None else 0
     except (TypeError, ValueError):
         return 0
 
@@ -92,7 +92,7 @@ class SteamProgress:
             if new is not None and (
                 old is None
                 or old.state != new.state
-                or any(old.attributes.get(k) != new.attributes.get(k) for k in PROGRESS_KEYS)
+                or any(old.attributes.get(k) != new.attributes.get(k) for k in protocol.PROGRESS_KEYS)
             ):
                 self.last_progress = dt_util.utcnow()
         self._evaluate()
@@ -119,7 +119,7 @@ class SteamProgress:
         since = self._since(status)
         job_running = (
             status is not None
-            and status.state in LOADING
+            and protocol.job_state(status.state) in LOADING
             and since is not None
             and dt_util.utcnow() - since < BUSY_STALL_LIMIT
         )

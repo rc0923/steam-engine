@@ -34,6 +34,7 @@ from .const import (
 )
 from .agent_entities import AgentEntities
 from .own_entities import OwnEntities
+from . import protocol
 from .push import send_push
 from .texts import Texts
 from .steam_jobs import SteamJobs
@@ -43,9 +44,9 @@ from .steam_updates import EVENT_CHECK_DONE, SteamUpdates
 _LOGGER = logging.getLogger(__name__)
 
 TAG_PROGRESS = "steam-updates"  # also replaces the "Updates verfuegbar" push
-TAG_STALLED = "steam_haengt"  # shared by "haengt" and "abgebrochen", one replaces the other
-DONE = ("fertig", "fertig_mit_fehlern")
-LOADING = ("laedt", "gestartet")
+TAG_STALLED = "steam_haengt"  # shared by the stalled and the aborted push, one replaces the other
+DONE = protocol.FINISHED
+LOADING = (protocol.DOWNLOADING, protocol.STARTED)
 NOT_FROM = (STATE_UNKNOWN, STATE_UNAVAILABLE)  # HA reads the retained status again after a restart
 STALL_TICK = timedelta(minutes=10)
 STALL_REPEAT = timedelta(minutes=30)
@@ -56,7 +57,7 @@ TAG_AGENT = "steam_engine_agent"
 TAG_UNINSTALL_ASK = "steam-deinstallieren"
 ACTION_PREFIX = "STEAM_DEINST_"
 ACTION_INSTALL_ALL = "STEAM_ALLE_UPDATEN"
-STALL_PHASES = ("pruefen", "uebernehmen", "vorbereiten")  # phases of install.ps1 with their own text
+STALL_PHASES = ("verify", "commit", "prepare")  # phases of install.ps1 with their own text
 
 
 def _num(value: Any, default: float) -> float:
@@ -168,21 +169,24 @@ class SteamNotify:
         old, new = event.data["old_state"], event.data["new_state"]
         if new is None:
             return
+        state = protocol.job_state(new.state)
         if old is not None and old.state != new.state and old.state not in NOT_FROM:
-            if new.state == "gestartet":
+            if state == protocol.STARTED:
                 self._started(new.attributes)
-            elif new.state in DONE:
+            elif state in DONE:
                 self._done(new.attributes)
-            elif new.state == "abgebrochen":
+            elif state == protocol.ABORTED:
                 self._aborted()
-        if new.state == "laedt" and (old is None or old.attributes.get("prozent") != new.attributes.get("prozent")):
+        if state == protocol.DOWNLOADING and (
+            old is None or protocol.get(old.attributes, "percent") != protocol.get(new.attributes, "percent")
+        ):
             self._progress(old, new)
 
     def _started(self, attrs: dict[str, Any]) -> None:
         """Start: indeterminate bar with the game names."""
         source = self._name_source()
         known = {str(g.get("appid")) for g in self._library()}
-        jobs = attrs.get("auftraege") or []
+        jobs = protocol.get(attrs, "appids") or []
         names = self._names(source, jobs)
         new_count = sum(1 for i in jobs if str(i) not in known)
         count = len(names)
@@ -213,15 +217,16 @@ class SteamNotify:
     def _progress(self, old: State | None, new: State) -> None:
         """Progress bar, only on a new 5 % step or the next game of the job."""
         attrs = new.attributes
-        now_pct = _num(attrs.get("prozent"), 0)
-        old_pct = _num(old.attributes.get("prozent"), -10) if old is not None and old.state == "laedt" else -10
+        now_pct = _num(protocol.get(attrs, "percent"), 0)
+        was_downloading = old is not None and protocol.job_state(old.state) == protocol.DOWNLOADING
+        old_pct = _num(protocol.get(old.attributes, "percent"), -10) if was_downloading else -10
         old_pos = old.attributes.get("position") if old is not None else None
         if now_pct // 5 == old_pct // 5 and attrs.get("position") == old_pos:
             return
         appid = str(attrs.get("appid"))
         is_update = any(str(g.get("appid")) == appid for g in self._library())
         pct = _whole(now_pct)
-        count = int(_num(attrs.get("anzahl"), 1))
+        count = int(_num(protocol.get(attrs, "count"), 1))
         message = self.tx("progress_update" if is_update else "progress_install", pct=pct)
         if count > 1:
             message += self.tx("progress_position", position=attrs.get("position"), count=count)
@@ -248,16 +253,16 @@ class SteamNotify:
         library = self._library()
         ok_ids = attrs.get("ok") or []
         ok = self._names(source, ok_ids)
-        failed = self._names(source, attrs.get("fehler"))
-        in_client = self._names(source, attrs.get("uebersprungen"))
-        no_space_raw = [k for k in (attrs.get("kein_platz") or []) if isinstance(k, dict)]
+        failed = self._names(source, protocol.get(attrs, "failed"))
+        in_client = self._names(source, protocol.get(attrs, "skipped"))
+        no_space_raw = [k for k in (protocol.get(attrs, "no_space") or []) if isinstance(k, dict)]
         no_space = [
             self.tx(
                 "no_space_item",
                 name=self._name(source, k.get("appid")) or self.tx("game_fallback", appid=k.get("appid")),
-                needed=_whole(_num(k.get("benoetigt_gb"), 0)),
-                free=_whole(_num(k.get("frei_gb"), 0)),
-                drive=k.get("laufwerk"),
+                needed=_whole(_num(protocol.get(k, "needed_gb"), 0)),
+                free=_whole(_num(protocol.get(k, "free_gb"), 0)),
+                drive=protocol.get(k, "drive"),
             )
             for k in no_space_raw
         ]
@@ -290,7 +295,7 @@ class SteamNotify:
         if suggest:
             listed = []
             for game in suggest:
-                played = str(game.get("zuletzt_gespielt") or "")
+                played = str(protocol.get(game, "last_played") or "")
                 when = self.tx("played_last", date=self.tx.date(played)) if played else self.tx("played_never")
                 size = _whole(_num(game.get("size_mb"), 0) / 1024)
                 listed.append(self.tx("suggest_item", name=game.get("name"), size=size, played=when))
@@ -322,19 +327,19 @@ class SteamNotify:
         )
 
     def _new_installs(self, source: list[dict[str, Any]], ok_ids: list[Any], attrs: dict[str, Any]) -> list[str]:
-        """Names of freshly installed games. install.ps1 reports them since step 10a (neu);
+        """Names of freshly installed games. install.ps1 reports them since step 10a (new);
         only without that list it is guessed from the Steam history."""
         history_state = self.hass.states.get(self.agent.history)
-        history = history_state.attributes.get("eintraege") if history_state is not None else None
+        history = protocol.get(history_state.attributes, "entries") if history_state is not None else None
         history = [e for e in history if isinstance(e, dict)] if isinstance(history, list) else []
-        reported = {str(i) for i in (attrs.get("neu") or [])} if "neu" in attrs else None
+        reported = {str(i) for i in (protocol.get(attrs, "new") or [])} if protocol.has(attrs, "new") else None
         names = []
         for appid in ok_ids:
             entries = [e for e in history if str(e.get("appid")) == str(appid)]
             if reported is not None:
                 is_new = str(appid) in reported
             else:
-                is_new = bool(entries) and entries[0].get("art") == "installiert"
+                is_new = bool(entries) and protocol.kind(protocol.get(entries[0], "kind")) == protocol.KIND_INSTALLED
             if is_new:
                 names.append(
                     self._name(source, appid)
@@ -356,7 +361,7 @@ class SteamNotify:
             appid = str(game.get("appid"))
             if appid in skip or appid == running:
                 continue
-            (recent if str(game.get("zuletzt_gespielt") or "") >= limit else old).append(game)
+            (recent if str(protocol.get(game, "last_played") or "") >= limit else old).append(game)
         return (old + recent)[:3]
 
     def _aborted(self) -> None:
@@ -380,7 +385,7 @@ class SteamNotify:
     def _on_stall_tick(self, _now: datetime) -> None:
         pc = self.hass.states.get(self.own.pc)
         status = self.hass.states.get(self.agent.install_status)
-        if pc is None or pc.state != "on" or status is None or status.state not in LOADING:
+        if pc is None or pc.state != "on" or status is None or protocol.job_state(status.state) not in LOADING:
             return
         stalled = self.progress.stalled_seconds()
         if stalled is None:
@@ -393,12 +398,12 @@ class SteamNotify:
         self._stall_sent = now
         attrs = status.attributes
         silent = _whole((now - status.last_updated).total_seconds() / 60)
-        phase = attrs.get("phase") or ""
-        if phase not in ("", "laden"):
-            pct: Any = _whole(_num(attrs.get("phase_prozent"), 0))
+        phase = protocol.phase(attrs.get("phase"))
+        if phase not in ("", protocol.PHASE_DOWNLOAD):
+            pct: Any = _whole(_num(protocol.get(attrs, "phase_percent"), 0))
         else:
             pct = self.progress.percent
-        package = self.tx("stall_package", position=attrs.get("position"), count=attrs.get("anzahl"))
+        package = self.tx("stall_package", position=attrs.get("position"), count=protocol.get(attrs, "count"))
         if silent > 10:
             title = self.tx("silent_title")
             message = self.tx("silent_message", minutes=silent, pct=pct, package=package)
@@ -431,14 +436,14 @@ class SteamNotify:
             return
         if not isinstance(data, dict):
             return
-        ok = data.get("ergebnis") == "ok"
+        ok = protocol.get(data, "result") == "ok"
         name = data.get("name") or data.get("appid")
         if ok:
             message = self.tx("uninstalled_message", name=name)
-            if data.get("frei_gb") is not None:
-                message += self.tx("uninstalled_free", free=data.get("frei_gb"))
+            if protocol.get(data, "free_gb") is not None:
+                message += self.tx("uninstalled_free", free=protocol.get(data, "free_gb"))
         else:
-            message = f"{name}: {data.get('grund')}"
+            message = f"{name}: {protocol.get(data, 'reason')}"
         self._push(
             {
                 "title": self.tx("uninstalled_title" if ok else "uninstall_failed_title"),

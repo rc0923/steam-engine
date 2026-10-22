@@ -36,13 +36,14 @@ from .const import (
 )
 from .pc_power import PcPower
 from .agent_entities import AgentEntities
+from . import protocol
 from .push import send_push
 from .texts import Texts
 
 _LOGGER = logging.getLogger(__name__)
 
-RUNNING = ("gestartet", "laedt", "installiert")
-DONE = ("fertig", "fertig_mit_fehlern")
+RUNNING = (protocol.STARTED, protocol.DOWNLOADING, protocol.INSTALLED)
+DONE = protocol.FINISHED
 WAKE_TIMEOUT = timedelta(minutes=6)
 SEND_TRIES = 3
 SEND_WAIT = timedelta(seconds=60)  # per try: the agent must report the job as started
@@ -138,7 +139,7 @@ class SteamJobs:
 
     def _status(self) -> str | None:
         state = self.hass.states.get(self.agent.install_status)
-        return state.state if state is not None else None
+        return protocol.job_state(state.state) if state is not None else None
 
     def _list(self, key: str) -> list[str]:
         return list(self._lists[key])
@@ -192,10 +193,10 @@ class SteamJobs:
     def _on_status(self, event: Event) -> None:
         old, new = event.data["old_state"], event.data["new_state"]
         self._cancel_queue_timer()
-        if new is None or new.state not in DONE:
+        if new is None or protocol.job_state(new.state) not in DONE:
             return
         # Job done: clear it. Not when HA reads the retained status again after a restart. After
-        # an abort the job stays, so the "abgebrochen" push can name the open games.
+        # an abort the job stays, so the "aborted" push can name the open games.
         if old is not None and old.state not in (STATE_UNKNOWN, STATE_UNAVAILABLE):
             self.hass.async_create_task(self._set_list(JOB, []))
         if self._list(QUEUE):
