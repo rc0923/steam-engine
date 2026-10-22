@@ -11,8 +11,8 @@ on and off for it.
   idle, and never shuts down while Steam downloads, a game runs or a plugin needs the PC.
 - One settings page in Home Assistant for all wait times.
 
-> **Status: early beta.** It runs on one setup so far. Entity IDs and notification texts are in
-> German for now; English names are planned.
+> **Status: early beta.** It runs on one setup so far. Notification texts are German for now;
+> English ones are planned.
 
 ## How it works
 
@@ -80,19 +80,21 @@ For waking to be useful the PC has to start without anyone logging in (Windows a
 
 ## Entities
 
+Entity names follow the language of Home Assistant (English and German so far).
+
 | Entity | Meaning |
 |---|---|
-| `switch.buro_pc` | The PC. Off shuts it down unless Steam or a plugin keeps it busy |
-| `switch.pc_automatisch_ausschalten` | Main switch for auto off and the idle prompt |
-| `switch.buro_pc_von_automation_geweckt` | Set when the integration woke the PC; only then auto off applies |
-| `switch.steam_neukaeufe_automatisch_laden` | Install new purchases at once |
-| `binary_sensor.buro_pc_sicher_zum_abschalten` | PC is idle and nothing needs it (attributes `safe_since`, `off_at`: planned shutdown) |
-| `binary_sensor.steam_laedt_wirklich` | Steam downloads or installs |
-| `binary_sensor.buro_pc_erweiterung_belegt` | A plugin keeps the PC busy (attribute `busy_by`) |
-| `sensor.steam_updates` | Number of pending updates (attributes `games`, `check_running`, `auto_update`: games updated automatically) |
-| `sensor.steam_nicht_installiert` | Owned games that are not installed (attributes `games`, `owned`, `new`) |
-| `sensor.steam_download_fortschritt` | Download progress in percent (attributes `job`, `queue`) |
-| `sensor.steam_letzte_antwort`, `sensor.steam_abfrage` | Details of the last update check |
+| `switch.steam_engine_pc` | The PC. Off shuts it down unless Steam or a plugin keeps it busy |
+| `switch.steam_engine_auto_off` | Main switch for auto off and the idle prompt |
+| `switch.steam_engine_woken_by_automation` | Set when the integration woke the PC; only then auto off applies |
+| `switch.steam_engine_install_new_purchases` | Install new purchases at once |
+| `binary_sensor.steam_engine_safe_to_shut_down` | PC is idle and nothing needs it (attributes `safe_since`, `off_at`: planned shutdown) |
+| `binary_sensor.steam_engine_steam_busy` | Steam downloads or installs |
+| `binary_sensor.steam_engine_busy_by_plugin` | A plugin keeps the PC busy (attribute `busy_by`) |
+| `sensor.steam_engine_updates` | Number of pending updates (attributes `games`, `check_running`, `auto_update`: games updated automatically) |
+| `sensor.steam_engine_not_installed` | Owned games that are not installed (attributes `games`, `owned`, `new`) |
+| `sensor.steam_engine_download_progress` | Download progress in percent (attributes `job`, `queue`) |
+| `sensor.steam_engine_last_answer`, `sensor.steam_engine_query` | Details of the last update check |
 
 ## Services
 
