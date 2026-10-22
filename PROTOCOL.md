@@ -113,8 +113,11 @@ Attributes:
 |---|---|
 | `appid`, `name` | unchanged |
 | `ergebnis` (`ok`, `fehler`) | `result` (`ok`, `error`) |
-| `grund` | `reason` |
+| `grund` | `reason`: a code (`invalid_appid`, `job_running`, `not_installed`, `steam_busy`, `unexpected_folder`, `game_running`, `steam_did_not_exit`, `delete_failed`), shown translated in HA |
 | `frei_gb` | `free_gb` |
+
+After a successful uninstall, `uninstall.ps1` runs `report.ps1` at once, so the library is up to date
+without waiting for the agent's next round.
 
 ## Entities by MQTT discovery
 

@@ -43,7 +43,10 @@ AGENT_SEEN_WITHIN = timedelta(minutes=3)
 STORAGE_KEY = "steam_engine.lists"
 STORAGE_VERSION = 1
 AGENT_COMMAND_TOPIC = "steam/agent/befehl"
-UNINSTALL_RESULT_TOPIC = "steam/deinstallation"
+# Uninstall results; steam/deinstallation is the topic of 0.1, still read during the switch
+UNINSTALL_RESULT_TOPICS = ("steam/uninstall", "steam/deinstallation")
+# A second uninstall of the same game within this time is ignored (the list in the dashboard lags behind)
+UNINSTALL_GUARD = timedelta(minutes=2)
 # A Steam job without progress this long no longer keeps the PC on (and the stall push says so)
 BUSY_STALL_LIMIT = timedelta(hours=6)
 

@@ -33,6 +33,7 @@ from .const import (
     SECTION_STEAM,
     STORAGE_KEY,
     STORAGE_VERSION,
+    UNINSTALL_GUARD,
 )
 from .pc_power import PcPower
 from .agent_entities import AgentEntities
@@ -68,6 +69,7 @@ class SteamJobs:
 
     def __init__(self, hass: HomeAssistant, options: dict[str, dict], power: PcPower, agent: AgentEntities) -> None:
         self.hass = hass
+        self._uninstall_sent: dict[str, datetime] = {}
         self.tx = Texts(hass)
         self.agent = agent
         self.power = power
@@ -260,10 +262,16 @@ class SteamJobs:
     # --- uninstall -------------------------------------------------------------------------
 
     async def async_uninstall(self, appid: str) -> dict[str, Any]:
-        """Uninstall a game. The result arrives as MQTT steam/deinstallation (push from steam_notify.py)."""
+        """Uninstall a game. The result arrives as MQTT steam/uninstall (push from steam_notify.py)."""
         appid = str(appid).strip()
         if not appid.isdigit():
             return {"sent": False, "reason": "invalid_appid"}
+        now = dt_util.utcnow()
+        last = self._uninstall_sent.get(appid)
+        if last is not None and now - last < UNINSTALL_GUARD:
+            _LOGGER.info("Uninstall %s ignored, sent %s s ago", appid, int((now - last).total_seconds()))
+            return {"sent": False, "reason": "already_sent"}
+        self._uninstall_sent[appid] = now
         await self.power.async_wake(self.agent.agent_online, "on", WAKE_TIMEOUT)
         agent = self.hass.states.get(self.agent.agent_online)
         if agent is None or agent.state != "on":

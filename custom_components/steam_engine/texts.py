@@ -85,6 +85,14 @@ TEXTS: dict[str, dict[str, str]] = {
         "uninstalled_title": "Steam: uninstalled",
         "uninstalled_message": "{name} was removed.",
         "uninstalled_free": " Free on the drive: {free} GB.",
+        "reason_invalid_appid": "invalid app ID",
+        "reason_job_running": "a Steam job is running",
+        "reason_not_installed": "not installed",
+        "reason_steam_busy": "Steam is working on the game right now",
+        "reason_unexpected_folder": "unexpected install folder",
+        "reason_game_running": "a game is running",
+        "reason_steam_did_not_exit": "the Steam client did not exit",
+        "reason_delete_failed": "deleting failed",
         "uninstall_ask_title": "Really uninstall?",
         "uninstall_ask_message": "{game} will be deleted from the PC.",
         "uninstall_yes": "Yes, delete",
@@ -174,6 +182,14 @@ TEXTS: dict[str, dict[str, str]] = {
         "uninstalled_title": "Steam: Deinstalliert",
         "uninstalled_message": "{name} wurde entfernt.",
         "uninstalled_free": " Frei auf dem Laufwerk: {free} GB.",
+        "reason_invalid_appid": "ungültige App-ID",
+        "reason_job_running": "es läuft gerade ein Steam-Auftrag",
+        "reason_not_installed": "nicht installiert",
+        "reason_steam_busy": "Steam bearbeitet das Spiel gerade",
+        "reason_unexpected_folder": "unerwarteter Installationsordner",
+        "reason_game_running": "es läuft gerade ein Spiel",
+        "reason_steam_did_not_exit": "der Steam-Client hat sich nicht beendet",
+        "reason_delete_failed": "Löschen fehlgeschlagen",
         "uninstall_ask_title": "Wirklich deinstallieren?",
         "uninstall_ask_message": "{game} wird vom Büro-PC gelöscht.",
         "uninstall_yes": "Ja, löschen",
@@ -212,6 +228,12 @@ class Texts:
     def n(self, key: str, count: int, **values: Any) -> str:
         """Singular or plural form: key_one for exactly one, key_other otherwise."""
         return self(f"{key}_{'one' if count == 1 else 'other'}", count=count, **values)
+
+    def reason(self, code: Any) -> str:
+        """Text for a reason code from the PC (since 0.2); older PCs send a text, which is shown as it is."""
+        text = str(code or "")
+        key = f"reason_{text}"
+        return self(key) if key in TEXTS["en"] else text
 
     def date(self, iso_date: str) -> str:
         """YYYY-MM-DD as the language writes it."""

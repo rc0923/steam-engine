@@ -30,7 +30,7 @@ from .const import (
     DOMAIN,
     SECTION_NOTIFY,
     SECTION_STEAM,
-    UNINSTALL_RESULT_TOPIC,
+    UNINSTALL_RESULT_TOPICS,
 )
 from .agent_entities import AgentEntities
 from .own_entities import OwnEntities
@@ -132,11 +132,12 @@ class SteamNotify:
         if not await mqtt.async_wait_for_mqtt_client(self.hass):
             _LOGGER.warning("MQTT not available, no uninstall result pushes")
             return
-        unsub = await mqtt.async_subscribe(self.hass, UNINSTALL_RESULT_TOPIC, self._on_uninstall_result)
-        if self._stopped:
-            unsub()
-        else:
-            self._unsubs.append(unsub)
+        for topic in UNINSTALL_RESULT_TOPICS:
+            unsub = await mqtt.async_subscribe(self.hass, topic, self._on_uninstall_result)
+            if self._stopped:
+                unsub()
+            else:
+                self._unsubs.append(unsub)
 
     # --- helpers ---------------------------------------------------------------------------
 
@@ -444,7 +445,7 @@ class SteamNotify:
             if protocol.get(data, "free_gb") is not None:
                 message += self.tx("uninstalled_free", free=protocol.get(data, "free_gb"))
         else:
-            message = f"{name}: {protocol.get(data, 'reason')}"
+            message = f"{name}: {self.tx.reason(protocol.get(data, 'reason'))}"
         self._push(
             {
                 "title": self.tx("uninstalled_title" if ok else "uninstall_failed_title"),
