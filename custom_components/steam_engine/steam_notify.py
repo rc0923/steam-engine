@@ -310,6 +310,8 @@ class SteamNotify:
             icon = "mdi:alert-circle"
         elif no_space:
             icon = "mdi:harddisk-remove"
+        elif game_running and not ok:
+            icon = "mdi:gamepad-variant"
         else:
             icon = "mdi:check-circle"
         self._push(
@@ -572,6 +574,14 @@ class SteamNotify:
             auto = set(self.jobs.auto_update)
             reported = self.jobs.reported
             auto_games = [g for g in outdated if str(g.get("appid")) in auto]
+            # The game being played cannot be updated now; it waits until it is closed, otherwise
+            # every check would send it again and get "a game is running" back
+            game = self.hass.states.get(self.agent.game_running)
+            playing = str(game.attributes.get("appid")) if game is not None and game.state == "on" else ""
+            if playing and any(str(g.get("appid")) == playing for g in auto_games):
+                auto_games = [g for g in auto_games if str(g.get("appid")) != playing]
+                _LOGGER.info("Auto update of %s waits until the game is closed", playing)
+                await self.jobs.async_wait_for_game([playing])
             rest = sorted((g for g in outdated if str(g.get("appid")) not in auto), key=lambda g: str(g.get("name")))
             rest_ids = [str(g.get("appid")) for g in rest]
             new = [i for i in rest_ids if i not in reported]

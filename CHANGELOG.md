@@ -8,12 +8,20 @@
   Progress comes from the Steam content log and the bytes `steam.exe` writes.
 - New setting `InstallMethod` in `settings.psd1` (`client` by default). SteamCMD is used only with
   `InstallMethod = 'steamcmd'`, never as an automatic fallback. The setup downloads SteamCMD only
-  for that method (`Install-SteamEngine.ps1 -InstallMethod steamcmd`).
-- A first install is skipped while a game runs (the client cannot restart then); the job result lists
-  it under `game_running` and the push says so. A game that Steam does not start within 5 minutes
-  (not owned, Steam offline) fails, and its manifest is removed.
+  for that method; `Install-SteamEngine.ps1 -InstallMethod steamcmd` also writes the setting into an
+  existing `settings.psd1`, and the setup uses the SteamCMD folder named there.
+- An update stays in the library the game is in; only first installs go to the library for new games,
+  which has to be a library Steam knows.
+- A first install is not started while a game runs (the client cannot restart then), and an automatic
+  update of the game being played is not sent. The job result lists such games under `game_running`,
+  the push says so, and the integration starts them by itself once the game is closed.
+- Steam errors that Steam retries by itself (a short connection loss) end a job only if Steam does not
+  get past them within 10 minutes; a started download is never thrown away. A game that Steam does
+  not start within 5 minutes (not owned, Steam offline) fails, and its manifest is removed, or by the
+  next job if that is not possible right then. A client the job shut down is always started again.
 - Fix: a job that finished within a second (skipped at once) was not seen as accepted, so the
-  integration sent it twice more, by then as an empty `install:` command.
+  integration sent it twice more, by then as an empty `install:` command. New games are also queued
+  while a job is between two games.
 
 ## 0.2.0 – 2026-10-22
 

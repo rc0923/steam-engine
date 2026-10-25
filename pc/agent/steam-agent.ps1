@@ -58,7 +58,8 @@ function Get-LibraryPaths($steamRoot) {
     $vdf = Join-Path $steamRoot 'steamapps\libraryfolders.vdf'
     $paths = @($steamRoot)
     if (Test-Path $vdf) {
-        $c = Get-Content $vdf -Raw -ErrorAction SilentlyContinue
+        # UTF-8 without BOM (PS 5.1 would read ANSI and garble non-ASCII paths)
+        $c = Get-Content $vdf -Raw -Encoding UTF8 -ErrorAction SilentlyContinue
         foreach ($m in [regex]::Matches($c, '"path"\s+"([^"]+)"')) {
             $paths += ($m.Groups[1].Value -replace '\\\\', '\')
         }

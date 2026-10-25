@@ -52,6 +52,7 @@ JOB = "job"  # games of the running job (stays after an abort, so the push can n
 QUEUE = "queue"  # games waiting for the next job
 REPORTED = "reported"  # updates already announced by push (steam_notify.py)
 AUTO_UPDATE = "auto_update"  # games whose updates start without asking
+WAITING = "after_game"  # games not started because a game was running; sent again when it is closed
 LEGACY = {JOB: LEGACY_JOB, QUEUE: LEGACY_QUEUE, REPORTED: LEGACY_REPORTED, AUTO_UPDATE: LEGACY_AUTO_UPDATE}
 
 
@@ -76,7 +77,7 @@ class SteamJobs:
         self._unsubs: list[CALLBACK_TYPE] = []
         self._queue_timer: CALLBACK_TYPE | None = None
         self._store: Store[dict[str, list[str]]] = Store(hass, STORAGE_VERSION, STORAGE_KEY)
-        self._lists: dict[str, list[str]] = {JOB: [], QUEUE: [], REPORTED: [], AUTO_UPDATE: []}
+        self._lists: dict[str, list[str]] = {JOB: [], QUEUE: [], REPORTED: [], AUTO_UPDATE: [], WAITING: []}
         self._listeners: list[Callable[[], None]] = []
 
     # --- lifecycle -------------------------------------------------------------------------
@@ -123,6 +124,7 @@ class SteamJobs:
     @callback
     def async_start(self) -> None:
         self._unsubs.append(async_track_state_change_event(self.hass, [self.agent.install_status], self._on_status))
+        self._unsubs.append(async_track_state_change_event(self.hass, [self.agent.game_running], self._on_game_running))
         # A queue left over from before a restart moves on like after a finished job
         if self._status() in DONE and self._list(QUEUE):
             self._schedule_queue()
@@ -140,13 +142,19 @@ class SteamJobs:
         state = self.hass.states.get(self.agent.install_status)
         return state.state if state is not None else None
 
-    def _accepted_since(self, sent: datetime) -> bool:
-        """The agent took the job: it runs, or it already finished after it was sent (a job that
-        is skipped at once is over within a second, between two looks at the status)."""
+    def _job_in_progress(self) -> bool:
+        """A job runs. Between two games install.ps1 reports skipped/error with a position; the
+        next game or the end of the job follows, so new games must wait in the queue then too."""
         state = self.hass.states.get(self.agent.install_status)
         if state is None:
             return False
-        return state.state in RUNNING or (state.state in DONE and state.last_changed >= sent)
+        if state.state in RUNNING:
+            return True
+        return state.state in (protocol.SKIPPED, protocol.ERROR) and state.attributes.get("position") is not None
+
+    def _game_running(self) -> bool:
+        state = self.hass.states.get(self.agent.game_running)
+        return state is not None and state.state == "on"
 
     def _list(self, key: str) -> list[str]:
         return list(self._lists[key])
@@ -205,9 +213,38 @@ class SteamJobs:
         # Job done: clear it. Not when HA reads the retained status again after a restart. After
         # an abort the job stays, so the "aborted" push can name the open games.
         if old is not None and old.state not in (STATE_UNKNOWN, STATE_UNAVAILABLE):
-            self.hass.async_create_task(self._set_list(JOB, []))
-        if self._list(QUEUE):
+            self.hass.async_create_task(self._job_done(parse_appids(new.attributes.get("game_running") or [])))
+        elif self._list(QUEUE):
             self._schedule_queue()
+
+    async def _job_done(self, game_running: list[str]) -> None:
+        await self._set_list(JOB, [])
+        if game_running:
+            if self._game_running():
+                _LOGGER.info("Not started because a game runs, waiting for it to close: %s", game_running)
+                await self._set_list(WAITING, self._list(WAITING) + game_running)
+            else:
+                # the game was closed in the meantime: next job
+                await self._set_list(QUEUE, self._list(QUEUE) + game_running)
+        if self._list(QUEUE) and self._queue_timer is None:
+            self._schedule_queue()
+
+    @callback
+    def _on_game_running(self, event: Event) -> None:
+        old, new = event.data["old_state"], event.data["new_state"]
+        if old is None or new is None or old.state != "on" or new.state != "off" or not self._list(WAITING):
+            return
+        self.hass.async_create_background_task(self._install_waiting(), "steam_engine after game")
+
+    async def _install_waiting(self) -> None:
+        appids = self._list(WAITING)
+        await self._set_list(WAITING, [])
+        _LOGGER.info("Game closed, installing what waited for it: %s", appids)
+        await self.async_install(appids)
+
+    async def async_wait_for_game(self, appids: Iterable[str]) -> None:
+        """Install these games once the running game is closed (an update of the game itself)."""
+        await self._set_list(WAITING, self._list(WAITING) + list(appids))
 
     @callback
     def _schedule_queue(self) -> None:
@@ -240,7 +277,7 @@ class SteamJobs:
         if not appids:
             return {"queued": False, "sent": False, "reason": "invalid_appid"}
         async with self._lock:
-            if self._status() in RUNNING:
+            if self._job_in_progress():
                 await self._set_list(QUEUE, self._list(QUEUE) + appids)
                 _LOGGER.info("Job running, queued: %s", appids)
                 return {"queued": True, "sent": False}
@@ -255,12 +292,13 @@ class SteamJobs:
                 # cleared by a finished job in the meantime: nothing left to send
                 return wake["woken"], True
             job = ",".join(self._list(JOB)) + ","
-            sent = dt_util.utcnow()
             try:
                 await self._publish(f"install:{job}")
             except Exception:  # noqa: BLE001 - try again like the former script (continue_on_error)
                 _LOGGER.warning("Could not publish the Steam job", exc_info=True)
-            if await self._wait_until(lambda: self._accepted_since(sent), SEND_WAIT):
+            # Accepted when it runs, or when it already ended: a job skipped at once is over between
+            # two looks, and its end clears the job list (only a real end, not an MQTT reconnect)
+            if await self._wait_until(lambda: self._status() in RUNNING or not self._list(JOB), SEND_WAIT):
                 _LOGGER.info("Steam job %s accepted (try %s)", job, attempt)
                 return wake["woken"], True
         _LOGGER.warning("Steam agent did not accept the job %s after %s tries", job, SEND_TRIES)

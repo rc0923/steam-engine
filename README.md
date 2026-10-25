@@ -65,14 +65,16 @@ It asks for the MQTT broker address and login, lets you pick the Steam library f
 creates the scheduled tasks "Steam Engine Agent" and "Steam Engine Library".
 
 Games are installed and updated by the Steam client itself: a first install writes a small
-`appmanifest_<appid>.acf` into the library and restarts the client (so not while a game runs), an
-update is started with `steam://validate/<appid>`. Owned DLC comes along, and no Steam login is
-stored on the PC. The progress comes from the Steam log and the bytes the client writes.
+`appmanifest_<appid>.acf` into the library for new games and restarts the client, an update is
+started with `steam://validate/<appid>` in whatever library the game is in. Owned DLC comes along,
+and no Steam login is stored on the PC. The progress comes from the Steam log and the bytes the
+client writes. While a game runs, a first install (and an update of that game) waits and starts by
+itself once the game is closed.
 
-SteamCMD is still there as a second method, but only when you choose it: set
-`InstallMethod = 'steamcmd'` in `settings.psd1` (or run the setup with `-InstallMethod steamcmd`,
-which downloads SteamCMD and walks you through its first login with Steam Guard). There is no
-automatic switch between the two methods.
+SteamCMD is still there as a second method, but only when you choose it: run the setup with
+`-InstallMethod steamcmd` (it writes the setting, downloads SteamCMD and walks you through its first
+login with Steam Guard), or set `InstallMethod = 'steamcmd'` in `settings.psd1` and run the setup
+again. There is no automatic switch between the two methods.
 
 After the agent's first start the device **Steam PC** appears in Home Assistant. Reload the Steam
 Engine integration once so it finds the agent's entities.

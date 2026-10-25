@@ -192,6 +192,50 @@ if ((Test-Path $oldPlugins) -and -not (Test-Path $newPlugins)) {
     Info 'erweiterungen.psd1 converted to plugins.psd1 (old file kept as .bak).'
 }
 
+# An explicit -InstallMethod also changes an existing settings.psd1 (with -Update too)
+if ((Test-Path $cfgFile) -and -not $New -and $PSBoundParameters.ContainsKey('InstallMethod')) {
+    Step 'Install method'
+    $before = $null
+    try { $before = Import-PowerShellDataFile $cfgFile } catch { }
+    if ($null -eq $before) {
+        Warn 'settings.psd1 cannot be read, InstallMethod not changed. Please check the file or use -New.'
+    } else {
+        # Write back in the encoding the file came in (UTF-8 with BOM or ANSI), so other values stay
+        $raw = [System.IO.File]::ReadAllBytes($cfgFile)
+        $hasBom = $raw.Length -ge 3 -and $raw[0] -eq 0xEF -and $raw[1] -eq 0xBB -and $raw[2] -eq 0xBF
+        $enc = if ($hasBom) { New-Object System.Text.UTF8Encoding $true } else { [System.Text.Encoding]::Default }
+        $txt = Get-Content $cfgFile -Raw
+        if ($txt -match '(?m)^\s*InstallMethod\s*=') {
+            $txt = $txt -replace "(?m)^(\s*InstallMethod\s*=\s*)'[^']*'", ("`${1}'" + $InstallMethod + "'")
+        } elseif ($txt -match '(?m)^\s*MqttPort\s*=') {
+            $txt = $txt -replace '(?m)^(\s*MqttPort\s*=[^\r\n]*)', ("`${1}`r`n    InstallMethod  = '" + $InstallMethod + "'")
+        } else {
+            $txt = $txt -replace '(?m)^@\{', ("@{`r`n    InstallMethod  = '" + $InstallMethod + "'`r`n")
+        }
+        $bak = $cfgFile + '.bak_' + (Get-Date -Format 'yyyyMMdd_HHmmss')
+        Copy-Item $cfgFile $bak
+        [System.IO.File]::WriteAllText($cfgFile, $txt, $enc)
+        # Check: the new value is there and nothing else changed, otherwise back to the old file
+        $after = $null
+        try { $after = Import-PowerShellDataFile $cfgFile } catch { }
+        $same = $null -ne $after -and $after.InstallMethod -eq $InstallMethod
+        if ($same) {
+            foreach ($k in @($before.Keys) + @($after.Keys)) {
+                if ($k -ne 'InstallMethod' -and "$($before[$k])" -ne "$($after[$k])") { $same = $false }
+            }
+        }
+        if ($same) {
+            Info "InstallMethod set to '$InstallMethod' in settings.psd1 (old file kept as .bak)."
+        } else {
+            Copy-Item $bak $cfgFile -Force
+            Warn "Could not set InstallMethod in settings.psd1 (old file restored), please edit it by hand."
+        }
+    }
+    if ($Update -and $InstallMethod -eq 'steamcmd') {
+        Warn 'Run the setup once more without -Update to download SteamCMD and store its login.'
+    }
+}
+
 if (-not $Update) {
     # --- 4. Settings and credentials ----------------------------------------------------
     Step 'Settings'
@@ -236,8 +280,16 @@ if (-not $Update) {
 
     # --- 5. SteamCMD (only for InstallMethod 'steamcmd') -----------------------------------
     Step 'SteamCMD'
-    $useSteamCmd = $false
-    try { $useSteamCmd = ((Import-PowerShellDataFile $cfgFile).InstallMethod -eq 'steamcmd') } catch { }
+    $cfgNow = $null
+    try { $cfgNow = Import-PowerShellDataFile $cfgFile } catch { }
+    $useSteamCmd = ($null -ne $cfgNow -and $cfgNow.InstallMethod -eq 'steamcmd')
+    # install.ps1 takes the SteamCMD folder from settings.psd1, so the setup uses the same one
+    if ($null -ne $cfgNow -and $cfgNow.SteamCmdDir) {
+        if ($PSBoundParameters.ContainsKey('SteamCmdDir') -and $SteamCmdDir -ne $cfgNow.SteamCmdDir) {
+            Warn "settings.psd1 names $($cfgNow.SteamCmdDir) as SteamCMD folder; that one is used (edit the file to change it)."
+        }
+        $SteamCmdDir = $cfgNow.SteamCmdDir
+    }
     if (-not $useSteamCmd) {
         Info "Install method 'client': the Steam client installs the games, SteamCMD is not needed."
     } else {
