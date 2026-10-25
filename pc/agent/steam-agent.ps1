@@ -21,6 +21,8 @@ $logFile         = Join-Path $PSScriptRoot 'steam-agent.log'
 $reportScript    = Join-Path $seRoot 'library\report.ps1'
 $installScript   = Join-Path $seRoot 'jobs\install.ps1'
 $uninstallScript = Join-Path $seRoot 'jobs\uninstall.ps1'
+# Manifests install.ps1 could not take back yet (see Add-PendingCleanup there)
+$pendingCleanupFile = Join-Path $seRoot 'jobs\pending_manifest_cleanup.txt'
 $intervalSec     = 20
 # Plugins: a local file next to the agent, not in the repository, e.g.
 # @{ Commands = @{ esphome_update = 'C:\ESPHome\update.ps1' }
@@ -159,6 +161,7 @@ function Get-SteamState {
     $manifestIds = New-Object System.Collections.ArrayList
     $libraries = New-Object System.Collections.ArrayList
     $now = Get-Date
+    $pendingIds = @(Get-Content $pendingCleanupFile -ErrorAction SilentlyContinue | ForEach-Object { ($_ -split '\|', 2)[0] })
     $script:librariesOk = $true
     foreach ($lib in (Get-LibraryPaths $steamRoot)) {
         $apps = Join-Path $lib 'steamapps'
@@ -179,7 +182,11 @@ function Get-SteamState {
             $flags = if ($c -match '"StateFlags"\s+"(\d+)"') { [int64]$matches[1] } else { 0 }
             $appId = if ($c -match '"appid"\s+"(\d+)"') { $matches[1] } else { $acf.BaseName -replace 'appmanifest_', '' }
             [void]$manifestIds.Add($appId)
-            if (($flags -band $steamBusyBits) -ne 0 -and -not $downloadingApps.Contains($appId)) { [void]$downloadingApps.Add($appId) }
+            # A manifest install.ps1 wrote but could not take back yet (pending_manifest_cleanup.txt)
+            # is no download as long as Steam never took it on (still 1026, nothing downloaded)
+            $leftOver = $pendingIds -contains $appId -and $flags -eq 1026 -and $c -notmatch '"BytesToDownload"\s+"[1-9]' -and
+                -not (Test-Path ([System.IO.Path]::Combine($apps, 'downloading', $appId)))
+            if (($flags -band $steamBusyBits) -ne 0 -and -not $leftOver -and -not $downloadingApps.Contains($appId)) { [void]$downloadingApps.Add($appId) }
         }
         # Also: is Steam writing to downloading\<appid> right now? (the manifest progress is not reliable)
         $dl = Join-Path $apps 'downloading'

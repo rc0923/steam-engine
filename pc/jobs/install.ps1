@@ -614,7 +614,8 @@ function Invoke-ClientInstall($appId, $appName, $installDir, $manifestPath, [boo
             }
             Start-Sleep -Seconds 5
         }
-        $logOffset = if (Test-Path $steamContentLog) { (Get-Item $steamContentLog).Length } else { [int64]0 }
+        # The log is read from before the client start ($logOffset above): Steam may have begun the
+        # update by itself right after starting. Only the start timeout counts from the validate.
         $triggerUtc = [DateTime]::UtcNow
         Start-Process ("steam://validate/{0}" -f $appId)
         Write-Log "Update of appid=$appId started with steam://validate."
@@ -628,6 +629,9 @@ function Invoke-ClientInstall($appId, $appName, $installDir, $manifestPath, [boo
     $lastActivityUtc = [DateTime]::UtcNow; $noSteamSinceUtc = $null; $revalidated = 0
     $sizeOnDisk = Get-InstalledSize $manifestPath
     $appPattern = '(?i)appid ' + $appId + '\b'
+    # Steam is on it already (e.g. started the update by itself after the client start): no start timeout
+    $flagsNow = Get-AppStateFlags $manifestPath
+    if ($wasInstalled -and $null -ne $flagsNow -and ($flagsNow -band $steamBusyBits) -ne 0) { $activity = $true }
 
     while ($true) {
         Start-Sleep -Seconds 10
@@ -741,7 +745,7 @@ function Invoke-ClientInstall($appId, $appName, $installDir, $manifestPath, [boo
         }
         # Real progress only: idle Steam writes a few KB now and then, a download many MB, and a check
         # of the files (also a re-check after the download started) reads many MB
-        if ($started -and ($written - $lastWritten) -ge $clientProgressBytes) { $lastActivityUtc = $nowUtc; $lastWritten = $written }
+        if (($written - $lastWritten) -ge $clientProgressBytes) { $lastActivityUtc = $nowUtc; $lastWritten = $written }
         if (($readBytes - $lastRead) -ge $clientProgressBytes) { $lastActivityUtc = $nowUtc; $lastRead = $readBytes }
         if (($nowUtc - $lastActivityUtc).TotalSeconds -gt $clientIdleTimeout) {
             $reason = 'no progress for 60 minutes'

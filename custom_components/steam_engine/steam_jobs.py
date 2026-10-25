@@ -124,7 +124,13 @@ class SteamJobs:
     @callback
     def async_start(self) -> None:
         self._unsubs.append(async_track_state_change_event(self.hass, [self.agent.install_status], self._on_status))
-        self._unsubs.append(async_track_state_change_event(self.hass, [self.agent.game_running], self._on_game_running))
+        self._unsubs.append(
+            async_track_state_change_event(
+                self.hass, [self.agent.game_running, self.agent.agent_online], self._on_game_running
+            )
+        )
+        # Games that waited for a game before a restart
+        self._drain_waiting()
         # A queue left over from before a restart moves on like after a finished job
         if self._status() in DONE and self._list(QUEUE):
             self._schedule_queue()
@@ -231,13 +237,25 @@ class SteamJobs:
 
     @callback
     def _on_game_running(self, event: Event) -> None:
+        """The game was closed, or the agent came (back) online: the waiting games may go now.
+        Also after a missed edge (PC shut down right after playing, MQTT or HA restart)."""
         old, new = event.data["old_state"], event.data["new_state"]
-        if old is None or new is None or old.state != "on" or new.state != "off" or not self._list(WAITING):
+        if new is None or (old is not None and old.state == new.state):
+            return
+        self._drain_waiting()
+
+    @callback
+    def _drain_waiting(self) -> None:
+        agent = self.hass.states.get(self.agent.agent_online)
+        game = self.hass.states.get(self.agent.game_running)
+        if not self._list(WAITING) or agent is None or agent.state != "on" or game is None or game.state != "off":
             return
         self.hass.async_create_background_task(self._install_waiting(), "steam_engine after game")
 
     async def _install_waiting(self) -> None:
         appids = self._list(WAITING)
+        if not appids:
+            return
         await self._set_list(WAITING, [])
         _LOGGER.info("Game closed, installing what waited for it: %s", appids)
         await self.async_install(appids)
@@ -277,6 +295,9 @@ class SteamJobs:
         if not appids:
             return {"queued": False, "sent": False, "reason": "invalid_appid"}
         async with self._lock:
+            # Sent now: no longer waiting for a game (if a game still runs, the result puts it back)
+            if any(i in self._list(WAITING) for i in appids):
+                await self._set_list(WAITING, [i for i in self._list(WAITING) if i not in appids])
             if self._job_in_progress():
                 await self._set_list(QUEUE, self._list(QUEUE) + appids)
                 _LOGGER.info("Job running, queued: %s", appids)
@@ -317,6 +338,8 @@ class SteamJobs:
             _LOGGER.info("Uninstall %s ignored, sent %s s ago", appid, int((now - last).total_seconds()))
             return {"sent": False, "reason": "already_sent"}
         self._uninstall_sent[appid] = now
+        if appid in self._list(WAITING):
+            await self._set_list(WAITING, [i for i in self._list(WAITING) if i != appid])
         await self.power.async_wake(self.agent.agent_online, "on", WAKE_TIMEOUT)
         agent = self.hass.states.get(self.agent.agent_online)
         if agent is None or agent.state != "on":

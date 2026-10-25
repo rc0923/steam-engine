@@ -14,11 +14,14 @@
   which has to be a library Steam knows.
 - A first install is not started while a game runs (the client cannot restart then), and an automatic
   update of the game being played is not sent. The job result lists such games under `game_running`,
-  the push says so, and the integration starts them by itself once the game is closed.
+  the push says so, and the integration starts them by itself once no game runs and the agent is
+  online (also after the PC or Home Assistant was restarted in between). A game installed or
+  uninstalled some other way in the meantime leaves that list.
 - Steam errors that Steam retries by itself (a short connection loss) end a job only if Steam does not
   get past them within 10 minutes; a started download is never thrown away. A game that Steam does
   not start within 5 minutes (not owned, Steam offline) fails, and its manifest is removed, or by the
-  next job if that is not possible right then. A client the job shut down is always started again.
+  next job if that is not possible right then; until then the agent does not count it as a download,
+  so it does not block the shutdown. A client the job shut down is always started again.
 - Fix: a job that finished within a second (skipped at once) was not seen as accepted, so the
   integration sent it twice more, by then as an empty `install:` command. New games are also queued
   while a job is between two games.
