@@ -5,8 +5,13 @@
     # Address of the MQTT broker (Mosquitto in Home Assistant)
     MqttHost       = 'homeassistant.local'
     MqttPort       = 1883
-    # Folder with steamcmd.exe
+    # How games are installed and updated:
+    #   'client'   the Steam client itself (default, no SteamCMD and no stored login needed)
+    #   'steamcmd' SteamCMD with the login in jobs\steam_login.txt (only when set here by hand;
+    #              there is no automatic switch between the two)
+    InstallMethod  = 'client'
+    # Folder with steamcmd.exe (only for InstallMethod 'steamcmd')
     SteamCmdDir    = 'C:\SteamCMD'
-    # Steam library that SteamCMD installs to; empty = the main Steam folder
+    # Steam library for first installs; empty = the main Steam folder
     InstallLibrary = ''
 }

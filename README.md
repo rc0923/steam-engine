@@ -3,8 +3,8 @@
 Home Assistant integration that keeps the Steam games on a Windows PC up to date and switches the PC
 on and off for it.
 
-- Checks your installed Steam games for updates every hour and installs them with SteamCMD, also games
-  you bought on another device (optional).
+- Checks your installed Steam games for updates every hour and has the Steam client install them, also
+  games you bought on another device (optional).
 - Wakes the PC when there is work to do (Wake-on-LAN box, smart plug, script, anything with a
   button or switch in Home Assistant) and shuts it down again once it has been idle long enough.
 - Asks by push notification whether to shut down a PC that someone started by hand and then left
@@ -20,7 +20,7 @@ on and off for it.
 ```
 Home Assistant                                Windows PC
   Steam Engine integration  <---- MQTT ---->    Steam agent (scheduled task at logon)
-  (logic, settings, pushes)                     install.ps1 / uninstall.ps1 (SteamCMD)
+  (logic, settings, pushes)                     install.ps1 / uninstall.ps1 (Steam client)
                                                 report.ps1 (library and update history)
 ```
 
@@ -61,9 +61,18 @@ Copy the `pc` folder of this repository to the PC and run in Windows PowerShell:
 powershell -ExecutionPolicy Bypass -File pc\setup\Install-SteamEngine.ps1
 ```
 
-It asks for the MQTT broker address and login, lets you pick the Steam library for new games,
-downloads SteamCMD if needed, walks you through the first SteamCMD login (Steam Guard) and creates
-the scheduled tasks "Steam Engine Agent" and "Steam Engine Library".
+It asks for the MQTT broker address and login, lets you pick the Steam library for new games and
+creates the scheduled tasks "Steam Engine Agent" and "Steam Engine Library".
+
+Games are installed and updated by the Steam client itself: a first install writes a small
+`appmanifest_<appid>.acf` into the library and restarts the client (so not while a game runs), an
+update is started with `steam://validate/<appid>`. Owned DLC comes along, and no Steam login is
+stored on the PC. The progress comes from the Steam log and the bytes the client writes.
+
+SteamCMD is still there as a second method, but only when you choose it: set
+`InstallMethod = 'steamcmd'` in `settings.psd1` (or run the setup with `-InstallMethod steamcmd`,
+which downloads SteamCMD and walks you through its first login with Steam Guard). There is no
+automatic switch between the two methods.
 
 After the agent's first start the device **Steam PC** appears in Home Assistant. Reload the Steam
 Engine integration once so it finds the agent's entities.
@@ -165,10 +174,10 @@ Everything lives in `%LOCALAPPDATA%\SteamEngine`:
 
 | Path | Content |
 |---|---|
-| `settings.psd1` | MQTT address, SteamCMD folder, install library |
+| `settings.psd1` | MQTT address, install method, install library, SteamCMD folder |
 | `mqtt_credentials.txt` | MQTT user and password (plain text in your user profile; use an MQTT user just for this) |
 | `agent\` | `steam-agent.ps1`, `plugins.psd1`, `steam-agent.log` |
-| `jobs\` | `install.ps1`, `uninstall.ps1`, `steam_login.txt` (SteamCMD account name), `install.log`, `uninstall.log` |
+| `jobs\` | `install.ps1`, `uninstall.ps1`, `steam_login.txt` (SteamCMD account name, method `steamcmd` only), `install.log`, `uninstall.log` |
 | `library\` | `report.ps1`, `history.jsonl` (update history), `report.log` |
 
 The logs are the first place to look when something does not work.

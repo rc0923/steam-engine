@@ -15,9 +15,11 @@ What it does:
   2. Moves an installation of version 0.1 (folders SteamAgent, SteamAuftrag, SteamBibliothekReport,
      tasks SteamAgent and SteamBibliothekReport, erweiterungen.psd1) to the layout above.
   3. Copies the scripts from this repository.
-  4. Creates settings.psd1 (MQTT address, library, SteamCMD folder) and mqtt_credentials.txt, only if
+  4. Creates settings.psd1 (MQTT address, library, install method) and mqtt_credentials.txt, only if
      they are missing or -New is given. Passwords are asked for hidden and never printed.
-  5. Downloads SteamCMD if it is missing and guides through the first login (Steam Guard).
+  5. Only with -InstallMethod steamcmd (or InstallMethod = 'steamcmd' in settings.psd1): downloads
+     SteamCMD if it is missing and guides through the first login (Steam Guard). The default method
+     'client' lets the Steam client install the games and needs neither.
   6. Creates the scheduled tasks (at logon, without a window) if they are missing or on a new setup.
   7. Restarts the agent and sends the library once.
   8. Clears the retained messages of the old German topics (version 0.1).
@@ -31,6 +33,7 @@ param(
     [Alias('Neu')][switch]$New,
     [string]$MqttHost,
     [string]$InstallLibrary,
+    [ValidateSet('client', 'steamcmd')][string]$InstallMethod = 'client',
     [string]$SteamCmdDir = 'C:\SteamCMD'
 )
 $ErrorActionPreference = 'Stop'
@@ -211,6 +214,7 @@ if (-not $Update) {
             '@{',
             "    MqttHost       = '$MqttHost'",
             '    MqttPort       = 1883',
+            "    InstallMethod  = '$InstallMethod'",
             "    SteamCmdDir    = '$SteamCmdDir'",
             "    InstallLibrary = '$InstallLibrary'",
             '}'
@@ -230,29 +234,35 @@ if (-not $Update) {
         Info 'mqtt_credentials.txt created.'
     }
 
-    # --- 5. SteamCMD --------------------------------------------------------------------
+    # --- 5. SteamCMD (only for InstallMethod 'steamcmd') -----------------------------------
     Step 'SteamCMD'
-    $steamCmdExe = Join-Path $SteamCmdDir 'steamcmd.exe'
-    if (-not (Test-Path $steamCmdExe)) {
-        if ($SteamCmdDir -match '[^\x00-\x7F]') { throw "The SteamCMD folder must not contain non-ASCII characters ($SteamCmdDir)." }
-        New-Item -ItemType Directory -Force $SteamCmdDir | Out-Null
-        $zip = Join-Path $env:TEMP 'steamcmd.zip'
-        Info 'Downloading SteamCMD from Valve ...'
-        Invoke-WebRequest -Uri 'https://steamcdn-a.akamaihd.net/client/installer/steamcmd.zip' -OutFile $zip -UseBasicParsing
-        Expand-Archive $zip -DestinationPath $SteamCmdDir -Force
-        Remove-Item $zip -Force
-        Info "SteamCMD is in $SteamCmdDir."
+    $useSteamCmd = $false
+    try { $useSteamCmd = ((Import-PowerShellDataFile $cfgFile).InstallMethod -eq 'steamcmd') } catch { }
+    if (-not $useSteamCmd) {
+        Info "Install method 'client': the Steam client installs the games, SteamCMD is not needed."
     } else {
-        Info "SteamCMD found ($steamCmdExe)."
-    }
-    if ((Test-Path $loginFile) -and -not $New) {
-        Info 'steam_login.txt exists, the SteamCMD login stays.'
-    } else {
-        $steamUser = Read-Value 'Steam account name for SteamCMD (the same as in the Steam client)' ''
-        Info 'SteamCMD opens now: enter the password and the Steam Guard code, then type "quit".'
-        Start-Process -FilePath $steamCmdExe -ArgumentList ('+login ' + $steamUser) -Wait
-        Set-Content $loginFile $steamUser -Encoding ascii
-        Info 'steam_login.txt created.'
+        $steamCmdExe = Join-Path $SteamCmdDir 'steamcmd.exe'
+        if (-not (Test-Path $steamCmdExe)) {
+            if ($SteamCmdDir -match '[^\x00-\x7F]') { throw "The SteamCMD folder must not contain non-ASCII characters ($SteamCmdDir)." }
+            New-Item -ItemType Directory -Force $SteamCmdDir | Out-Null
+            $zip = Join-Path $env:TEMP 'steamcmd.zip'
+            Info 'Downloading SteamCMD from Valve ...'
+            Invoke-WebRequest -Uri 'https://steamcdn-a.akamaihd.net/client/installer/steamcmd.zip' -OutFile $zip -UseBasicParsing
+            Expand-Archive $zip -DestinationPath $SteamCmdDir -Force
+            Remove-Item $zip -Force
+            Info "SteamCMD is in $SteamCmdDir."
+        } else {
+            Info "SteamCMD found ($steamCmdExe)."
+        }
+        if ((Test-Path $loginFile) -and -not $New) {
+            Info 'steam_login.txt exists, the SteamCMD login stays.'
+        } else {
+            $steamUser = Read-Value 'Steam account name for SteamCMD (the same as in the Steam client)' ''
+            Info 'SteamCMD opens now: enter the password and the Steam Guard code, then type "quit".'
+            Start-Process -FilePath $steamCmdExe -ArgumentList ('+login ' + $steamUser) -Wait
+            Set-Content $loginFile $steamUser -Encoding ascii
+            Info 'steam_login.txt created.'
+        }
     }
 }
 

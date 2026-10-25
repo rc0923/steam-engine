@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- PC side: games are installed and updated by the Steam client instead of SteamCMD. A first install
+  writes a minimal appmanifest and restarts the client, an update runs `steam://validate/<appid>`.
+  Owned DLC is installed too, no Steam login is stored, and the client is no longer logged off.
+  Progress comes from the Steam content log and the bytes `steam.exe` writes.
+- New setting `InstallMethod` in `settings.psd1` (`client` by default). SteamCMD is used only with
+  `InstallMethod = 'steamcmd'`, never as an automatic fallback. The setup downloads SteamCMD only
+  for that method (`Install-SteamEngine.ps1 -InstallMethod steamcmd`).
+- A first install is skipped while a game runs (the client cannot restart then); the job result lists
+  it under `game_running` and the push says so. A game that Steam does not start within 5 minutes
+  (not owned, Steam offline) fails, and its manifest is removed.
+
 ## 0.2.0 – 2026-10-22
 
 First public version.

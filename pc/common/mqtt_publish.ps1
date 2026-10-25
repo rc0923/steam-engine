@@ -9,12 +9,13 @@
 
 # Shared local settings of Steam Engine. Install-SteamEngine.ps1 creates them:
 # %LOCALAPPDATA%\SteamEngine\settings.psd1, e.g.
-# @{ MqttHost = 'homeassistant.local'; MqttPort = 1883; SteamCmdDir = 'C:\SteamCMD'; InstallLibrary = 'D:\SteamLibrary' }
+# @{ MqttHost = 'homeassistant.local'; MqttPort = 1883; InstallMethod = 'client'; SteamCmdDir = 'C:\SteamCMD'; InstallLibrary = 'D:\SteamLibrary' }
 # Without the file or a value the default applies. SteamRoot comes from the registry of the Steam client.
 function Get-SteamEngineConfig {
     $cfg = [ordered]@{
         MqttHost       = 'homeassistant.local'
         MqttPort       = 1883
+        InstallMethod  = 'client'
         SteamCmdDir    = 'C:\SteamCMD'
         InstallLibrary = ''
         SteamRoot      = 'C:\Program Files (x86)\Steam'
@@ -28,7 +29,7 @@ function Get-SteamEngineConfig {
             foreach ($k in @($d.Keys)) { if ($null -ne $d[$k] -and "$($d[$k])" -ne '') { $cfg[$k] = $d[$k] } }
         } catch { }
     }
-    # Target library for SteamCMD: empty = the main Steam folder
+    # Target library for first installs: empty = the main Steam folder
     if ([string]::IsNullOrWhiteSpace($cfg.InstallLibrary)) { $cfg.InstallLibrary = $cfg.SteamRoot }
     $cfg.MqttPort = [int]$cfg.MqttPort
     return $cfg

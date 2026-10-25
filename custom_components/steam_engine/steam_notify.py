@@ -251,6 +251,7 @@ class SteamNotify:
         ok = self._names(source, ok_ids)
         failed = self._names(source, attrs.get("failed"))
         in_client = self._names(source, attrs.get("skipped"))
+        game_running = self._names(source, attrs.get("game_running"))
         no_space_raw = [k for k in (attrs.get("no_space") or []) if isinstance(k, dict)]
         no_space = [
             self.tx(
@@ -270,6 +271,8 @@ class SteamNotify:
             title = self.tx.n("done_failed", len(failed))
         elif not ok and no_space:
             title = self.tx("done_no_space")
+        elif not ok and game_running:
+            title = self.tx("done_game_running")
         elif new_ok and not updated:
             title = self.tx.n("done_install", len(new_ok))
         elif not new_ok:
@@ -286,6 +289,8 @@ class SteamNotify:
             parts.append(self.tx("done_failed_list", names=", ".join(failed)))
         if in_client:
             parts.append(self.tx("done_in_client", names=", ".join(in_client)))
+        if game_running:
+            parts.append(self.tx("done_game_running_list", names=", ".join(game_running)))
         if no_space:
             parts.append(self.tx("done_no_space_list", items=", ".join(no_space)))
         if suggest:

@@ -23,7 +23,7 @@ Retained topics keep their last message, so Home Assistant has the state again a
 
 | Old | New | Effect |
 |---|---|---|
-| `auftrag:<appid>,<appid>` | `install:<appid>,<appid>` | install or update these games with SteamCMD |
+| `auftrag:<appid>,<appid>` | `install:<appid>,<appid>` | install or update these games (Steam client, or SteamCMD with `InstallMethod = 'steamcmd'`) |
 | `bibliothek` | `library` | send the library again |
 | `deinstallieren:<appid>` | `uninstall:<appid>` | uninstall a game |
 | `herunterfahren` | `shutdown` | shut the PC down |
@@ -62,7 +62,7 @@ Retained topics keep their last message, so Home Assistant has the state again a
 | `gestartet` | `started` | job accepted, attribute `appids` (old `auftraege`) |
 | `laedt` | `downloading` | one game is downloading |
 | `installiert` | `installed` | one game is done |
-| `uebersprungen` | `skipped` | one game was skipped (Steam client busy with it, not enough space) |
+| `uebersprungen` | `skipped` | one game was skipped (Steam client busy with it, not enough space, a game is running) |
 | `fehler` | `error` | one game or the whole job failed |
 | `fertig` | `done` | job finished |
 | `fertig_mit_fehlern` | `done_with_errors` | job finished, some games failed |
@@ -86,6 +86,7 @@ Attributes:
 | `ok`, `fehler`, `uebersprungen` | `ok`, `failed`, `skipped` (lists of app IDs) |
 | `kein_platz` | `no_space`: list of `{appid, needed_gb, free_gb, drive}` (old: `benoetigt_gb`, `frei_gb`, `laufwerk`) |
 | `neu` | `new` (app IDs installed for the first time) |
+| – | `game_running` (app IDs not started because a game was running; client method) |
 
 ## Library (`steam/library`)
 
