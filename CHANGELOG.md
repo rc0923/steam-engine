@@ -12,6 +12,8 @@
 - A first install is skipped while a game runs (the client cannot restart then); the job result lists
   it under `game_running` and the push says so. A game that Steam does not start within 5 minutes
   (not owned, Steam offline) fails, and its manifest is removed.
+- Fix: a job that finished within a second (skipped at once) was not seen as accepted, so the
+  integration sent it twice more, by then as an empty `install:` command.
 
 ## 0.2.0 – 2026-10-22
 

@@ -140,6 +140,14 @@ class SteamJobs:
         state = self.hass.states.get(self.agent.install_status)
         return state.state if state is not None else None
 
+    def _accepted_since(self, sent: datetime) -> bool:
+        """The agent took the job: it runs, or it already finished after it was sent (a job that
+        is skipped at once is over within a second, between two looks at the status)."""
+        state = self.hass.states.get(self.agent.install_status)
+        if state is None:
+            return False
+        return state.state in RUNNING or (state.state in DONE and state.last_changed >= sent)
+
     def _list(self, key: str) -> list[str]:
         return list(self._lists[key])
 
@@ -243,12 +251,16 @@ class SteamJobs:
     async def _wake_and_send(self) -> tuple[bool, bool]:
         wake = await self.power.async_wake(self.agent.agent_online, "on", WAKE_TIMEOUT)
         for attempt in range(1, SEND_TRIES + 1):
+            if not self._list(JOB):
+                # cleared by a finished job in the meantime: nothing left to send
+                return wake["woken"], True
             job = ",".join(self._list(JOB)) + ","
+            sent = dt_util.utcnow()
             try:
                 await self._publish(f"install:{job}")
             except Exception:  # noqa: BLE001 - try again like the former script (continue_on_error)
                 _LOGGER.warning("Could not publish the Steam job", exc_info=True)
-            if await self._wait_until(lambda: self._status() in RUNNING, SEND_WAIT):
+            if await self._wait_until(lambda: self._accepted_since(sent), SEND_WAIT):
                 _LOGGER.info("Steam job %s accepted (try %s)", job, attempt)
                 return wake["woken"], True
         _LOGGER.warning("Steam agent did not accept the job %s after %s tries", job, SEND_TRIES)
