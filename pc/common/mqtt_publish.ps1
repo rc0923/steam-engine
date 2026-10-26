@@ -35,6 +35,70 @@ function Get-SteamEngineConfig {
     return $cfg
 }
 
+# The Steam libraries: the main Steam folder plus every library in libraryfolders.vdf, each as
+#   Path       - without a trailing backslash; paths are compared without case
+#   DriveReady - the drive is there (a USB disk can be unplugged while Steam keeps it listed)
+#   Ready      - drive there and steamapps readable (a deleted library folder: DriveReady, not Ready)
+#   AppIds     - the games Steam lists for this library in the vdf (also when it is not Ready)
+# Paths are built with Path.Combine and tested with -LiteralPath: Join-Path throws for a missing
+# drive, and a path with [ ] would be read as a wildcard. The vdf is UTF-8 without BOM. Steam rewrites
+# it at every start, so it is read shared and tried again; if it stays unreadable this throws (a
+# list without the other libraries would make their games look uninstalled).
+function Get-SteamLibraryInfo([string]$SteamRoot) {
+    $libs = New-Object System.Collections.ArrayList
+    $add = {
+        param([string]$p, $ids)
+        $p = $p.TrimEnd('\')
+        foreach ($l in $libs) {
+            if ($l.Path -ieq $p) {
+                foreach ($i in $ids) { if (-not $l.AppIds.Contains($i)) { [void]$l.AppIds.Add($i) } }
+                return
+            }
+        }
+        $driveReady = $false
+        $ready = $false
+        try {
+            $driveReady = ([System.IO.DriveInfo]::new([System.IO.Path]::GetPathRoot($p))).IsReady
+            $ready = $driveReady -and (Test-Path -LiteralPath ([System.IO.Path]::Combine($p, 'steamapps')))
+        } catch { }
+        $list = New-Object System.Collections.ArrayList
+        foreach ($i in $ids) { if (-not $list.Contains($i)) { [void]$list.Add($i) } }
+        [void]$libs.Add([pscustomobject]@{ Path = $p; DriveReady = $driveReady; Ready = $ready; AppIds = $list })
+    }
+    & $add $SteamRoot @()
+    foreach ($vdf in @([System.IO.Path]::Combine($SteamRoot, 'steamapps', 'libraryfolders.vdf'), [System.IO.Path]::Combine($SteamRoot, 'config', 'libraryfolders.vdf'))) {
+        if (-not (Test-Path -LiteralPath $vdf)) { continue }
+        $text = $null
+        $lastError = $null
+        for ($try = 1; $try -le 5 -and $null -eq $text; $try++) {
+            try {
+                $fs = [System.IO.File]::Open($vdf, 'Open', 'Read', 'ReadWrite')
+                try { $text = (New-Object System.IO.StreamReader($fs, [System.Text.Encoding]::UTF8)).ReadToEnd() } finally { $fs.Close() }
+                # A file Steam is just writing can be empty or cut off: braces must match
+                if ($text -notmatch '"libraryfolders"' -or ([regex]::Matches($text, '\{').Count -ne [regex]::Matches($text, '\}').Count)) {
+                    $text = $null
+                    $lastError = 'incomplete'
+                }
+            } catch {
+                $lastError = $_.Exception.Message
+            }
+            if ($null -eq $text) { Start-Sleep -Milliseconds 500 }
+        }
+        if ($null -eq $text) { throw "libraryfolders.vdf not readable ($vdf): $lastError" }
+        # One block per library: "path" "...", later "apps" { "<appid>" "<size>" ... }
+        $pm = [regex]::Matches($text, '"path"\s+"([^"]+)"')
+        for ($k = 0; $k -lt $pm.Count; $k++) {
+            $end = if ($k + 1 -lt $pm.Count) { $pm[$k + 1].Index } else { $text.Length }
+            $block = $text.Substring($pm[$k].Index, $end - $pm[$k].Index)
+            $ids = @()
+            $am = [regex]::Match($block, '"apps"\s*\{([^{}]*)\}')
+            if ($am.Success) { $ids = @([regex]::Matches($am.Groups[1].Value, '"(\d+)"\s+"\d+"') | ForEach-Object { $_.Groups[1].Value }) }
+            & $add ($pm[$k].Groups[1].Value -replace '\\\\', '\') $ids
+        }
+    }
+    return @($libs.ToArray())
+}
+
 function Get-MqttCredentials([string]$Path) {
     $result = [ordered]@{ Username = ''; Password = '' }
     if (Test-Path $Path) {

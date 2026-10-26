@@ -37,8 +37,8 @@ function Send-Result($result, $name, $reason, $freeGb) {
     }
 }
 
-# Reason codes (texts in HA): invalid_appid, job_running, not_installed, steam_busy, unexpected_folder,
-# game_running, steam_did_not_exit, delete_failed
+# Reason codes (texts in HA): invalid_appid, job_running, not_installed, drive_unavailable,
+# library_unreadable, steam_busy, unexpected_folder, game_running, steam_did_not_exit, delete_failed
 function Stop-With($code, $name, $detail) {
     Write-Log "ERROR: appid=$AppId - $code$(if ($detail) { " ($detail)" })"
     Send-Result 'error' $name $code $null
@@ -51,18 +51,6 @@ function Get-SteamRoot {
     return 'C:\Program Files (x86)\Steam'
 }
 
-function Get-LibraryPaths($steamRoot) {
-    $vdf = Join-Path $steamRoot 'steamapps\libraryfolders.vdf'
-    $paths = @($steamRoot)
-    if (Test-Path $vdf) {
-        # UTF-8 without BOM (PS 5.1 would read ANSI and garble non-ASCII paths)
-        $c = Get-Content $vdf -Raw -Encoding UTF8 -ErrorAction SilentlyContinue
-        foreach ($m in [regex]::Matches($c, '"path"\s+"([^"]+)"')) {
-            $paths += ($m.Groups[1].Value -replace '\\\\', '\')
-        }
-    }
-    return @($paths | Sort-Object -Unique)
-}
 
 if ($AppId -notmatch '^\d+$') { Stop-With 'invalid_appid' $null }
 Write-Log "Uninstall requested: appid=$AppId"
@@ -76,13 +64,22 @@ if (Test-Path $installLock) {
 
 $steamRoot = Get-SteamRoot
 $manifest = $null
-foreach ($lib in (Get-LibraryPaths $steamRoot)) {
-    $p = Join-Path $lib ("steamapps\appmanifest_{0}.acf" -f $AppId)
-    if (Test-Path $p) { $manifest = $p; $libRoot = $lib; break }
+# Get-SteamLibraryInfo (mqtt_publish.ps1): libraries without duplicates, Ready = drive there.
+# Path.Combine and -LiteralPath: Join-Path throws for a missing drive, [ ] would be a wildcard.
+try { $libInfos = @(Get-SteamLibraryInfo $steamRoot) } catch { Stop-With 'library_unreadable' $null $_.Exception.Message }
+foreach ($li in $libInfos) {
+    if (-not $li.Ready) { continue }
+    $p = [System.IO.Path]::Combine($li.Path, 'steamapps', ("appmanifest_{0}.acf" -f $AppId))
+    if (Test-Path -LiteralPath $p) { $manifest = $p; $libRoot = $li.Path; break }
 }
-if (-not $manifest) { Stop-With 'not_installed' $null }
+if (-not $manifest) {
+    $offline = @($libInfos | Where-Object { -not $_.DriveReady -and $_.AppIds.Contains([string]$AppId) })
+    if ($offline.Count -gt 0) { Stop-With 'drive_unavailable' $null $offline[0].Path }
+    Stop-With 'not_installed' $null
+}
 
-$c = Get-Content $manifest -Raw
+# UTF-8: Steam writes the manifest without BOM (name and installdir can have non-ASCII characters)
+$c = Get-Content -LiteralPath $manifest -Raw -Encoding UTF8
 $name       = if ($c -match '"name"\s+"([^"]*)"') { $matches[1] } else { $AppId }
 $installDir = if ($c -match '"installdir"\s+"([^"]*)"') { $matches[1] } else { '' }
 $flags      = if ($c -match '"StateFlags"\s+"(\d+)"') { [int64]$matches[1] } else { 0 }
@@ -93,8 +90,8 @@ if (($flags -band $steamBusyBits) -ne 0) { Stop-With 'steam_busy' $name "StateFl
 if ([string]::IsNullOrWhiteSpace($installDir) -or $installDir -match '[\\/:]' -or $installDir -match '^\.+$') {
     Stop-With 'unexpected_folder' $name "'$installDir'"
 }
-$apps    = Join-Path $libRoot 'steamapps'
-$gameDir = Join-Path $apps ('common\' + $installDir)
+$apps    = [System.IO.Path]::Combine($libRoot, 'steamapps')
+$gameDir = [System.IO.Path]::Combine($apps, 'common', $installDir)
 
 $reg = Get-ItemProperty 'HKCU:\Software\Valve\Steam' -ErrorAction SilentlyContinue
 if ($reg -and [int]$reg.RunningAppID -ne 0) {
@@ -115,13 +112,14 @@ if ($steamWasRunning) {
 $failure = $null
 try {
     # Game files first, then the manifest: if something stays behind, Steam does not see the game as gone
-    if (Test-Path $gameDir) { Remove-Item -LiteralPath $gameDir -Recurse -Force }
+    # -LiteralPath: with [ ] in the path, Test-Path would miss the folder and only the manifest would go
+    if (Test-Path -LiteralPath $gameDir) { Remove-Item -LiteralPath $gameDir -Recurse -Force }
     Remove-Item -LiteralPath $manifest -Force
     foreach ($rest in @(
-            (Join-Path $apps "downloading\$AppId"),
-            (Join-Path $apps "shadercache\$AppId"),
-            (Join-Path $apps "workshop\content\$AppId"),
-            (Join-Path $apps "workshop\appworkshop_$AppId.acf"))) {
+            [System.IO.Path]::Combine($apps, 'downloading', $AppId),
+            [System.IO.Path]::Combine($apps, 'shadercache', $AppId),
+            [System.IO.Path]::Combine($apps, 'workshop', 'content', $AppId),
+            [System.IO.Path]::Combine($apps, 'workshop', "appworkshop_$AppId.acf"))) {
         if (Test-Path -LiteralPath $rest) { Remove-Item -LiteralPath $rest -Recurse -Force -ErrorAction SilentlyContinue }
     }
 } catch {

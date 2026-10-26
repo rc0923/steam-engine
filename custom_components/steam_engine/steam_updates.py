@@ -172,7 +172,8 @@ class SteamUpdates:
             self.running = True
             self._changed()
             try:
-                outdated = await self._check_games(library)
+                # A game on a library whose drive is not there (unavailable) cannot be updated now
+                outdated = await self._check_games([g for g in library if not g.get("unavailable")])
             finally:
                 self.running = False
             self.outdated = outdated

@@ -362,7 +362,8 @@ class SteamNotify:
         old, recent = [], []
         for game in sorted(library, key=lambda g: _num(g.get("size_mb"), 0), reverse=True):
             appid = str(game.get("appid"))
-            if appid in skip or appid == running:
+            # unavailable: on a drive that is not there, it can be neither deleted nor would it free space
+            if appid in skip or appid == running or game.get("unavailable"):
                 continue
             (recent if str(game.get("last_played") or "") >= limit else old).append(game)
         return (old + recent)[:3]

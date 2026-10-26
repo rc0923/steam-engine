@@ -106,9 +106,9 @@ function Get-DownloadPercent($realManifestPath, $nestedManifestPath) {
     # On updates the real library manifest keeps the old, finished state - preferring it froze the
     # progress and made the download look stuck. Downloads of the Steam client are skipped before
     # (by StateFlags), so the nested manifest comes first here.
-    $manifestPath = if (Test-Path $nestedManifestPath) { $nestedManifestPath } else { $realManifestPath }
-    if (-not (Test-Path $manifestPath)) { return 0 }
-    $c = Get-Content $manifestPath -Raw -ErrorAction SilentlyContinue
+    $manifestPath = if (Test-Path -LiteralPath $nestedManifestPath) { $nestedManifestPath } else { $realManifestPath }
+    if (-not (Test-Path -LiteralPath $manifestPath)) { return 0 }
+    $c = Get-Content -LiteralPath $manifestPath -Raw -ErrorAction SilentlyContinue
     if (-not $c) { return 0 }
     $toDl = if ($c -match '"BytesToDownload"\s+"(\d+)"') { [int64]$matches[1] } else { 0 }
     $dl   = if ($c -match '"BytesDownloaded"\s+"(\d+)"') { [int64]$matches[1] } else { 0 }
@@ -207,8 +207,8 @@ function Restart-SteamClient($reason) {
 }
 
 function Get-AppStateFlags($manifestPath) {
-    if (-not (Test-Path $manifestPath)) { return $null }
-    $c = Get-Content $manifestPath -Raw -ErrorAction SilentlyContinue
+    if (-not (Test-Path -LiteralPath $manifestPath)) { return $null }
+    $c = Get-Content -LiteralPath $manifestPath -Raw -ErrorAction SilentlyContinue
     if (-not $c) { return $null }
     if ($c -match '"StateFlags"\s+"(\d+)"') { return [int]$matches[1] }
     return $null
@@ -269,9 +269,9 @@ function Get-DepotSize($app, $installedDepots, [bool]$withDlc) {
 }
 
 function Get-InstalledDepots($manifestPath) {
-    if (-not (Test-Path $manifestPath)) { return @() }
+    if (-not (Test-Path -LiteralPath $manifestPath)) { return @() }
     try {
-        $st = (ConvertFrom-Vdf (Get-Content $manifestPath -Raw))['AppState']
+        $st = (ConvertFrom-Vdf (Get-Content -LiteralPath $manifestPath -Raw))['AppState']
         if ($st -is [hashtable] -and $st['InstalledDepots'] -is [hashtable]) { return @($st['InstalledDepots'].Keys) }
     } catch { }
     return @()
@@ -298,6 +298,11 @@ function Get-AppInfo($appId, $steamUser) {
     return $null
 }
 
+function Test-DriveReady($path) {
+    # A library on a drive that is not there (USB disk unplugged): DriveInfo would only give $null
+    try { return ([System.IO.DriveInfo]::new([System.IO.Path]::GetPathRoot($path))).IsReady } catch { return $false }
+}
+
 function Get-FreeBytes($root) {
     if (Test-Path $spaceTestFile) {
         $t = (Get-Content $spaceTestFile -Raw -ErrorAction SilentlyContinue)
@@ -307,8 +312,8 @@ function Get-FreeBytes($root) {
 }
 
 function Get-InstalledSize($manifestPath) {
-    if (-not (Test-Path $manifestPath)) { return [int64]0 }
-    $c = Get-Content $manifestPath -Raw -ErrorAction SilentlyContinue
+    if (-not (Test-Path -LiteralPath $manifestPath)) { return [int64]0 }
+    $c = Get-Content -LiteralPath $manifestPath -Raw -ErrorAction SilentlyContinue
     if ($c -match '"SizeOnDisk"\s+"(\d+)"') { return [int64]$matches[1] }
     return [int64]0
 }
@@ -348,20 +353,8 @@ function Get-AppInfoOnline($appId) {
 }
 
 function Get-SteamLibraryPaths {
-    # The main Steam folder plus every library in libraryfolders.vdf (like report.ps1)
-    $paths = New-Object System.Collections.ArrayList
-    [void]$paths.Add($seCfg.SteamRoot.TrimEnd('\'))
-    foreach ($vdf in @((Join-Path $seCfg.SteamRoot 'steamapps\libraryfolders.vdf'), (Join-Path $seCfg.SteamRoot 'config\libraryfolders.vdf'))) {
-        if (-not (Test-Path $vdf)) { continue }
-        # Steam writes UTF-8 without BOM (PS 5.1 would read ANSI and garble non-ASCII paths)
-        $text = Get-Content $vdf -Raw -Encoding UTF8 -ErrorAction SilentlyContinue
-        if (-not $text) { continue }
-        foreach ($m in [regex]::Matches($text, '"path"\s+"([^"]+)"')) {
-            $p = ($m.Groups[1].Value -replace '\\\\', '\').TrimEnd('\')
-            if (-not ($paths | Where-Object { $_ -ieq $p })) { [void]$paths.Add($p) }
-        }
-    }
-    return @($paths.ToArray())
+    # Paths of all Steam libraries (Get-SteamLibraryInfo in mqtt_publish.ps1: no duplicates, UTF-8)
+    return @(Get-SteamLibraryInfo $seCfg.SteamRoot | ForEach-Object { $_.Path })
 }
 
 function Get-SteamClientExe {
@@ -425,7 +418,7 @@ function Wait-SteamLoggedOn($since, $timeoutSec) {
 function Read-NewLogLines($path, [ref]$offset) {
     # Complete lines appended to a Steam log since $offset (bytes). Moves $offset only past the last
     # complete line, so a line Steam is still writing comes whole with the next call.
-    if (-not (Test-Path $path)) { return @() }
+    if (-not (Test-Path -LiteralPath $path)) { return @() }
     $text = ''
     try {
         $fs = [System.IO.File]::Open($path, 'Open', 'Read', 'ReadWrite')
@@ -457,8 +450,8 @@ function Get-SteamIo {
 }
 
 function Get-AcfNumber($manifestPath, $key) {
-    if (-not (Test-Path $manifestPath)) { return $null }
-    $c = Get-Content $manifestPath -Raw -ErrorAction SilentlyContinue
+    if (-not (Test-Path -LiteralPath $manifestPath)) { return $null }
+    $c = Get-Content -LiteralPath $manifestPath -Raw -ErrorAction SilentlyContinue
     if ($c -and $c -match ('"' + $key + '"\s+"(\d+)"')) { return [int64]$matches[1] }
     return $null
 }
@@ -475,14 +468,25 @@ function Convert-ClientPhase([string]$flags) {
 function Add-PendingCleanup($appId, $manifestPath) {
     # A manifest this script wrote but could not take back now (a game runs, Steam did not exit).
     # The next job removes it (Clear-PendingManifests), otherwise it would block the shutdown for ever.
-    try { Add-Content -Path $pendingCleanupFile -Value ("{0}|{1}" -f $appId, $manifestPath) -Encoding ascii } catch { }
+    # UTF-8 without BOM: a library path can contain non-ASCII characters
+    try { [System.IO.File]::AppendAllText($pendingCleanupFile, ("{0}|{1}`r`n" -f $appId, $manifestPath), (New-Object System.Text.UTF8Encoding $false)) } catch { }
+}
+
+function Save-PendingCleanup($entries) {
+    if (@($entries).Count -eq 0) {
+        Remove-Item $pendingCleanupFile -Force -ErrorAction SilentlyContinue
+        return
+    }
+    try { [System.IO.File]::WriteAllLines($pendingCleanupFile, [string[]]@($entries), (New-Object System.Text.UTF8Encoding $false)) } catch { }
 }
 
 function Remove-ManifestFiles($manifestPath, $appId) {
-    Remove-Item $manifestPath -Force -ErrorAction SilentlyContinue
-    $dl = Join-Path (Split-Path $manifestPath -Parent) 'downloading'
-    Remove-Item (Join-Path $dl $appId) -Recurse -Force -ErrorAction SilentlyContinue
-    Remove-Item (Join-Path $dl ("state_{0}_*" -f $appId)) -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $manifestPath -Force -ErrorAction SilentlyContinue
+    $dl = [System.IO.Path]::Combine((Split-Path $manifestPath -Parent), 'downloading')
+    Remove-Item -LiteralPath ([System.IO.Path]::Combine($dl, $appId)) -Recurse -Force -ErrorAction SilentlyContinue
+    # the wildcard only in -Filter, the folder literal (a library path may contain [ ])
+    Get-ChildItem -LiteralPath $dl -Filter ("state_{0}_*" -f $appId) -File -ErrorAction SilentlyContinue |
+        ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
 }
 
 function Remove-ClientManifest($manifestPath, $appId, [bool]$steamRunning = $true) {
@@ -519,14 +523,17 @@ function Clear-PendingManifests {
     # Only a manifest Steam never took on is touched: still at 1026 as written, nothing downloaded.
     # One that Steam has started to download in the meantime stays (Steam goes on with it).
     if (-not (Test-Path $pendingCleanupFile)) { return }
-    $entries = @(Get-Content $pendingCleanupFile -ErrorAction SilentlyContinue | Where-Object { $_ -match '^\d+\|' })
+    $entries = @(Get-Content $pendingCleanupFile -Encoding UTF8 -ErrorAction SilentlyContinue | Where-Object { $_ -match '^\d+\|' })
+    # Entries on a drive that is not there now stay for a later job
+    $keep = @($entries | Where-Object { -not (Test-DriveReady ($_ -split '\|', 2)[1]) })
     $todo = @($entries | Where-Object {
         $parts = $_ -split '\|', 2
-        (Get-AppStateFlags $parts[1]) -eq 1026 -and -not (Get-AcfNumber $parts[1] 'BytesToDownload') -and
-            -not (Test-Path ([System.IO.Path]::Combine((Split-Path $parts[1] -Parent), 'downloading', $parts[0])))
+        (Test-DriveReady $parts[1]) -and
+            (Get-AppStateFlags $parts[1]) -eq 1026 -and -not (Get-AcfNumber $parts[1] 'BytesToDownload') -and
+            -not (Test-Path -LiteralPath ([System.IO.Path]::Combine((Split-Path $parts[1] -Parent), 'downloading', $parts[0])))
     })
     if ($todo.Count -eq 0) {
-        Remove-Item $pendingCleanupFile -Force -ErrorAction SilentlyContinue
+        Save-PendingCleanup $keep
         return
     }
     if ((Get-RunningAppId) -ne 0) {
@@ -543,7 +550,7 @@ function Clear-PendingManifests {
         Remove-ManifestFiles $parts[1] $parts[0]
         Write-Log "Left-behind manifest of appid=$($parts[0]) removed ($($parts[1]))."
     }
-    Remove-Item $pendingCleanupFile -Force -ErrorAction SilentlyContinue
+    Save-PendingCleanup $keep
     if ($wasRunning) {
         Start-Sleep -Seconds 2
         Start-SteamClientForJob
@@ -570,15 +577,15 @@ function Invoke-ClientInstall($appId, $appName, $installDir, $manifestPath, [boo
         # Steam only looks at registered libraries; check before the client is touched
         $steamapps = Split-Path $manifestPath -Parent
         $library = (Split-Path $steamapps -Parent).TrimEnd('\')
-        if (-not (Test-Path $steamapps) -or -not ((Get-SteamLibraryPaths) | Where-Object { $_ -ieq $library })) {
+        if (-not (Test-Path -LiteralPath $steamapps) -or -not ((Get-SteamLibraryPaths) | Where-Object { $_ -ieq $library })) {
             return @{ Result = 'error'; Reason = "InstallLibrary '$library' is not a Steam library (see libraryfolders.vdf)" }
         }
         if (-not (Stop-SteamClientForJob)) {
             return @{ Result = 'error'; Reason = 'the Steam client did not exit' }
         }
         $owner = ''
-        foreach ($m in @(Get-ChildItem $steamapps -Filter 'appmanifest_*.acf' -ErrorAction SilentlyContinue)) {
-            $mc = Get-Content $m.FullName -Raw -ErrorAction SilentlyContinue
+        foreach ($m in @(Get-ChildItem -LiteralPath $steamapps -Filter 'appmanifest_*.acf' -ErrorAction SilentlyContinue)) {
+            $mc = Get-Content -LiteralPath $m.FullName -Raw -ErrorAction SilentlyContinue
             if ($mc -match '"LastOwner"\s+"([1-9]\d+)"') { $owner = $matches[1]; break }
         }
         $lines = @('"AppState"', '{',
@@ -847,6 +854,33 @@ try {
         $position = $i + 1
 
         try {
+            # An installed game stays in its library; only a first install goes to InstallLibrary
+            $gameLibrary = $libraryRoot
+            # (Path.Combine and -LiteralPath: Join-Path throws for a missing drive, [ ] would be a wildcard)
+            $libInfos = @(Get-SteamLibraryInfo $seCfg.SteamRoot)
+            $offlineLibrary = $null
+            $found = $false
+            foreach ($li in $libInfos) {
+                if ($li.Ready -and (Test-Path -LiteralPath ([System.IO.Path]::Combine($li.Path, 'steamapps', ("appmanifest_{0}.acf" -f $appId))))) {
+                    $gameLibrary = $li.Path; $found = $true; break
+                }
+            }
+            if (-not $found) {
+                # Steam lists the game for a library whose drive is not there (USB disk unplugged):
+                # no second install elsewhere
+                foreach ($li in $libInfos) { if (-not $li.DriveReady -and $li.AppIds.Contains([string]$appId)) { $offlineLibrary = $li.Path; break } }
+            }
+            if ($offlineLibrary) {
+                $anyFailed = $true
+                [void]$resFailed.Add([string]$appId)
+                $reason = "the drive of the library $offlineLibrary is not available"
+                Write-Log "ERROR: appid=$appId - $reason (the game is installed there)."
+                Send-JobState 'error' @{ appid = $appId; position = $position; count = $appIds.Count; reason = $reason }
+                continue
+            }
+            $realManifestPath = [System.IO.Path]::Combine($gameLibrary, 'steamapps', ("appmanifest_{0}.acf" -f $appId))
+            $wasInstalled = Test-Path -LiteralPath $realManifestPath
+
             Write-Log "Finding install folder and size for appid=$appId ..."
             $appInfo = if ($installMethod -eq 'steamcmd') { Get-AppInfo $appId $steamUser } else { Get-AppInfoOnline $appId }
             $installDir = if ($appInfo) { $appInfo.InstallDir } else { $null }
@@ -857,20 +891,20 @@ try {
                 Send-JobState 'error' @{ appid = $appId; position = $position; count = $appIds.Count; reason = 'install folder unknown' }
                 continue
             }
-
-            # An installed game stays in its library; only a first install goes to InstallLibrary
-            $gameLibrary = $libraryRoot
-            # (Path.Combine, not Join-Path: Join-Path throws for a library on a missing drive, e.g. USB)
-            foreach ($lib in (Get-SteamLibraryPaths)) {
-                if (Test-Path ([System.IO.Path]::Combine($lib, 'steamapps', ("appmanifest_{0}.acf" -f $appId)))) { $gameLibrary = $lib; break }
-            }
-            $realManifestPath = [System.IO.Path]::Combine($gameLibrary, 'steamapps', ("appmanifest_{0}.acf" -f $appId))
-            $wasInstalled = Test-Path $realManifestPath
             $existingFlags = Get-AppStateFlags $realManifestPath
             if ($null -ne $existingFlags -and ($existingFlags -band $steamBusyBits) -ne 0) {
                 [void]$resSkipped.Add([string]$appId)
                 Write-Log "Skipped: appid=$appId is being handled by the Steam client already (StateFlags=$existingFlags)."
                 Send-JobState 'skipped' @{ appid = $appId; position = $position; count = $appIds.Count; reason = 'the Steam client is handling this game already' }
+                continue
+            }
+
+            if (-not (Test-DriveReady $gameLibrary)) {
+                $anyFailed = $true
+                [void]$resFailed.Add([string]$appId)
+                $reason = "the drive of the library $gameLibrary is not available"
+                Write-Log "ERROR: appid=$appId - $reason."
+                Send-JobState 'error' @{ appid = $appId; position = $position; count = $appIds.Count; reason = $reason }
                 continue
             }
 
@@ -969,10 +1003,10 @@ try {
                 $output = Get-Content $outFile -Raw -ErrorAction SilentlyContinue
                 $successPattern = [regex]::Escape("Success! App '$appId'")
 
-                if ($output -match $successPattern -and (Test-Path $nestedManifestPath)) {
-                    Move-Item -Path $nestedManifestPath -Destination $realManifestPath -Force
+                if ($output -match $successPattern -and (Test-Path -LiteralPath $nestedManifestPath)) {
+                    Move-Item -LiteralPath $nestedManifestPath -Destination $realManifestPath -Force
                     $nestedSteamapps = Join-Path $gameDir 'steamapps'
-                    Remove-Item $nestedSteamapps -Recurse -Force -ErrorAction SilentlyContinue
+                    Remove-Item -LiteralPath $nestedSteamapps -Recurse -Force -ErrorAction SilentlyContinue
                     [void]$resOk.Add([string]$appId)
                     if (-not $wasInstalled) { [void]$resNew.Add([string]$appId) }
                     Write-Log "OK: appid=$appId installed/updated, manifest moved to $realManifestPath."

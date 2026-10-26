@@ -95,6 +95,7 @@ Attributes:
 | `anzahl` | `count` |
 | `games[].appid`, `name`, `buildid`, `size_mb` | unchanged |
 | `games[].zuletzt_gespielt` | `games[].last_played` (`YYYY-MM-DD` or null) |
+| – | `games[].unavailable`: `true` for a game on a library whose drive is not there (USB disk unplugged), listed with its last known data; the integration leaves it out of update checks and deletion suggestions |
 
 ## History (`steam/history`)
 
@@ -114,7 +115,7 @@ Attributes:
 |---|---|
 | `appid`, `name` | unchanged |
 | `ergebnis` (`ok`, `fehler`) | `result` (`ok`, `error`) |
-| `grund` | `reason`: a code (`invalid_appid`, `job_running`, `not_installed`, `steam_busy`, `unexpected_folder`, `game_running`, `steam_did_not_exit`, `delete_failed`), shown translated in HA |
+| `grund` | `reason`: a code (`invalid_appid`, `job_running`, `not_installed`, `drive_unavailable` (the game's library is on a drive that is not there), `library_unreadable` (libraryfolders.vdf could not be read), `steam_busy`, `unexpected_folder`, `game_running`, `steam_did_not_exit`, `delete_failed`), shown translated in HA |
 | `frei_gb` | `free_gb` |
 
 After a successful uninstall, `uninstall.ps1` runs `report.ps1` at once, so the library is up to date

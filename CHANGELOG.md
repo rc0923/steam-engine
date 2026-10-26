@@ -22,6 +22,25 @@
   not start within 5 minutes (not owned, Steam offline) fails, and its manifest is removed, or by the
   next job if that is not possible right then; until then the agent does not count it as a download,
   so it does not block the shutdown. A client the job shut down is always started again.
+- A Steam library on a drive that is not there (USB disk unplugged) no longer breaks the agent's
+  state report, the library report, an uninstall or a job. Its games stay in the library with their
+  last known data and `unavailable: true` (not reported as removed; left out of update checks and
+  deletion suggestions), an install or uninstall of such a game fails with "the drive of its library
+  is not available" instead of installing it a second time elsewhere, the agent still notices
+  uninstalls in the other libraries, and the setup marks the drive as not available. A library folder
+  that was deleted while its drive is there counts as empty.
+- The agent, the library report and the install and uninstall jobs read the libraries through one
+  function (`Get-SteamLibraryInfo` in `mqtt_publish.ps1`): `libraryfolders.vdf` read shared and as
+  UTF-8, tried again while Steam writes it (and an error instead of a list without the other
+  libraries), no duplicate main folder (the library report listed games in the main Steam folder
+  twice when the registry and the vdf differ in case), and `-LiteralPath`, so `[ ]` is no wildcard
+  (with `[ ]` in the library path an uninstall reported "not installed"; with `[ ]` in the game
+  folder name it removed only the manifest and left the game folder behind). The uninstall reads the
+  manifest as UTF-8 (a game folder with non-ASCII characters was not found).
+- Setup: works with only the main Steam folder as library (the list became a single string, and the
+  choice "1" picked its first letter), checks the library number, writes `settings.psd1` as UTF-8
+  with all quote characters doubled and reads it back, and copies the shared `mqtt_publish.ps1`
+  first.
 - Fix: a job that finished within a second (skipped at once) was not seen as accepted, so the
   integration sent it twice more, by then as an empty `install:` command. New games are also queued
   while a job is between two games.

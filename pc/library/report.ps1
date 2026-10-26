@@ -73,19 +73,12 @@ if (Test-Path $installLock) {
 $excludedAppIds = @('228980')  # Steamworks Common Redistributables
 
 $steamRoot = $seCfg.SteamRoot
-$libraryVdf = Join-Path $steamRoot 'steamapps\libraryfolders.vdf'
-
-$libraryPaths = [System.Collections.Generic.List[string]]::new()
-if (Test-Path $libraryVdf) {
-    $vdfContent = Get-Content $libraryVdf -Raw -Encoding UTF8
-    $pathMatches = [regex]::Matches($vdfContent, '"path"\s+"([^"]+)"')
-    foreach ($pm in $pathMatches) {
-        $libraryPaths.Add(($pm.Groups[1].Value -replace '\\\\', '\'))
-    }
-}
-if (-not $libraryPaths.Contains($steamRoot)) {
-    $libraryPaths.Add($steamRoot)
-}
+# Libraries without duplicates (the main folder is in the registry and in the vdf, in other case)
+$libraries = @(Get-SteamLibraryInfo $steamRoot)
+# Games on a library that is not there right now (USB disk unplugged): listed with their last known
+# data from this cache and not reported as removed, so they do not look uninstalled in HA
+$cacheFile = Join-Path $PSScriptRoot 'library_cache.json'
+$unavailableIds = New-Object System.Collections.ArrayList
 
 $games = @()
 $lastUpdated = @{}
@@ -106,12 +99,27 @@ foreach ($lc in (Get-ChildItem (Join-Path $steamRoot 'userdata\*\config\localcon
         Write-Log "Warning: localconfig.vdf not readable ($($lc.FullName)): $($_.Exception.Message)"
     }
 }
-foreach ($libPath in $libraryPaths) {
-    $appsDir = Join-Path $libPath 'steamapps'
-    if (-not (Test-Path $appsDir)) { continue }
-    $acfFiles = Get-ChildItem -Path $appsDir -Filter 'appmanifest_*.acf' -File -ErrorAction SilentlyContinue
+foreach ($lib in $libraries) {
+    $acfFiles = $null
+    if ($lib.Ready) {
+        # -File throws for a drive that went away just now: then like an unplugged one
+        try {
+            $acfFiles = @(Get-ChildItem -LiteralPath ([System.IO.Path]::Combine($lib.Path, 'steamapps')) -Filter 'appmanifest_*.acf' -File -ErrorAction SilentlyContinue)
+        } catch { $acfFiles = $null }
+    }
+    if ($null -eq $acfFiles) {
+        if ($lib.Ready -or -not $lib.DriveReady) {
+            # Drive not there (USB disk unplugged): the games stay with their last known state
+            foreach ($id in $lib.AppIds) { if (-not $unavailableIds.Contains([string]$id)) { [void]$unavailableIds.Add([string]$id) } }
+            Write-Log "Library not available right now: $($lib.Path) ($($lib.AppIds.Count) games keep their last known state)."
+        } else {
+            # Drive there, library folder gone (deleted): its games are gone too
+            Write-Log "Library folder missing: $($lib.Path) (still listed by Steam, games counted as removed)."
+        }
+        continue
+    }
     foreach ($acf in $acfFiles) {
-        $c = Get-Content $acf.FullName -Raw -Encoding UTF8
+        $c = Get-Content -LiteralPath $acf.FullName -Raw -Encoding UTF8
         $appid = if ($c -match '"appid"\s+"(\d+)"') { $matches[1] } else { $null }
         if (-not $appid -or $excludedAppIds -contains $appid) { continue }
         $name = if ($c -match '"name"\s+"([^"]*)"') { $matches[1] } else { '' }
@@ -131,7 +139,42 @@ foreach ($libPath in $libraryPaths) {
     }
 }
 
+# One entry per game, also if a folder is reachable under two names
+$games = @($games | Group-Object { $_.appid } | ForEach-Object { $_.Group[0] })
+
+# Games of an unavailable library: last known data from the cache
+$cache = @{}
+if (Test-Path $cacheFile) {
+    try {
+        $raw = [System.IO.File]::ReadAllText($cacheFile, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+        foreach ($g in @($raw)) {
+            $cache[[string]$g.appid] = [ordered]@{
+                appid = [string]$g.appid; name = [string]$g.name; buildid = [string]$g.buildid
+                size_mb = $g.size_mb; last_played = [string]$g.last_played
+            }
+        }
+    } catch {
+        Write-Log "Warning: library cache not readable: $($_.Exception.Message)"
+    }
+}
+$present = @{}
+foreach ($g in $games) { $present[$g.appid] = $true }
+foreach ($id in $unavailableIds) {
+    if (-not $present.ContainsKey($id) -and $cache.ContainsKey($id) -and $excludedAppIds -notcontains $id) {
+        # marked, so HA leaves it out of update checks and deletion suggestions until the drive is back
+        $entry = $cache[$id]
+        $entry['unavailable'] = $true
+        $games += $entry
+        $present[$id] = $true
+    }
+}
+
 $games = @($games | Sort-Object { $_.name })
+try {
+    [System.IO.File]::WriteAllText($cacheFile, (ConvertTo-Json -InputObject @($games) -Depth 4), (New-Object System.Text.UTF8Encoding $false))
+} catch {
+    Write-Log "Warning: library cache not written: $($_.Exception.Message)"
+}
 
 # --- Update history ---
 # Compares the build IDs with the last known state and writes every change to history.jsonl
@@ -235,7 +278,8 @@ try {
     }
     if ($knownExists) {
         foreach ($id in @($known.Keys)) {
-            if (-not $current.ContainsKey($id)) {
+            # A game on a library that is not there right now is not removed
+            if (-not $current.ContainsKey($id) -and -not $unavailableIds.Contains([string]$id)) {
                 [void]$entries.Add((New-HistoryEntry $haOk $now $id $known[$id].name 'removed' $known[$id].buildid ''))
             }
         }
@@ -256,6 +300,9 @@ try {
         } else {
             $newKnown[$g.appid] = [ordered]@{ buildid = $g.buildid; name = $g.name }
         }
+    }
+    foreach ($id in $unavailableIds) {
+        if (-not $newKnown.Contains($id) -and $known.ContainsKey($id)) { $newKnown[$id] = $known[$id] }
     }
     if (-not $knownExists -or $entries.Count -gt 0) {
         [System.IO.File]::WriteAllText($stateFile, (ConvertTo-Json -InputObject $newKnown -Depth 4), $utf8NoBom)

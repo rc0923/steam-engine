@@ -76,9 +76,11 @@ function Get-SteamLibraries($steamRoot) {
     $paths = @($steamRoot)
     $vdf = Join-Path $steamRoot 'steamapps\libraryfolders.vdf'
     if (Test-Path $vdf) {
-        foreach ($m in [regex]::Matches((Get-Content $vdf -Raw), '"path"\s+"([^"]+)"')) { $paths += ($m.Groups[1].Value -replace '\\\\', '\') }
+        # UTF-8 without BOM (PS 5.1 would read ANSI and garble non-ASCII paths)
+        foreach ($m in [regex]::Matches((Get-Content $vdf -Raw -Encoding UTF8), '"path"\s+"([^"]+)"')) { $paths += ($m.Groups[1].Value -replace '\\\\', '\') }
     }
-    return @($paths | Sort-Object -Unique)
+    # without a trailing backslash; Sort-Object -Unique ignores case
+    return @($paths | ForEach-Object { $_.TrimEnd('\') } | Sort-Object -Unique)
 }
 
 function Save-TaskDefinition($name) {
@@ -117,12 +119,13 @@ $reg = Get-ItemProperty 'HKCU:\Software\Valve\Steam' -ErrorAction SilentlyContin
 if (-not ($reg -and $reg.SteamPath)) { throw 'Steam client not found. Please install Steam and log in once.' }
 $steamRoot = $reg.SteamPath -replace '/', '\'
 Info "Steam: $steamRoot"
+# The shared file first: the other scripts use its functions (a script started in between must find them)
 $copies = @(
+    @('common\mqtt_publish.ps1', $root),
     @('agent\steam-agent.ps1', $dirAgent),
     @('jobs\install.ps1', $dirJobs),
     @('jobs\uninstall.ps1', $dirJobs),
-    @('library\report.ps1', $dirLibrary),
-    @('common\mqtt_publish.ps1', $root))
+    @('library\report.ps1', $dirLibrary))
 foreach ($c in $copies) {
     if (-not (Test-Path (Join-Path $repoPc $c[0]))) { throw "Source missing: $(Join-Path $repoPc $c[0]). Start the script from the repository folder pc\setup." }
 }
@@ -242,27 +245,46 @@ if (-not $Update) {
     if ((Test-Path $cfgFile) -and -not $New) {
         Info "settings.psd1 exists, kept (use -New to create it again)."
     } else {
-        $libs = Get-SteamLibraries $steamRoot
+        # @(): with only the main Steam folder the function gives one string, not a list
+        $libs = @(Get-SteamLibraries $steamRoot)
         Info 'Steam libraries:'
         for ($i = 0; $i -lt $libs.Count; $i++) {
-            $free = [math]::Floor(([IO.DriveInfo]::new([IO.Path]::GetPathRoot($libs[$i]))).AvailableFreeSpace / 1GB)
-            Info ("  [{0}] {1} ({2} GB free)" -f ($i + 1), $libs[$i], $free)
+            $drive = $null
+            try { $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($libs[$i])) } catch { }
+            if ($drive -and $drive.IsReady) {
+                Info ("  [{0}] {1} ({2} GB free)" -f ($i + 1), $libs[$i], [math]::Floor($drive.AvailableFreeSpace / 1GB))
+            } else {
+                Info ("  [{0}] {1} (drive not available)" -f ($i + 1), $libs[$i])
+            }
         }
         if (-not $MqttHost) { $MqttHost = Read-Value 'Address of the MQTT broker (Home Assistant)' 'homeassistant.local' }
         if (-not $InstallLibrary) {
             $choice = Read-Value 'Which library should games be installed to? Number' '1'
-            $InstallLibrary = $libs[[int]$choice - 1]
+            $n = 0
+            if (-not [int]::TryParse("$choice", [ref]$n) -or $n -lt 1 -or $n -gt $libs.Count) { throw "Invalid library number '$choice' (1 to $($libs.Count))." }
+            $InstallLibrary = $libs[$n - 1]
         }
+        # Single quotes doubled (a path like D:\Bob's Games), also the typographic ones PowerShell takes
+        # as quotes (U+2018..U+201B); UTF-8 with BOM, so a library path with non-ASCII characters
+        # (E:\Jeux Video with an accent) stays intact
+        $quoteChars = "['" + [char]0x2018 + [char]0x2019 + [char]0x201A + [char]0x201B + "]"
+        $q = { param($v) "$v" -replace $quoteChars, '$0$0' }
         @(
             '# Local settings of Steam Engine, created by Install-SteamEngine.ps1. Not for the repository.',
             '@{',
-            "    MqttHost       = '$MqttHost'",
+            "    MqttHost       = '$(& $q $MqttHost)'",
             '    MqttPort       = 1883',
             "    InstallMethod  = '$InstallMethod'",
-            "    SteamCmdDir    = '$SteamCmdDir'",
-            "    InstallLibrary = '$InstallLibrary'",
+            "    SteamCmdDir    = '$(& $q $SteamCmdDir)'",
+            "    InstallLibrary = '$(& $q $InstallLibrary)'",
             '}'
-        ) | Set-Content $cfgFile -Encoding ascii
+        ) | Set-Content $cfgFile -Encoding UTF8
+        # Read it back once: a file the scripts cannot read would make them run on defaults silently
+        $check = $null
+        try { $check = Import-PowerShellDataFile $cfgFile } catch { }
+        if ($null -eq $check -or $check.InstallLibrary -ne $InstallLibrary -or $check.MqttHost -ne $MqttHost) {
+            throw "settings.psd1 could not be written readably ($cfgFile). Please check the values and run the setup again."
+        }
         Info "settings.psd1 created (MQTT $MqttHost, library $InstallLibrary)."
     }
 

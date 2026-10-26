@@ -56,18 +56,6 @@ function Get-SteamRoot {
     return 'C:\Program Files (x86)\Steam'
 }
 
-function Get-LibraryPaths($steamRoot) {
-    $vdf = Join-Path $steamRoot 'steamapps\libraryfolders.vdf'
-    $paths = @($steamRoot)
-    if (Test-Path $vdf) {
-        # UTF-8 without BOM (PS 5.1 would read ANSI and garble non-ASCII paths)
-        $c = Get-Content $vdf -Raw -Encoding UTF8 -ErrorAction SilentlyContinue
-        foreach ($m in [regex]::Matches($c, '"path"\s+"([^"]+)"')) {
-            $paths += ($m.Groups[1].Value -replace '\\\\', '\')
-        }
-    }
-    return @($paths | Sort-Object -Unique)
-}
 
 # --- Telemetry: last input and network rate ---
 Add-Type -TypeDefinition @'
@@ -158,48 +146,69 @@ function Get-SteamState {
     $runningAppId = if ($reg -and $reg.RunningAppID) { [int]$reg.RunningAppID } else { 0 }
 
     $downloadingApps = New-Object System.Collections.ArrayList
-    $manifestIds = New-Object System.Collections.ArrayList
+    # For noticing uninstalls in the main loop: the manifests per library that could be read
+    $manifestIdsByLib = @{}
     $libraries = New-Object System.Collections.ArrayList
     $now = Get-Date
     $pendingIds = @(Get-Content $pendingCleanupFile -ErrorAction SilentlyContinue | ForEach-Object { ($_ -split '\|', 2)[0] })
-    $script:librariesOk = $true
-    foreach ($lib in (Get-LibraryPaths $steamRoot)) {
-        $apps = Join-Path $lib 'steamapps'
-        if (-not (Test-Path $apps)) { $script:librariesOk = $false }
-        # Free space per library in whole GB, so a download does not report every round
+    # Get-SteamLibraryInfo (mqtt_publish.ps1): no duplicates, Ready = drive there and steamapps readable.
+    # It throws while libraryfolders.vdf is not readable (Steam writing it): then the last list is used,
+    # so the state still goes out (an error here would drop the MQTT connection)
+    try {
+        $libInfos = @(Get-SteamLibraryInfo $steamRoot)
+        $script:lastLibInfos = $libInfos
+    } catch {
+        Write-Log "Warning: $($_.Exception.Message) - using the last known libraries."
+        $libInfos = if ($script:lastLibInfos) { $script:lastLibInfos } else { @() }
+    }
+    foreach ($libInfo in $libInfos) {
+        $lib = $libInfo.Path
+        # A library that is not there (USB disk unplugged) is left out of the report: DriveInfo would
+        # only give empty values, and Get-ChildItem -Directory throws for a missing drive
+        if (-not $libInfo.Ready) { continue }
         try {
-            $drive = [System.IO.DriveInfo]::new([System.IO.Path]::GetPathRoot($lib))
-            [void]$libraries.Add([ordered]@{
-                path     = $lib
-                drive    = $drive.Name.TrimEnd('\')
-                free_gb  = [int][math]::Floor($drive.AvailableFreeSpace / 1GB)
-                total_gb = [int][math]::Round($drive.TotalSize / 1GB)
-            })
-        } catch { }
-        foreach ($acf in (Get-ChildItem -Path $apps -Filter 'appmanifest_*.acf' -ErrorAction SilentlyContinue)) {
-            $c = Get-Content $acf.FullName -Raw -ErrorAction SilentlyContinue
-            if (-not $c) { continue }
-            $flags = if ($c -match '"StateFlags"\s+"(\d+)"') { [int64]$matches[1] } else { 0 }
-            $appId = if ($c -match '"appid"\s+"(\d+)"') { $matches[1] } else { $acf.BaseName -replace 'appmanifest_', '' }
-            [void]$manifestIds.Add($appId)
-            # A manifest install.ps1 wrote but could not take back yet (pending_manifest_cleanup.txt)
-            # is no download as long as Steam never took it on (still 1026, nothing downloaded)
-            $leftOver = $pendingIds -contains $appId -and $flags -eq 1026 -and $c -notmatch '"BytesToDownload"\s+"[1-9]' -and
-                -not (Test-Path ([System.IO.Path]::Combine($apps, 'downloading', $appId)))
-            if (($flags -band $steamBusyBits) -ne 0 -and -not $leftOver -and -not $downloadingApps.Contains($appId)) { [void]$downloadingApps.Add($appId) }
-        }
-        # Also: is Steam writing to downloading\<appid> right now? (the manifest progress is not reliable)
-        $dl = Join-Path $apps 'downloading'
-        foreach ($dir in (Get-ChildItem -Path $dl -Directory -ErrorAction SilentlyContinue)) {
-            if ($dir.Name -notmatch '^\d+$') { continue }
-            $recent = Get-ChildItem -Path $dir.FullName -Recurse -File -ErrorAction SilentlyContinue |
-                Where-Object { ($now - $_.LastWriteTime).TotalSeconds -lt $downloadActiveSec } | Select-Object -First 1
-            if ($recent -and -not $downloadingApps.Contains($dir.Name)) { [void]$downloadingApps.Add($dir.Name) }
+            # Free space per library in whole GB, so a download does not report every round
+            try {
+                $drive = [System.IO.DriveInfo]::new([System.IO.Path]::GetPathRoot($lib))
+                [void]$libraries.Add([ordered]@{
+                    path     = $lib
+                    drive    = $drive.Name.TrimEnd('\')
+                    free_gb  = [int][math]::Floor($drive.AvailableFreeSpace / 1GB)
+                    total_gb = [int][math]::Round($drive.TotalSize / 1GB)
+                })
+            } catch { }
+            # -LiteralPath: a library path with [ ] is no wildcard
+            $apps = [System.IO.Path]::Combine($lib, 'steamapps')
+            $ids = New-Object System.Collections.ArrayList
+            foreach ($acf in (Get-ChildItem -LiteralPath $apps -Filter 'appmanifest_*.acf' -ErrorAction SilentlyContinue)) {
+                $c = Get-Content -LiteralPath $acf.FullName -Raw -ErrorAction SilentlyContinue
+                if (-not $c) { continue }
+                $flags = if ($c -match '"StateFlags"\s+"(\d+)"') { [int64]$matches[1] } else { 0 }
+                $appId = if ($c -match '"appid"\s+"(\d+)"') { $matches[1] } else { $acf.BaseName -replace 'appmanifest_', '' }
+                [void]$ids.Add($appId)
+                # A manifest install.ps1 wrote but could not take back yet (pending_manifest_cleanup.txt)
+                # is no download as long as Steam never took it on (still 1026, nothing downloaded)
+                $leftOver = $pendingIds -contains $appId -and $flags -eq 1026 -and $c -notmatch '"BytesToDownload"\s+"[1-9]' -and
+                    -not (Test-Path -LiteralPath ([System.IO.Path]::Combine($apps, 'downloading', $appId)))
+                if (($flags -band $steamBusyBits) -ne 0 -and -not $leftOver -and -not $downloadingApps.Contains($appId)) { [void]$downloadingApps.Add($appId) }
+            }
+            $manifestIdsByLib[$lib] = @($ids | Sort-Object -Unique)
+            # Also: is Steam writing to downloading\<appid> right now? (the manifest progress is not reliable)
+            $dl = [System.IO.Path]::Combine($apps, 'downloading')
+            foreach ($dir in (Get-ChildItem -LiteralPath $dl -Directory -ErrorAction SilentlyContinue)) {
+                if ($dir.Name -notmatch '^\d+$') { continue }
+                $recent = Get-ChildItem -LiteralPath $dir.FullName -Recurse -File -ErrorAction SilentlyContinue |
+                    Where-Object { ($now - $_.LastWriteTime).TotalSeconds -lt $downloadActiveSec } | Select-Object -First 1
+                if ($recent -and -not $downloadingApps.Contains($dir.Name)) { [void]$downloadingApps.Add($dir.Name) }
+            }
+        } catch {
+            # The drive went away while it was read: no list for this library this round (no conclusion)
+            [void]$manifestIdsByLib.Remove($lib)
         }
     }
 
     # For noticing uninstalls in the main loop (not part of the MQTT message)
-    $script:manifestIds = @($manifestIds | Sort-Object -Unique)
+    $script:manifestIdsByLib = $manifestIdsByLib
 
     $running = [bool](Get-Process steam -ErrorAction SilentlyContinue)
     return [ordered]@{
@@ -596,7 +605,7 @@ try {
     $discoverySent = $false
     $lastJson = ''
     $lastSent = [datetime]::MinValue
-    $knownIds = $null
+    $knownByLib = $null
     $script:reportProc = $null
     while ($true) {
         try {
@@ -604,21 +613,22 @@ try {
             if (-not $discoverySent) { Send-Discovery; $discoverySent = $true }
             $state = Get-SteamState
             # Uninstall (manifest gone): send the library at once, otherwise only at the next logon.
-            # HA asks for the library itself after a download.
-            if (-not $script:librariesOk) {
-                $script:manifestIds = $knownIds   # library not readable right now: conclude nothing
-            } elseif ($null -ne $knownIds) {
-                $gone = @($knownIds | Where-Object { $script:manifestIds -notcontains $_ })
+            # HA asks for the library itself after a download. Compared per library: a library that
+            # cannot be read right now (USB disk unplugged) keeps its last list and allows no conclusion.
+            $byLib = $script:manifestIdsByLib
+            if ($null -ne $knownByLib) {
+                foreach ($lib in @($knownByLib.Keys)) { if (-not $byLib.ContainsKey($lib)) { $byLib[$lib] = $knownByLib[$lib] } }
+                $gone = @(foreach ($lib in @($knownByLib.Keys)) { $knownByLib[$lib] | Where-Object { $byLib[$lib] -notcontains $_ } })
                 if ($gone.Count -gt 0) {
                     if ($script:reportProc -and -not $script:reportProc.HasExited) {
-                        $script:manifestIds = $knownIds   # still running, try again next round
+                        $byLib = $knownByLib   # still running, try again next round
                     } else {
                         Write-Log "Manifest removed (appid $($gone -join ', ')), library report started."
                         $script:reportProc = Start-Script $reportScript ''
                     }
                 }
             }
-            $knownIds = $script:manifestIds
+            $knownByLib = $byLib
             $json = $state | ConvertTo-Json -Compress -Depth 6
             if ($json -ne $lastJson -or ((Get-Date) - $lastSent).TotalSeconds -ge $refreshSec) {
                 Send-Mqtt $stateTopic $state $true
