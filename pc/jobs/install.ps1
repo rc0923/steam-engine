@@ -55,7 +55,7 @@ function Write-Log($message) {
 }
 
 if (-not $mqttReady) {
-    Write-Log "Warning: MQTT credentials missing or incomplete in $mqttCredFile - no state messages."
+    Write-Log "Warning: no state messages, MQTT login not usable: $($mqttCreds.Problem) ($mqttCredFile)."
 }
 
 function Send-Discovery {

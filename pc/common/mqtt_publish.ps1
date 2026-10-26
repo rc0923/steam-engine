@@ -99,15 +99,96 @@ function Get-SteamLibraryInfo([string]$SteamRoot) {
     return @($libs.ToArray())
 }
 
+# Secrets on the PC are encrypted with DPAPI for the current Windows user (the scheduled tasks run as
+# the user who ran the setup). Other Windows accounts and copies of the file cannot read them, every
+# program of this user can. Base64 in the files.
+function Protect-SteamEngineSecret([string]$Text) {
+    Add-Type -AssemblyName System.Security
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes($Text)
+    return [Convert]::ToBase64String([System.Security.Cryptography.ProtectedData]::Protect($bytes, $null, 'CurrentUser'))
+}
+
+function Unprotect-SteamEngineSecret([string]$Base64) {
+    Add-Type -AssemblyName System.Security
+    $bytes = [System.Security.Cryptography.ProtectedData]::Unprotect([Convert]::FromBase64String($Base64), $null, 'CurrentUser')
+    return [System.Text.Encoding]::UTF8.GetString($bytes)
+}
+
+# mqtt_credentials.txt: "username=<user>" and "password_dpapi=<base64>" (see
+# Protect-SteamEngineSecret), written by Install-SteamEngine.ps1. A hand-written "password=<plain
+# text>" is read too and wins over the encrypted line (the setup never writes both); the next run of
+# the setup encrypts it. Problem says why the login cannot be used, without any secret.
 function Get-MqttCredentials([string]$Path) {
-    $result = [ordered]@{ Username = ''; Password = '' }
-    if (Test-Path $Path) {
-        foreach ($line in Get-Content $Path) {
-            if ($line -match '^\s*username\s*=\s*(.*)$') { $result.Username = $matches[1].Trim() }
-            if ($line -match '^\s*password\s*=\s*(.*)$') { $result.Password = $matches[1].Trim() }
+    $result = [ordered]@{ Username = ''; Password = ''; PlainText = $false; Problem = '' }
+    $hint = 'enter it again with Install-SteamEngine.ps1 -Update -MqttLogin'
+    # The setup replaces the file now and then: a read in that moment finds it missing or locked
+    $bytes = $null
+    for ($try = 1; $try -le 5 -and $null -eq $bytes; $try++) {
+        try { $bytes = [System.IO.File]::ReadAllBytes($Path) } catch { Start-Sleep -Milliseconds 200 }
+    }
+    if ($null -eq $bytes) {
+        $result.Problem = if (Test-Path -LiteralPath $Path) { "file not readable, $hint" } else { "file missing, $hint" }
+        return $result
+    }
+    # A BOM decides; without one UTF-8 if the bytes are valid UTF-8, else ANSI (a file written by hand
+    # with Set-Content or an ANSI editor; a non-ASCII password must not be garbled before encrypting)
+    $text = $null
+    foreach ($enc in @((New-Object System.Text.UTF8Encoding($false, $true)), [System.Text.Encoding]::Default)) {
+        try {
+            $reader = New-Object System.IO.StreamReader(([System.IO.MemoryStream]::new($bytes)), $enc, $true)
+            try { $text = $reader.ReadToEnd() } finally { $reader.Dispose() }
+            break
+        } catch { }
+    }
+    $protected = ''
+    foreach ($line in ($text -split "`r?`n")) {
+        if ($line -match '^\s*username\s*=\s*(.*)$') { $result.Username = $matches[1].Trim() }
+        elseif ($line -match '^\s*password_dpapi\s*=\s*(.*)$') { $protected = $matches[1].Trim() }
+        elseif ($line -match '^\s*password\s*=\s*(.*)$') { $result.Password = $matches[1].Trim() }
+    }
+    if ($result.Password) {
+        $result.PlainText = $true
+    } elseif ($protected) {
+        try {
+            $result.Password = Unprotect-SteamEngineSecret $protected
+        } catch {
+            # Also after an administrator reset the Windows password (DPAPI keys are lost then)
+            $result.Problem = "password not readable for this Windows user (other user or PC, Windows password reset, or damaged), $hint"
         }
     }
+    if (-not $result.Problem -and ([string]::IsNullOrWhiteSpace($result.Username) -or [string]::IsNullOrWhiteSpace($result.Password))) {
+        $result.Problem = "user or password missing, $hint"
+    }
     return $result
+}
+
+# Writes mqtt_credentials.txt with the password encrypted and reads it back before it replaces the
+# old file, so a failed write never leaves the scripts without a login.
+function Save-MqttCredentials([string]$Path, [string]$Username, [string]$Password) {
+    if ([string]::IsNullOrWhiteSpace($Username) -or [string]::IsNullOrWhiteSpace($Password)) { throw 'MQTT user and password are needed.' }
+    $tmp = $Path + '.new'
+    # UTF-8 without BOM, CRLF
+    [System.IO.File]::WriteAllLines($tmp, [string[]]@("username=$Username", "password_dpapi=$(Protect-SteamEngineSecret $Password)"))
+    $check = Get-MqttCredentials $tmp
+    if ($check.Username -cne $Username.Trim() -or $check.Password -cne $Password -or $check.PlainText) {
+        Remove-Item -LiteralPath $tmp -Force
+        throw 'The MQTT login could not be stored readably.'
+    }
+    if (-not (Test-Path -LiteralPath $Path)) {
+        Move-Item -LiteralPath $tmp -Destination $Path
+        return
+    }
+    # A script reading the old file right now can block the replace for a moment
+    for ($try = 1; ; $try++) {
+        try {
+            # [NullString]: no backup file ($null would arrive as an empty path)
+            [System.IO.File]::Replace($tmp, $Path, [NullString]::Value)
+            break
+        } catch {
+            if ($try -ge 5) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue; throw }
+            Start-Sleep -Milliseconds 500
+        }
+    }
 }
 
 function Get-MqttStringBytes([string]$Text) {

@@ -3,9 +3,10 @@ Sets up the PC side of Steam Engine or updates it.
 
   Set up (new PC):       powershell -ExecutionPolicy Bypass -File Install-SteamEngine.ps1
   Update scripts only:   powershell -ExecutionPolicy Bypass -File Install-SteamEngine.ps1 -Update
+  New MQTT login:        powershell -ExecutionPolicy Bypass -File Install-SteamEngine.ps1 -Update -MqttLogin
 
 Layout on the PC (%LOCALAPPDATA%\SteamEngine):
-  settings.psd1, mqtt_credentials.txt, mqtt_publish.ps1   shared
+  settings.psd1, mqtt_credentials.txt, mqtt_publish.ps1   shared (the MQTT password encrypted)
   agent\    steam-agent.ps1, plugins.psd1                  scheduled task "Steam Engine Agent"
   jobs\     install.ps1, uninstall.ps1, steam_login.txt
   library\  report.ps1, update history                     scheduled task "Steam Engine Library"
@@ -16,7 +17,10 @@ What it does:
      tasks SteamAgent and SteamBibliothekReport, erweiterungen.psd1) to the layout above.
   3. Copies the scripts from this repository.
   4. Creates settings.psd1 (MQTT address, library, install method) and mqtt_credentials.txt, only if
-     they are missing or -New is given. Passwords are asked for hidden and never printed.
+     they are missing or -New is given (the MQTT login also with -MqttLogin). Passwords are asked for
+     hidden and never printed. The MQTT password is stored encrypted with DPAPI, readable only for
+     this Windows user on this PC; a password in plain text (older versions, or written by hand) is
+     encrypted on every run, also with -Update.
   5. Only with -InstallMethod steamcmd (or InstallMethod = 'steamcmd' in settings.psd1): downloads
      SteamCMD if it is missing and guides through the first login (Steam Guard). The default method
      'client' lets the Steam client install the games and needs neither.
@@ -31,6 +35,7 @@ ASCII only in this file (Windows PowerShell 5.1 reads .ps1 without BOM as ANSI).
 param(
     [Alias('Aktualisieren')][switch]$Update,
     [Alias('Neu')][switch]$New,
+    [switch]$MqttLogin,
     [string]$MqttHost,
     [string]$InstallLibrary,
     [ValidateSet('client', 'steamcmd')][string]$InstallMethod = 'client',
@@ -288,18 +293,37 @@ if (-not $Update) {
         Info "settings.psd1 created (MQTT $MqttHost, library $InstallLibrary)."
     }
 
-    Step 'MQTT login'
-    if ((Test-Path $credFile) -and -not $New) {
-        Info 'mqtt_credentials.txt exists, kept.'
-    } else {
-        Info 'A user of the Mosquitto broker in Home Assistant (Settings > People > Users, or the Mosquitto login).'
-        $u = Read-Value 'MQTT user' ''
-        $pw = Read-Secret 'MQTT password (not shown)'
-        @("username=$u", "password=$pw") | Set-Content $credFile -Encoding ascii
-        $pw = $null
-        Info 'mqtt_credentials.txt created.'
-    }
+}
 
+# --- 4b. MQTT login (also with -Update: a password in plain text gets encrypted) ---------------
+Step 'MQTT login'
+# The shared file was copied in step 3; it reads and writes mqtt_credentials.txt
+. (Join-Path $root 'mqtt_publish.ps1')
+$current = Get-MqttCredentials $credFile
+if ($New -or $MqttLogin -or (-not $Update -and -not (Test-Path $credFile))) {
+    Info 'A user of the Mosquitto broker in Home Assistant (Settings > People > Users, or the Mosquitto login).'
+    $u = Read-Value 'MQTT user' $current.Username
+    $pw = Read-Secret 'MQTT password (not shown)'
+    if ([string]::IsNullOrWhiteSpace($u) -or [string]::IsNullOrWhiteSpace($pw)) { throw 'MQTT user and password are needed, nothing was changed.' }
+    Save-MqttCredentials $credFile $u $pw
+    $pw = $null
+    Info 'mqtt_credentials.txt saved, the password encrypted for this Windows user.'
+} elseif ($current.PlainText -and -not $current.Problem) {
+    # A plain file keeps working, so a failure here (read-only file) does not stop the update
+    try {
+        Save-MqttCredentials $credFile $current.Username $current.Password
+        Info 'mqtt_credentials.txt: the password is now encrypted for this Windows user.'
+    } catch {
+        Warn "mqtt_credentials.txt: could not encrypt the password, it stays in plain text ($($_.Exception.Message))."
+    }
+} elseif ($current.Problem) {
+    Warn "mqtt_credentials.txt: $($current.Problem)."
+} else {
+    Info 'mqtt_credentials.txt exists, kept (password encrypted).'
+}
+$current = $null
+
+if (-not $Update) {
     # --- 5. SteamCMD (only for InstallMethod 'steamcmd') -----------------------------------
     Step 'SteamCMD'
     $cfgNow = $null
@@ -354,7 +378,7 @@ Start-Sleep 2
 Start-ScheduledTask -TaskName $taskAgent
 Start-Sleep 10
 $log = Join-Path $dirAgent 'steam-agent.log'
-if (Test-Path $log) { Get-Content $log -Tail 2 | ForEach-Object { Info ($_.Substring(0, [Math]::Min(110, $_.Length))) } }
+if (Test-Path $log) { Get-Content $log -Tail 2 | ForEach-Object { Info ($_.Substring(0, [Math]::Min(240, $_.Length))) } }
 Start-ScheduledTask -TaskName $taskLibrary
 Info 'Library report started.'
 
@@ -364,6 +388,7 @@ if (Test-Path $credFile) {
     . (Join-Path $root 'mqtt_publish.ps1')
     $cfg = Get-SteamEngineConfig
     $cred = Get-MqttCredentials $credFile
+    if ($cred.Problem) { Warn "Old topics not cleared, MQTT login: $($cred.Problem)."; $oldTopics = @() }
     foreach ($t in $oldTopics) {
         try {
             Publish-MqttRetained -BrokerHost $cfg.MqttHost -Port $cfg.MqttPort -ClientId ('steam-engine-setup-' + $env:COMPUTERNAME) `

@@ -22,7 +22,7 @@ $mqttPort = $seCfg.MqttPort
 
 $mqttCreds = Get-MqttCredentials $credFile
 if ([string]::IsNullOrWhiteSpace($mqttCreds.Username) -or [string]::IsNullOrWhiteSpace($mqttCreds.Password)) {
-    Write-Log "Stopped: MQTT credentials missing or incomplete in $credFile."
+    Write-Log "Stopped: MQTT login not usable: $($mqttCreds.Problem) ($credFile)."
     exit 1
 }
 

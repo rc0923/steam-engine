@@ -67,6 +67,10 @@ if (Test-Path $publish) {
     . $publish
     $cfg = Get-SteamEngineConfig
     $cred = Get-MqttCredentials (Join-Path $root 'mqtt_credentials.txt')
+    if ($cred.Problem) {
+        Write-Host "   Warning: MQTT login not usable ($($cred.Problem)), Home Assistant has to be cleaned up by hand (device ""Steam PC"")." -ForegroundColor Yellow
+        $topics = @()
+    }
     foreach ($t in $topics) {
         Invoke-Step "clear $t" {
             try {

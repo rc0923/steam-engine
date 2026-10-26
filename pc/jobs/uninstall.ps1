@@ -28,6 +28,10 @@ function Write-Log($message) {
 function Send-Result($result, $name, $reason, $freeGb) {
     try {
         $creds = Get-MqttCredentials $mqttCredFile
+        if ($creds.Problem) {
+            Write-Log "Warning: could not report the result to HA, MQTT login not usable: $($creds.Problem)"
+            return
+        }
         $body = [ordered]@{ appid = $AppId; name = $name; result = $result; reason = $reason; free_gb = $freeGb }
         $bytes = [System.Text.Encoding]::UTF8.GetBytes(($body | ConvertTo-Json -Compress))
         Publish-MqttRetained -BrokerHost $mqttHost -Port $mqttPort -ClientId $mqttClientId `

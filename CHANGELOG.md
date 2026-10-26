@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- The MQTT password on the PC is stored encrypted with Windows DPAPI (`password_dpapi=` in
+  `mqtt_credentials.txt`), readable only for the Windows user who ran the setup, on that PC. The
+  setup encrypts a password still in plain text on every run, also with `-Update`; a hand-written
+  `password=` line keeps working until then. New switch `-MqttLogin` enters the MQTT login again.
+  The logs say why a login cannot be used (file missing, password not readable for this user), and
+  the setup and the uninstall script no longer try to log in to the broker then. A hand-written file
+  in ANSI is read as ANSI (a non-ASCII password is not garbled before it is encrypted). Plugins that
+  read the login with `Get-MqttCredentials` need no change. Going back to an older version needs the
+  MQTT login again: replace the `password_dpapi=` line by `password=<password>`.
 - The update check also finds updates that change a single depot but keep the build ID (seen with
   Battlefield 2042: Steam had such an update waiting for days while the check reported none). The
   PC sends the installed depots with their manifest IDs on the new retained topic `steam/depots`,

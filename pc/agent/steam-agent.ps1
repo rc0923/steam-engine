@@ -596,7 +596,7 @@ if (-not $mutex.WaitOne(0)) { exit 0 }
 try {
     $creds = Get-MqttCredentials $credFile
     if ([string]::IsNullOrWhiteSpace($creds.Username) -or [string]::IsNullOrWhiteSpace($creds.Password)) {
-        Write-Log "Stopped: MQTT credentials missing in $credFile."
+        Write-Log "Stopped: MQTT login not usable: $($creds.Problem) ($credFile)."
         exit 1
     }
     Write-Log "Start (PID $PID)."

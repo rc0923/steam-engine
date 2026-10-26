@@ -62,7 +62,15 @@ powershell -ExecutionPolicy Bypass -File pc\setup\Install-SteamEngine.ps1
 ```
 
 It asks for the MQTT broker address and login, lets you pick the Steam library for new games and
-creates the scheduled tasks "Steam Engine Agent" and "Steam Engine Library".
+creates the scheduled tasks "Steam Engine Agent" and "Steam Engine Library". The MQTT password is
+stored encrypted with Windows DPAPI for your Windows user, so run the setup as the user the scheduled
+tasks run as. That keeps it from other Windows accounts and from copies of the file (backups, another
+PC), not from programs running as your own user. MQTT on port 1883 sends the login unencrypted over
+the network: use an MQTT user just for Steam Engine. To enter a new MQTT login later:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File pc\setup\Install-SteamEngine.ps1 -Update -MqttLogin
+```
 
 Games are installed and updated by the Steam client itself: a first install writes a small
 `appmanifest_<appid>.acf` into the library for new games and restarts the client, an update is
@@ -91,7 +99,10 @@ of the same version:
 powershell -ExecutionPolicy Bypass -File pc\setup\Install-SteamEngine.ps1 -Update
 ```
 
-It only replaces changed scripts (the old ones stay as `.bak_<time>`) and restarts the agent.
+It only replaces changed scripts (the old ones stay as `.bak_<time>`) and restarts the agent. An
+MQTT password still stored in plain text (by an older version, or written by hand as
+`password=...`) is encrypted on the way; copies of the old file (backups) still hold it in plain text,
+so give the MQTT user a new password if that matters to you.
 
 ### Uninstalling
 
@@ -177,7 +188,7 @@ Everything lives in `%LOCALAPPDATA%\SteamEngine`:
 | Path | Content |
 |---|---|
 | `settings.psd1` | MQTT address, install method, install library, SteamCMD folder |
-| `mqtt_credentials.txt` | MQTT user and password (plain text in your user profile; use an MQTT user just for this) |
+| `mqtt_credentials.txt` | MQTT user and password, the password encrypted for your Windows user (DPAPI); use an MQTT user just for this |
 | `agent\` | `steam-agent.ps1`, `plugins.psd1`, `steam-agent.log` |
 | `jobs\` | `install.ps1`, `uninstall.ps1`, `steam_login.txt` (SteamCMD account name, method `steamcmd` only), `install.log`, `uninstall.log` |
 | `library\` | `report.ps1`, `history.jsonl` (update history), `report.log` |
