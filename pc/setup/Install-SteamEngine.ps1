@@ -9,7 +9,7 @@ Layout on the PC (%LOCALAPPDATA%\SteamEngine):
   settings.psd1, mqtt_credentials.txt, mqtt_publish.ps1   shared (the MQTT password encrypted)
   agent\    steam-agent.ps1, plugins.psd1                  scheduled task "Steam Engine Agent"
   jobs\     install.ps1, uninstall.ps1, steam_login.txt
-  library\  report.ps1, update history                     scheduled task "Steam Engine Library"
+  library\  report.ps1, update history                     started by the agent every 30 minutes
 
 What it does:
   1. Checks for Windows PowerShell 5.1 and the Steam client.
@@ -24,8 +24,10 @@ What it does:
   5. Only with -InstallMethod steamcmd (or InstallMethod = 'steamcmd' in settings.psd1): downloads
      SteamCMD if it is missing and guides through the first login (Steam Guard). The default method
      'client' lets the Steam client install the games and needs neither.
-  6. Creates the scheduled tasks (at logon, without a window) if they are missing or on a new setup.
-  7. Restarts the agent and sends the library once.
+  6. Creates the scheduled task "Steam Engine Agent" (at logon, without a window) if it is missing or
+     on a new setup, and removes the task "Steam Engine Library" of 0.2 (the agent starts the library
+     report itself now).
+  7. Restarts the agent; it sends the library about a minute later.
   8. Clears the retained messages of the old German topics (version 0.1).
 Plugins (ESPHome, backup) bring their own parts; their entries in agent\plugins.psd1 stay.
 For the PC to start without anyone logging in after a wake-up, it needs autologon (see the note at the end).
@@ -52,7 +54,7 @@ $cfgFile    = Join-Path $root 'settings.psd1'
 $credFile   = Join-Path $root 'mqtt_credentials.txt'
 $loginFile  = Join-Path $dirJobs 'steam_login.txt'
 $taskAgent   = 'Steam Engine Agent'
-$taskLibrary = 'Steam Engine Library'
+$taskLibrary = 'Steam Engine Library'   # until 0.2; removed in step 6, the agent starts the report
 # Version 0.1: folders, tasks and retained topics with German names
 $oldAgent   = Join-Path $env:LOCALAPPDATA 'SteamAgent'
 $oldJobs    = Join-Path $env:LOCALAPPDATA 'SteamAuftrag'
@@ -96,15 +98,11 @@ function Save-TaskDefinition($name) {
     return $true
 }
 
-function Register-Task($name, $script, $delay, $repeatMinutes, $timeLimit) {
+function Register-Task($name, $script, $delay, $timeLimit) {
     $arg = '--headless powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $script + '"'
     $action = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument $arg
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
     $trigger.Delay = $delay
-    if ($repeatMinutes) {
-        $rep = (New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes $repeatMinutes)).Repetition
-        $trigger.Repetition = $rep
-    }
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew `
         -ExecutionTimeLimit ([System.Xml.XmlConvert]::ToTimeSpan($timeLimit))
     $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
@@ -364,14 +362,21 @@ if (-not $Update) {
     }
 }
 
-# --- 6. Scheduled tasks ------------------------------------------------------------------
+# --- 6. Scheduled task -------------------------------------------------------------------
 if (-not $Update -or $moved -or -not (Get-ScheduledTask -TaskName $taskAgent -ErrorAction SilentlyContinue)) {
-    Step 'Scheduled tasks'
-    Register-Task $taskAgent (Join-Path $dirAgent 'steam-agent.ps1') 'PT1M' $null 'PT0S'
-    Register-Task $taskLibrary (Join-Path $dirLibrary 'report.ps1') 'PT2M' 30 'PT5M'
+    Step 'Scheduled task'
+    Register-Task $taskAgent (Join-Path $dirAgent 'steam-agent.ps1') 'PT1M' 'PT0S'
+}
+# Until 0.2 the library report had a task of its own; the agent copied in step 3 starts it now
+if (Get-ScheduledTask -TaskName $taskLibrary -ErrorAction SilentlyContinue) {
+    Step 'Remove the task of the library report'
+    Stop-ScheduledTask -TaskName $taskLibrary -ErrorAction SilentlyContinue
+    [void](Save-TaskDefinition $taskLibrary)
+    Unregister-ScheduledTask -TaskName $taskLibrary -Confirm:$false
+    Info "Task $taskLibrary removed, the agent starts the library report now (definition saved in agent\task_backup)."
 }
 
-# --- 7. Restart the agent, send the library ------------------------------------------------
+# --- 7. Restart the agent ------------------------------------------------------------------
 Step 'Restart the Steam agent'
 Stop-Agent
 Start-Sleep 2
@@ -379,8 +384,7 @@ Start-ScheduledTask -TaskName $taskAgent
 Start-Sleep 10
 $log = Join-Path $dirAgent 'steam-agent.log'
 if (Test-Path $log) { Get-Content $log -Tail 2 | ForEach-Object { Info ($_.Substring(0, [Math]::Min(240, $_.Length))) } }
-Start-ScheduledTask -TaskName $taskLibrary
-Info 'Library report started.'
+Info 'The agent sends the library in about a minute.'
 
 # --- 8. Clear the old topics of 0.1 ------------------------------------------------------
 Step 'Clear old topics'

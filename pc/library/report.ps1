@@ -1,7 +1,8 @@
 # Library report: sends the installed Steam games (steam/library) and the update history
 # (steam/history) to Home Assistant, both retained (see PROTOCOL.md). Also notices a Steam job that
-# was interrupted. Runs at logon, every 30 minutes, after each game of a job and on the agent's
-# command 'library'.
+# was interrupted. Started by the agent (a minute after its start, every 30 minutes, when a manifest
+# is gone, on its command 'library'), by install.ps1 after each game of a job and by uninstall.ps1
+# after an uninstall; one run at a time (mutex below).
 # ASCII only in this file (Windows PowerShell 5.1 reads .ps1 without BOM as ANSI).
 $ErrorActionPreference = 'Stop'
 
@@ -13,6 +14,23 @@ $logFile = Join-Path $PSScriptRoot 'report.log'
 
 function Write-Log($message) {
     "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')  $message" | Add-Content -Path $logFile
+}
+
+# One report at a time: install.ps1 and uninstall.ps1 run it after a game, the agent on its timer and
+# on HA's command, often in the same second. Two at once added history entries twice and shared the
+# MQTT client IDs. The second one waits here and then reads what the first one wrote. The mutex is
+# released when the process ends.
+$reportMutex = New-Object System.Threading.Mutex($false, 'Local\SteamEngineReport')
+$owned = $false
+try {
+    $owned = $reportMutex.WaitOne(120000)
+} catch {
+    # Abandoned: the last report was stopped (the agent stops one that hangs); the mutex is ours now
+    if ($_.Exception -is [System.Threading.AbandonedMutexException] -or $_.Exception.InnerException -is [System.Threading.AbandonedMutexException]) { $owned = $true } else { throw }
+}
+if (-not $owned) {
+    Write-Log 'Stopped: another library report still runs after 2 minutes.'
+    exit 1
 }
 
 . (Join-Path $seRoot 'mqtt_publish.ps1')

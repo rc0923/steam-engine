@@ -21,7 +21,8 @@ on and off for it.
 Home Assistant                                Windows PC
   Steam Engine integration  <---- MQTT ---->    Steam agent (scheduled task at logon)
   (logic, settings, pushes)                     install.ps1 / uninstall.ps1 (Steam client)
-                                                report.ps1 (library and update history)
+                                                report.ps1 (library and update history,
+                                                  started by the agent every 30 minutes)
 ```
 
 The PC side is a small PowerShell agent. It reports the Steam library, the download state, the last
@@ -62,7 +63,8 @@ powershell -ExecutionPolicy Bypass -File pc\setup\Install-SteamEngine.ps1
 ```
 
 It asks for the MQTT broker address and login, lets you pick the Steam library for new games and
-creates the scheduled tasks "Steam Engine Agent" and "Steam Engine Library". The MQTT password is
+creates the scheduled task "Steam Engine Agent" (the agent also sends the library every 30 minutes;
+the setup removes the task "Steam Engine Library" of 0.2, which did that before). The MQTT password is
 stored encrypted with Windows DPAPI for your Windows user, so run the setup as the user the scheduled
 tasks run as. That keeps it from other Windows accounts and from copies of the file (backups, another
 PC), not from programs running as your own user. MQTT on port 1883 sends the login unencrypted over

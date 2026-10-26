@@ -7,8 +7,8 @@ Removes the PC side of Steam Engine. Counterpart of Install-SteamEngine.ps1.
 What it does (with -Yes):
   1. Cleans up Home Assistant: clears the retained MQTT discovery of the agent (the entities disappear)
      and the retained states (steam/agent/..., steam/job, steam/library, steam/depots, steam/history and the old topics of 0.1).
-  2. Stops the Steam agent and removes the scheduled tasks "Steam Engine Agent" and "Steam Engine Library"
-     (and those of version 0.1, SteamAgent and SteamBibliothekReport).
+  2. Stops the Steam agent and removes the scheduled task "Steam Engine Agent" (and the older ones if
+     still there: "Steam Engine Library" of 0.2, SteamAgent and SteamBibliothekReport of 0.1).
   3. Deletes %LOCALAPPDATA%\SteamEngine (with the credentials) and the folders of version 0.1.
   4. With -SteamCmd also the SteamCMD folder. Games and the Steam client stay untouched.
 Plugins (ESPHome build, backup) have their own parts and are not removed here.

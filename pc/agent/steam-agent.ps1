@@ -1,7 +1,8 @@
 # Steam agent: reports the state of the Steam client and the PC to Home Assistant over MQTT and takes
 # commands from it (see PROTOCOL.md): install:<appids>, uninstall:<appid>, library, shutdown, restart,
 # lock, ping and run:<plugin>[:<arg>].
-# Runs in the background, started by the scheduled task "Steam Engine Agent" at logon.
+# Runs in the background, started by the scheduled task "Steam Engine Agent" at logon. Also starts the
+# library report (library\report.ps1) regularly.
 # Lives in %LOCALAPPDATA%\SteamEngine\agent (see pc/setup/Install-SteamEngine.ps1).
 # ASCII only in this file (Windows PowerShell 5.1 reads .ps1 without BOM as ANSI).
 $ErrorActionPreference = 'Stop'
@@ -24,6 +25,11 @@ $uninstallScript = Join-Path $seRoot 'jobs\uninstall.ps1'
 # Manifests install.ps1 could not take back yet (see Add-PendingCleanup there)
 $pendingCleanupFile = Join-Path $seRoot 'jobs\pending_manifest_cleanup.txt'
 $intervalSec     = 20
+# Library report: a minute after the agent's start, then every 30 minutes (until 0.2 a scheduled task
+# of its own did that); one still running after 5 minutes hangs and is stopped
+$reportFirstSec  = 60
+$reportEverySec  = 1800
+$reportMaxSec    = 300
 # Plugins: a local file next to the agent, not in the repository, e.g.
 # @{ Commands = @{ esphome_update = 'C:\ESPHome\update.ps1' }
 #    Busy     = @{ esphome = @{ Processes = @('esphome','cc1plus','ninja'); AfterSec = 120 } } }
@@ -316,6 +322,33 @@ function Start-Script([string]$path, [string]$arguments) {
         -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File "' + $path + '"' + $arguments)
 }
 
+# Starts report.ps1 unless it runs already: 'started', 'running' or 'failed'
+# (UTC: the change from summer time must not move the next report by an hour)
+function Start-Report {
+    if ($script:reportProc -and -not $script:reportProc.HasExited) {
+        if (([datetime]::UtcNow - $script:reportStarted).TotalSeconds -lt $reportMaxSec) { return 'running' }
+        Write-Log "Library report still running after $reportMaxSec s, stopped."
+        try { $script:reportProc.Kill() } catch { }
+    }
+    $script:reportStarted = [datetime]::UtcNow
+    $script:nextReport = $script:reportStarted.AddSeconds($reportEverySec)
+    if (-not (Test-Path -LiteralPath $reportScript)) {
+        # powershell.exe would start and end at once without a trace
+        $script:reportProc = $null
+        Write-Log "Warning: library report not started, $reportScript is missing."
+        return 'failed'
+    }
+    try {
+        $script:reportProc = Start-Script $reportScript ''
+        return 'started'
+    } catch {
+        # Not into the main loop: that would take it for a broken MQTT connection
+        $script:reportProc = $null
+        Write-Log "Warning: library report not started: $($_.Exception.Message)"
+        return 'failed'
+    }
+}
+
 function Invoke-AgentCommand([string]$command) {
     if ($command -match '^run:([a-z0-9_]+)(?::([a-z0-9_.,=;-]+))?$') {
         # Only commands from the plugin file (allow list), never any path from MQTT. The optional
@@ -346,12 +379,9 @@ function Invoke-AgentCommand([string]$command) {
     }
     switch ($command) {
         'library' {
-            if ($script:reportProc -and -not $script:reportProc.HasExited) {
-                Write-Log 'Command library: report is running already.'
-            } else {
-                Write-Log 'Command library: report.ps1 started.'
-                $script:reportProc = Start-Script $reportScript ''
-            }
+            $r = Start-Report
+            if ($r -eq 'started') { Write-Log 'Command library: report.ps1 started.' }
+            elseif ($r -eq 'running') { Write-Log 'Command library: report is running already.' }
         }
         # The shutdown lock (Steam downloading, plugin busy) is checked by HA before it sends this.
         'shutdown' {
@@ -607,28 +637,32 @@ try {
     $lastSent = [datetime]::MinValue
     $knownByLib = $null
     $script:reportProc = $null
+    $script:reportStarted = [datetime]::MinValue
+    $script:nextReport = [datetime]::UtcNow.AddSeconds($reportFirstSec)
     while ($true) {
         try {
             if (-not $script:mqtt) { Connect-Mqtt; $discoverySent = $false }
             if (-not $discoverySent) { Send-Discovery; $discoverySent = $true }
             $state = Get-SteamState
-            # Uninstall (manifest gone): send the library at once, otherwise only at the next logon.
-            # HA asks for the library itself after a download. Compared per library: a library that
-            # cannot be read right now (USB disk unplugged) keeps its last list and allows no conclusion.
+            # Uninstall (manifest gone): send the library at once, otherwise only with the next regular
+            # report. HA asks for the library itself after a download. Compared per library: a library
+            # that cannot be read right now (USB disk unplugged) keeps its last list and allows no conclusion.
             $byLib = $script:manifestIdsByLib
             if ($null -ne $knownByLib) {
                 foreach ($lib in @($knownByLib.Keys)) { if (-not $byLib.ContainsKey($lib)) { $byLib[$lib] = $knownByLib[$lib] } }
                 $gone = @(foreach ($lib in @($knownByLib.Keys)) { $knownByLib[$lib] | Where-Object { $byLib[$lib] -notcontains $_ } })
                 if ($gone.Count -gt 0) {
-                    if ($script:reportProc -and -not $script:reportProc.HasExited) {
+                    $r = Start-Report
+                    if ($r -eq 'running') {
                         $byLib = $knownByLib   # still running, try again next round
-                    } else {
+                    } elseif ($r -eq 'started') {
                         Write-Log "Manifest removed (appid $($gone -join ', ')), library report started."
-                        $script:reportProc = Start-Script $reportScript ''
                     }
                 }
             }
             $knownByLib = $byLib
+            # Regular report (sizes, last played, updates Steam made by itself); while one runs, next round
+            if ([datetime]::UtcNow -ge $script:nextReport) { [void](Start-Report) }
             $json = $state | ConvertTo-Json -Compress -Depth 6
             if ($json -ne $lastJson -or ((Get-Date) - $lastSent).TotalSeconds -ge $refreshSec) {
                 Send-Mqtt $stateTopic $state $true

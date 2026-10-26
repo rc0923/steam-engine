@@ -105,7 +105,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "install_all_message": "{count} update(s) queued.",
         "agent_silent_title": "Steam Engine is not reporting",
         "agent_silent_message": "The PC is on, but the Steam agent sends nothing. Steam jobs and the download "
-        "protection on shutdown are limited. Check the scheduled task \"SteamAgent\".",
+        "protection on shutdown are limited. Check the scheduled task \"Steam Engine Agent\".",
         "updates_title_one": "{count} Steam update",
         "updates_title_other": "{count} Steam updates",
         "updates_auto": " · {count} running automatically",
@@ -206,7 +206,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "install_all_message": "{count} Update(s) in der Warteschlange.",
         "agent_silent_title": "Steam Engine meldet sich nicht",
         "agent_silent_message": "Der Büro-PC läuft, aber der Steam-Agent schickt nichts. Steam-Aufträge "
-        "und der Download-Schutz beim Abschalten sind eingeschränkt. Aufgabe „SteamAgent“ "
+        "und der Download-Schutz beim Abschalten sind eingeschränkt. Aufgabe „Steam Engine Agent“ "
         "in der Aufgabenplanung prüfen.",
         "updates_title_one": "{count} Steam-Update",
         "updates_title_other": "{count} Steam-Updates",

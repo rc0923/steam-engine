@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- One scheduled task less: the agent starts the library report itself, a minute after its start and
+  every 30 minutes (stopping one that still runs after 5 minutes), besides the existing starts after
+  an uninstall and on the command `library`. The setup removes the task "Steam Engine Library" (its
+  definition is saved in `agent\task_backup`), the uninstall script still removes it if present.
+  Going back to an older version: register the task again first, e.g.
+  `Register-ScheduledTask -TaskName 'Steam Engine Library' -Xml (Get-Content <agent\task_backup\Steam_Engine_Library_*.xml> -Raw)`,
+  or run the older setup without `-Update`.
+- Fix: two library reports at once (the one `install.ps1`/`uninstall.ps1` runs after a game and the
+  one the agent starts for Home Assistant in the same second) added history entries twice and shared
+  their MQTT client IDs. `report.ps1` now runs one at a time, a second one waits for the first.
+- The push "Steam Engine is not reporting" names the scheduled task "Steam Engine Agent" (it still
+  said "SteamAgent", the name of 0.1).
 - The MQTT password on the PC is stored encrypted with Windows DPAPI (`password_dpapi=` in
   `mqtt_credentials.txt`), readable only for the Windows user who ran the setup, on that PC. The
   setup encrypts a password still in plain text on every run, also with `-Update`; a hand-written
