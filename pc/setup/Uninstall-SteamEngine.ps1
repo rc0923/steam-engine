@@ -7,8 +7,9 @@ Removes the PC side of Steam Engine. Counterpart of Install-SteamEngine.ps1.
 What it does (with -Yes):
   1. Cleans up Home Assistant: clears the retained MQTT discovery of the agent (the entities disappear)
      and the retained states (steam/agent/..., steam/job, steam/library, steam/depots, steam/history and the old topics of 0.1).
-  2. Stops the Steam agent and removes the scheduled task "Steam Engine Agent" (and the older ones if
-     still there: "Steam Engine Library" of 0.2, SteamAgent and SteamBibliothekReport of 0.1).
+  2. Stops the Steam agent and removes the scheduled tasks "Steam Engine Agent" and "Steam Engine Lock"
+     (and the older ones if still there: "Steam Engine Library" of 0.2, SteamAgent and
+     SteamBibliothekReport of 0.1). Windows autologon itself stays as it is.
   3. Deletes %LOCALAPPDATA%\SteamEngine (with the credentials) and the folders of version 0.1.
   4. With -SteamCmd also the SteamCMD folder. Games and the Steam client stay untouched.
 Plugins (ESPHome build, backup) have their own parts and are not removed here.
@@ -24,7 +25,7 @@ $ErrorActionPreference = 'Stop'
 $L = $env:LOCALAPPDATA
 $root = Join-Path $L 'SteamEngine'
 $folders = @($root, (Join-Path $L 'SteamAgent'), (Join-Path $L 'SteamAuftrag'), (Join-Path $L 'SteamBibliothekReport'))
-$tasks = @('Steam Engine Agent', 'Steam Engine Library', 'SteamAgent', 'SteamBibliothekReport')
+$tasks = @('Steam Engine Agent', 'Steam Engine Lock', 'Steam Engine Library', 'SteamAgent', 'SteamBibliothekReport')
 $publish = Join-Path $root 'mqtt_publish.ps1'
 
 function Info($text) { Write-Host "   $text" }

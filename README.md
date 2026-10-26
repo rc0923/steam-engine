@@ -89,8 +89,17 @@ again. There is no automatic switch between the two methods.
 After the agent's first start the device **Steam PC** appears in Home Assistant. Reload the Steam
 Engine integration once so it finds the agent's entities.
 
-For waking to be useful the PC has to start without anyone logging in (Windows autologon, e.g. with
-Sysinternals Autologon).
+For waking to be useful the PC has to start without anyone logging in: Windows autologon, best with
+[Sysinternals Autologon](https://learn.microsoft.com/sysinternals/downloads/autologon), which stores
+the password encrypted. If Settings → Accounts → Sign-in options has "only allow Windows Hello
+sign-in" on, turn it off first, or autologon cannot sign in with the password. A Microsoft account
+works too (its e-mail address and account password, not the PIN). Then let the setup lock the screen
+right after an autologon at the PC itself, so a woken PC does not stand open (Steam and the agent keep
+running; a remote desktop session is not locked):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File pc\setup\Install-SteamEngine.ps1 -Update -LockAtLogon on
+```
 
 ### Updating
 
@@ -191,7 +200,7 @@ Everything lives in `%LOCALAPPDATA%\SteamEngine`:
 |---|---|
 | `settings.psd1` | MQTT address, install method, install library, SteamCMD folder |
 | `mqtt_credentials.txt` | MQTT user and password, the password encrypted for your Windows user (DPAPI); use an MQTT user just for this |
-| `agent\` | `steam-agent.ps1`, `plugins.psd1`, `steam-agent.log` |
+| `agent\` | `steam-agent.ps1`, `plugins.psd1`, `steam-agent.log`, `lock-at-logon.ps1` (task "Steam Engine Lock", only with `-LockAtLogon on`) |
 | `jobs\` | `install.ps1`, `uninstall.ps1`, `steam_login.txt` (SteamCMD account name, method `steamcmd` only), `install.log`, `uninstall.log` |
 | `library\` | `report.ps1`, `history.jsonl` (update history), `report.log` |
 

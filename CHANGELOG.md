@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- New option `Install-SteamEngine.ps1 -LockAtLogon on`: the task "Steam Engine Lock" locks the screen
+  right after an autologon at the PC itself (not in a remote desktop session, not when autologon is
+  off), so a PC woken by Home Assistant does not stand open; Steam and the agent keep running.
+  `-LockAtLogon off` removes it, the uninstall script too. The setup also warns when "only allow
+  Windows Hello sign-in" would keep autologon from working.
 - One scheduled task less: the agent starts the library report itself, a minute after its start and
   every 30 minutes (stopping one that still runs after 5 minutes), besides the existing starts after
   an uninstall and on the command `library`. The setup removes the task "Steam Engine Library" (its

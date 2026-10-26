@@ -4,10 +4,13 @@ Sets up the PC side of Steam Engine or updates it.
   Set up (new PC):       powershell -ExecutionPolicy Bypass -File Install-SteamEngine.ps1
   Update scripts only:   powershell -ExecutionPolicy Bypass -File Install-SteamEngine.ps1 -Update
   New MQTT login:        powershell -ExecutionPolicy Bypass -File Install-SteamEngine.ps1 -Update -MqttLogin
+  Lock after autologon:  powershell -ExecutionPolicy Bypass -File Install-SteamEngine.ps1 -Update -LockAtLogon on
+                         (-LockAtLogon off removes it again)
 
 Layout on the PC (%LOCALAPPDATA%\SteamEngine):
   settings.psd1, mqtt_credentials.txt, mqtt_publish.ps1   shared (the MQTT password encrypted)
   agent\    steam-agent.ps1, plugins.psd1                  scheduled task "Steam Engine Agent"
+            lock-at-logon.ps1                              scheduled task "Steam Engine Lock" (optional)
   jobs\     install.ps1, uninstall.ps1, steam_login.txt
   library\  report.ps1, update history                     started by the agent every 30 minutes
 
@@ -26,7 +29,9 @@ What it does:
      'client' lets the Steam client install the games and needs neither.
   6. Creates the scheduled task "Steam Engine Agent" (at logon, without a window) if it is missing or
      on a new setup, and removes the task "Steam Engine Library" of 0.2 (the agent starts the library
-     report itself now).
+     report itself now). With -LockAtLogon on the task "Steam Engine Lock": it locks the screen right
+     after an autologon at the PC itself (Steam and the agent keep running), so a woken PC does not
+     stand open; -LockAtLogon off removes it.
   7. Restarts the agent; it sends the library about a minute later.
   8. Clears the retained messages of the old German topics (version 0.1).
 Plugins (ESPHome, backup) bring their own parts; their entries in agent\plugins.psd1 stay.
@@ -38,6 +43,7 @@ param(
     [Alias('Aktualisieren')][switch]$Update,
     [Alias('Neu')][switch]$New,
     [switch]$MqttLogin,
+    [ValidateSet('on', 'off')][string]$LockAtLogon,
     [string]$MqttHost,
     [string]$InstallLibrary,
     [ValidateSet('client', 'steamcmd')][string]$InstallMethod = 'client',
@@ -55,6 +61,7 @@ $credFile   = Join-Path $root 'mqtt_credentials.txt'
 $loginFile  = Join-Path $dirJobs 'steam_login.txt'
 $taskAgent   = 'Steam Engine Agent'
 $taskLibrary = 'Steam Engine Library'   # until 0.2; removed in step 6, the agent starts the report
+$taskLock    = 'Steam Engine Lock'
 # Version 0.1: folders, tasks and retained topics with German names
 $oldAgent   = Join-Path $env:LOCALAPPDATA 'SteamAgent'
 $oldJobs    = Join-Path $env:LOCALAPPDATA 'SteamAuftrag'
@@ -126,6 +133,7 @@ Info "Steam: $steamRoot"
 $copies = @(
     @('common\mqtt_publish.ps1', $root),
     @('agent\steam-agent.ps1', $dirAgent),
+    @('agent\lock-at-logon.ps1', $dirAgent),
     @('jobs\install.ps1', $dirJobs),
     @('jobs\uninstall.ps1', $dirJobs),
     @('library\report.ps1', $dirLibrary))
@@ -375,6 +383,15 @@ if (Get-ScheduledTask -TaskName $taskLibrary -ErrorAction SilentlyContinue) {
     Unregister-ScheduledTask -TaskName $taskLibrary -Confirm:$false
     Info "Task $taskLibrary removed, the agent starts the library report now (definition saved in agent\task_backup)."
 }
+if ($LockAtLogon -eq 'on') {
+    Step 'Lock at logon'
+    Register-Task $taskLock (Join-Path $dirAgent 'lock-at-logon.ps1') 'PT0S' 'PT1M'
+    Info 'After an autologon at the PC the screen is locked at once; Steam and the agent keep running.'
+} elseif ($LockAtLogon -eq 'off' -and (Get-ScheduledTask -TaskName $taskLock -ErrorAction SilentlyContinue)) {
+    Step 'Lock at logon'
+    Unregister-ScheduledTask -TaskName $taskLock -Confirm:$false
+    Info "Task $taskLock removed."
+}
 
 # --- 7. Restart the agent ------------------------------------------------------------------
 Step 'Restart the Steam agent'
@@ -413,6 +430,14 @@ if (-not $Update) {
         Warn 'Autologon is off. For Home Assistant to wake the PC and let Steam work without anyone logging in,'
         Warn 'set up autologon, best with "Autologon" from Sysinternals (stores the password encrypted):'
         Warn 'https://learn.microsoft.com/sysinternals/downloads/autologon'
+        # "Only allow Windows Hello sign-in" hides the password sign-in that autologon needs
+        $pl = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\PasswordLess\Device' -ErrorAction SilentlyContinue
+        if ($pl -and $pl.DevicePasswordLessBuildVersion -eq 2) {
+            Warn 'First turn off "For improved security, only allow Windows Hello sign-in" (Settings > Accounts >'
+            Warn 'Sign-in options), otherwise autologon cannot sign in with the password.'
+        }
+    } elseif (-not (Get-ScheduledTask -TaskName $taskLock -ErrorAction SilentlyContinue)) {
+        Info 'Autologon is on. To lock the screen right after it (Steam keeps running): -Update -LockAtLogon on'
     }
     Info 'In Home Assistant: check the MQTT integration and add the Steam Engine integration; the device "Steam PC" appears.'
 }
