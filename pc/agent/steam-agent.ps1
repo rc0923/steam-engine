@@ -26,7 +26,7 @@ $uninstallScript = Join-Path $seRoot 'jobs\uninstall.ps1'
 $pendingCleanupFile = Join-Path $seRoot 'jobs\pending_manifest_cleanup.txt'
 $intervalSec     = 20
 # Library report: a minute after the agent's start, then every 30 minutes (until 0.2 a scheduled task
-# of its own did that); one still running after 5 minutes hangs and is stopped
+# of its own did that); one still running after 5 minutes hangs and is stopped (checked every round)
 $reportFirstSec  = 60
 $reportEverySec  = 1800
 $reportMaxSec    = 300
@@ -322,14 +322,19 @@ function Start-Script([string]$path, [string]$arguments) {
         -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File "' + $path + '"' + $arguments)
 }
 
+# Stops a report that runs longer than $reportMaxSec (it hangs); called every round
+function Stop-HungReport {
+    if ($script:reportProc -and -not $script:reportProc.HasExited -and ([datetime]::UtcNow - $script:reportStarted).TotalSeconds -ge $reportMaxSec) {
+        Write-Log "Library report still running after $reportMaxSec s, stopped."
+        try { $script:reportProc.Kill(); [void]$script:reportProc.WaitForExit(5000) } catch { }
+    }
+}
+
 # Starts report.ps1 unless it runs already: 'started', 'running' or 'failed'
 # (UTC: the change from summer time must not move the next report by an hour)
 function Start-Report {
-    if ($script:reportProc -and -not $script:reportProc.HasExited) {
-        if (([datetime]::UtcNow - $script:reportStarted).TotalSeconds -lt $reportMaxSec) { return 'running' }
-        Write-Log "Library report still running after $reportMaxSec s, stopped."
-        try { $script:reportProc.Kill() } catch { }
-    }
+    Stop-HungReport
+    if ($script:reportProc -and -not $script:reportProc.HasExited) { return 'running' }
     $script:reportStarted = [datetime]::UtcNow
     $script:nextReport = $script:reportStarted.AddSeconds($reportEverySec)
     if (-not (Test-Path -LiteralPath $reportScript)) {
@@ -662,6 +667,7 @@ try {
             }
             $knownByLib = $byLib
             # Regular report (sizes, last played, updates Steam made by itself); while one runs, next round
+            Stop-HungReport
             if ([datetime]::UtcNow -ge $script:nextReport) { [void](Start-Report) }
             $json = $state | ConvertTo-Json -Compress -Depth 6
             if ($json -ne $lastJson -or ((Get-Date) - $lastSent).TotalSeconds -ge $refreshSec) {

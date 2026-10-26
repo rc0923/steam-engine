@@ -31,14 +31,20 @@ restart, lock). The integration decides when to wake the PC, what to install and
 No Home Assistant token is stored on the PC. The messages are described in [PROTOCOL.md](PROTOCOL.md).
 
 Update checks and new purchases are looked up online (api.steamcmd.net, Steam Web API), so the PC
-stays off until there really is something to do.
+stays off until there really is something to do. The update check compares the build of each game and
+the manifest of each installed depot, so it also finds updates that change one depot and keep the
+build.
 
 ## Requirements
 
 - Home Assistant 2026.3 or newer with the MQTT integration (e.g. the Mosquitto broker app).
-- A Windows 10/11 PC with the Steam client and Windows PowerShell 5.1.
-- Something in Home Assistant that can switch the PC on: a button, switch or script (for example a
-  Wake-on-LAN button). Optional: a binary sensor that shows whether the PC is reachable (e.g. Ping).
+- A Windows 10/11 PC with the Steam client and Windows PowerShell 5.1. The Steam client has to sign
+  in by itself when it starts (account remembered, not in offline mode), because it installs the games.
+- Something in Home Assistant that can switch the PC on: a button, switch or script. For example the
+  button of the *Wake on LAN* integration (needs the PC's MAC address; over Wi-Fi it usually works only
+  from sleep, not from off), a smart plug with "power on after AC loss" in the BIOS, or a small
+  device that presses the power button. Optional: a binary sensor that shows whether the PC is
+  reachable (e.g. Ping).
 - The Home Assistant Companion App for push notifications.
 - Optional: a Steam Web API key and your SteamID64 to notice new purchases.
 
@@ -74,6 +80,10 @@ the network: use an MQTT user just for Steam Engine. To enter a new MQTT login l
 powershell -ExecutionPolicy Bypass -File pc\setup\Install-SteamEngine.ps1 -Update -MqttLogin
 ```
 
+To change the MQTT address or the library for new games later, edit
+`%LOCALAPPDATA%\SteamEngine\settings.psd1` or run the setup with `-New` (asks for everything again,
+the MQTT login too; `-MqttHost` and `-InstallLibrary` give the values without asking).
+
 Games are installed and updated by the Steam client itself: a first install writes a small
 `appmanifest_<appid>.acf` into the library for new games and restarts the client, an update is
 started with `steam://validate/<appid>` in whatever library the game is in. Owned DLC comes along,
@@ -94,8 +104,8 @@ For waking to be useful the PC has to start without anyone logging in: Windows a
 the password encrypted. If Settings → Accounts → Sign-in options has "only allow Windows Hello
 sign-in" on, turn it off first, or autologon cannot sign in with the password. A Microsoft account
 works too (its e-mail address and account password, not the PIN). Then let the setup lock the screen
-right after an autologon at the PC itself, so a woken PC does not stand open (Steam and the agent keep
-running; a remote desktop session is not locked):
+right after each logon at the PC itself while autologon is set up, so a woken PC does not stand open
+(Steam and the agent keep running; a remote desktop session is not locked):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File pc\setup\Install-SteamEngine.ps1 -Update -LockAtLogon on
@@ -113,12 +123,19 @@ powershell -ExecutionPolicy Bypass -File pc\setup\Install-SteamEngine.ps1 -Updat
 It only replaces changed scripts (the old ones stay as `.bak_<time>`) and restarts the agent. An
 MQTT password still stored in plain text (by an older version, or written by hand as
 `password=...`) is encrypted on the way; copies of the old file (backups) still hold it in plain text,
-so give the MQTT user a new password if that matters to you.
+so give the MQTT user a new password if that matters to you. If the setup stops with an error, fix
+the cause and run the same command again.
+
+Coming from 0.2: the update switches the installer from SteamCMD to the Steam client (a
+`settings.psd1` of 0.2 has no `InstallMethod`) and removes the task "Steam Engine Library". To keep
+SteamCMD, add `-InstallMethod steamcmd`. See *Upgrading from 0.2.0* in [CHANGELOG.md](CHANGELOG.md),
+also for the way back.
 
 ### Uninstalling
 
 `pc\setup\Uninstall-SteamEngine.ps1 -Yes` removes the PC side and the agent's entities in Home
-Assistant (without `-Yes` it only shows what it would do; games, SteamCMD and the Steam client stay).
+Assistant (without `-Yes` it only shows what it would do; games, SteamCMD and the Steam client stay, with
+`-SteamCmd` the SteamCMD folder goes too).
 Then remove the integration under *Settings → Devices & services*.
 
 ## Settings
@@ -189,7 +206,8 @@ Scripts on the PC can be started from Home Assistant too. List them in
 ```
 
 The agent then offers a button "Run my_backup" (MQTT command `run:my_backup`, an optional argument
-goes to the script as `-Job`) and a sensor "Busy my_backup" that is on while one of the processes
+goes to the script as `-Job`; command and argument are lower-cased, and the argument may only contain
+a-z, 0-9 and `_ . , = ; -`, otherwise the command is ignored) and a sensor "Busy my_backup" that is on while one of the processes
 runs. Give that sensor the label **PC busy**.
 
 ## Files on the PC
@@ -200,9 +218,9 @@ Everything lives in `%LOCALAPPDATA%\SteamEngine`:
 |---|---|
 | `settings.psd1` | MQTT address, install method, install library, SteamCMD folder |
 | `mqtt_credentials.txt` | MQTT user and password, the password encrypted for your Windows user (DPAPI); use an MQTT user just for this |
-| `agent\` | `steam-agent.ps1`, `plugins.psd1`, `steam-agent.log`, `lock-at-logon.ps1` (task "Steam Engine Lock", only with `-LockAtLogon on`) |
-| `jobs\` | `install.ps1`, `uninstall.ps1`, `steam_login.txt` (SteamCMD account name, method `steamcmd` only), `install.log`, `uninstall.log` |
-| `library\` | `report.ps1`, `history.jsonl` (update history), `report.log` |
+| `agent\` | `steam-agent.ps1`, `plugins.psd1`, `steam-agent.log`, `lock-at-logon.ps1` (task "Steam Engine Lock", only with `-LockAtLogon on`), `task_backup\` (definitions of replaced or removed scheduled tasks) |
+| `jobs\` | `install.ps1`, `uninstall.ps1`, `steam_login.txt` (SteamCMD account name, method `steamcmd` only), `install.log`, `uninstall.log`, `pending_manifest_cleanup.txt` (manifests of failed first installs, removed by the next job) |
+| `library\` | `report.ps1`, `history.jsonl` (update history), `history_state.json`, `library_cache.json` (last known data of games on a drive that is not there), `report.log` |
 
 The logs are the first place to look when something does not work.
 

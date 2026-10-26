@@ -8,7 +8,7 @@ Retained topics keep their last message, so Home Assistant has the state again a
 
 ## Topics
 
-| Old (≤ 0.1) | New (0.2) | Retained | Sender | Content |
+| Old (≤ 0.1) | New (since 0.2) | Retained | Sender | Content |
 |---|---|---|---|---|
 | `steam/agent/state` | `steam/agent/state` | yes | agent | Steam and game state, libraries, plugin busy flags |
 | `steam/agent/status` | `steam/agent/status` | yes (last will) | agent | `online` / `offline` |
@@ -16,7 +16,7 @@ Retained topics keep their last message, so Home Assistant has the state again a
 | `steam/agent/befehl` | `steam/agent/command` | no | HA | commands, see below |
 | `steam/installation` | `steam/job` | final states only | `install.ps1`, `report.ps1` | job state |
 | `steam/bibliothek` | `steam/library` | yes | `report.ps1` | installed games |
-| – | `steam/depots` | yes | `report.ps1` | installed depots per game with their manifest IDs, `{"<appid>": {"<depot>": "<manifest id>"}}`; sent just before `steam/library`. The update check compares them with the public manifests, because an update of a single depot can keep the build ID. Not part of the library sensor (its attributes stay small) |
+| – | `steam/depots` (since 0.3) | yes | `report.ps1` | installed depots per game with their manifest IDs, `{"<appid>": {"<depot>": "<manifest id>"}}`; sent just before `steam/library`. The update check compares them with the public manifests, because an update of a single depot can keep the build ID. Not part of the library sensor (its attributes stay small) |
 | `steam/verlauf` | `steam/history` | yes | `report.ps1` | recent installs and updates |
 | `steam/deinstallation` | `steam/uninstall` | no | `uninstall.ps1` | uninstall result |
 
@@ -30,8 +30,8 @@ Retained topics keep their last message, so Home Assistant has the state again a
 | `herunterfahren` | `shutdown` | shut the PC down |
 | `neustarten` | `restart` | restart the PC |
 | `sperren` | `lock` | lock the PC |
-| `ping` | `ping` | agent answers with its state |
-| `ausfuehren:<name>[:<arg>]` | `run:<name>[:<arg>]` | run a plugin script from `plugins.psd1`; the argument goes to it as `-Job` |
+| `ping` | `ping` | nothing, only a line in `steam-agent.log` (tests the command path) |
+| `ausfuehren:<name>[:<arg>]` | `run:<name>[:<arg>]` | run a plugin script from `plugins.psd1`; the argument goes to it as `-Job` (command and argument are lower-cased; the argument may only contain a-z, 0-9 and `_ . , = ; -`, otherwise the command is ignored) |
 
 ## Agent state (`steam/agent/state`)
 
@@ -66,7 +66,7 @@ Retained topics keep their last message, so Home Assistant has the state again a
 | `uebersprungen` | `skipped` | one game was skipped (Steam client busy with it, not enough space, a game is running) |
 | `fehler` | `error` | one game or the whole job failed |
 | `fertig` | `done` | job finished |
-| `fertig_mit_fehlern` | `done_with_errors` | job finished, some games failed |
+| `fertig_mit_fehlern` | `done_with_errors` | job finished; at least one game failed, had not enough space or was not started because a game was running |
 | `abgebrochen` | `aborted` | job was interrupted (PC off, script stopped) |
 
 Attributes:
@@ -84,10 +84,10 @@ Attributes:
 | `stand` | `updated` |
 | `grund` | `reason` (English text) |
 | `benoetigt_gb` / `frei_gb` | `needed_gb` / `free_gb` |
-| `ok`, `fehler`, `uebersprungen` | `ok`, `failed`, `skipped` (lists of app IDs) |
+| `ok`, `fehler`, `uebersprungen` | `ok`, `failed`, `skipped` (lists of app IDs; `skipped` only holds games the Steam client was already handling, games without space are in `no_space`, games held back by a running game in `game_running`) |
 | `kein_platz` | `no_space`: list of `{appid, needed_gb, free_gb, drive}` (old: `benoetigt_gb`, `frei_gb`, `laufwerk`) |
 | `neu` | `new` (app IDs installed for the first time) |
-| – | `game_running` (app IDs not started because a game was running; client method) |
+| – | `game_running` (since 0.3: app IDs not started because a game was running; client method) |
 
 ## Library (`steam/library`)
 
@@ -95,8 +95,8 @@ Attributes:
 |---|---|
 | `anzahl` | `count` |
 | `games[].appid`, `name`, `buildid`, `size_mb` | unchanged |
-| `games[].zuletzt_gespielt` | `games[].last_played` (`YYYY-MM-DD` or null) |
-| – | `games[].unavailable`: `true` for a game on a library whose drive is not there (USB disk unplugged), listed with its last known data; the integration leaves it out of update checks and deletion suggestions |
+| `games[].zuletzt_gespielt` | `games[].last_played` (`YYYY-MM-DD`, or an empty string when never played) |
+| – | `games[].unavailable` (since 0.3): `true` for a game on a library whose drive is not there (USB disk unplugged), listed with its last known data; the integration leaves it out of update checks and deletion suggestions |
 
 ## History (`steam/history`)
 

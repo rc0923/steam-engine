@@ -245,8 +245,12 @@ if ((Test-Path $cfgFile) -and -not $New -and $PSBoundParameters.ContainsKey('Ins
             Warn "Could not set InstallMethod in settings.psd1 (old file restored), please edit it by hand."
         }
     }
+    # A SteamCMD that is set up already (e.g. from 0.2) is used as it is
     if ($Update -and $InstallMethod -eq 'steamcmd') {
-        Warn 'Run the setup once more without -Update to download SteamCMD and store its login.'
+        $cmdDir = if ($before -and $before.SteamCmdDir) { $before.SteamCmdDir } else { $SteamCmdDir }
+        if (-not (Test-Path (Join-Path $cmdDir 'steamcmd.exe')) -or -not (Test-Path $loginFile)) {
+            Warn 'Run the setup once more without -Update to download SteamCMD and store its login.'
+        }
     }
 }
 
@@ -256,6 +260,13 @@ if (-not $Update) {
     if ((Test-Path $cfgFile) -and -not $New) {
         Info "settings.psd1 exists, kept (use -New to create it again)."
     } else {
+        # -New: a method and SteamCMD folder chosen before stay unless given again
+        $old = $null
+        if (Test-Path $cfgFile) { try { $old = Import-PowerShellDataFile $cfgFile } catch { } }
+        if ($old) {
+            if (-not $PSBoundParameters.ContainsKey('InstallMethod') -and $old.InstallMethod -in @('client', 'steamcmd')) { $InstallMethod = $old.InstallMethod }
+            if (-not $PSBoundParameters.ContainsKey('SteamCmdDir') -and $old.SteamCmdDir) { $SteamCmdDir = $old.SteamCmdDir }
+        }
         # @(): with only the main Steam folder the function gives one string, not a list
         $libs = @(Get-SteamLibraries $steamRoot)
         Info 'Steam libraries:'

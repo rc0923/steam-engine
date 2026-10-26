@@ -7,8 +7,8 @@
     MqttPort       = 1883
     # How games are installed and updated:
     #   'client'   the Steam client itself (default, no SteamCMD and no stored login needed)
-    #   'steamcmd' SteamCMD with the login in jobs\steam_login.txt (only when set here by hand;
-    #              there is no automatic switch between the two)
+    #   'steamcmd' SteamCMD with the login in jobs\steam_login.txt (only when chosen: set here, or run
+    #              Install-SteamEngine.ps1 -InstallMethod steamcmd; no automatic switch between the two)
     InstallMethod  = 'client'
     # Folder with steamcmd.exe (only for InstallMethod 'steamcmd')
     SteamCmdDir    = 'C:\SteamCMD'

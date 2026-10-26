@@ -76,7 +76,7 @@
               "steam_id": "Steam ID"
             },
             "data_description": {
-              "check_every_hours": "Compares the installed games with the public build on Steam (the PC stays off). Also after every Steam download.",
+              "check_every_hours": "Compares the installed games with the public build and depot manifests on Steam (the PC stays off). Also after every Steam download.",
               "stalled_minutes": "A push comes when a running Steam job shows no progress this long (checked every 10 min, at most every 30 min).",
               "link": "Dashboard path opened when a Steam push is tapped.",
               "api_key": "Key from steamcommunity.com/dev/apikey. Used to list your owned games (not installed, new purchases).",
@@ -164,7 +164,7 @@
               "steam_id": "Steam ID"
             },
             "data_description": {
-              "check_every_hours": "Compares the installed games with the public build on Steam (the PC stays off). Also after every Steam download.",
+              "check_every_hours": "Compares the installed games with the public build and depot manifests on Steam (the PC stays off). Also after every Steam download.",
               "stalled_minutes": "A push comes when a running Steam job shows no progress this long (checked every 10 min, at most every 30 min).",
               "link": "Dashboard path opened when a Steam push is tapped.",
               "api_key": "Key from steamcommunity.com/dev/apikey. Used to list your owned games (not installed, new purchases).",
@@ -206,11 +206,11 @@
     },
     "check_updates": {
       "name": "Check Steam updates",
-      "description": "Compares the installed games with the public builds on api.steamcmd.net. Response: games (outdated), skipped."
+      "description": "Compares the installed games with the public builds and depot manifests on api.steamcmd.net. Response: games (outdated), skipped."
     },
     "install": {
       "name": "Install or update game",
-      "description": "Hands the game to the Steam agent, waking the PC if needed. While a job runs it waits in the queue. Without a response variable the caller does not wait. Response: queued, sent, woken.",
+      "description": "Hands the game to the Steam agent, waking the PC if needed. While a job runs it waits in the queue; a first install, or an update of the game being played, waits until the game is closed. Without a response variable the caller does not wait. Response: queued, sent, woken.",
       "fields": {
         "appid": {
           "name": "App ID",

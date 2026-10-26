@@ -210,7 +210,7 @@
     },
     "install": {
       "name": "Spiel installieren oder aktualisieren",
-      "description": "Gibt das Spiel an den Steam-Agenten, weckt den PC bei Bedarf. Läuft gerade ein Auftrag, wartet es in der Warteschlange. Ohne Antwort-Variable wartet der Aufrufer nicht. Antwort: queued, sent, woken.",
+      "description": "Gibt das Spiel an den Steam-Agenten, weckt den PC bei Bedarf. Läuft gerade ein Auftrag, wartet es in der Warteschlange; eine Erstinstallation oder ein Update des laufenden Spiels wartet, bis das Spiel beendet ist. Ohne Antwort-Variable wartet der Aufrufer nicht. Antwort: queued, sent, woken.",
       "fields": {
         "appid": {
           "name": "App-ID",

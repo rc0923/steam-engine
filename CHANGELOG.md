@@ -1,24 +1,122 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 – not released yet
 
-- New option `Install-SteamEngine.ps1 -LockAtLogon on`: the task "Steam Engine Lock" locks the screen
-  right after an autologon at the PC itself (not in a remote desktop session, not when autologon is
-  off), so a PC woken by Home Assistant does not stand open; Steam and the agent keep running.
-  `-LockAtLogon off` removes it, the uninstall script too. The setup also warns when "only allow
-  Windows Hello sign-in" would keep autologon from working.
-- One scheduled task less: the agent starts the library report itself, a minute after its start and
-  every 30 minutes (stopping one that still runs after 5 minutes), besides the existing starts after
-  an uninstall and on the command `library`. The setup removes the task "Steam Engine Library" (its
-  definition is saved in `agent\task_backup`), the uninstall script still removes it if present.
-  Going back to an older version: register the task again first, e.g.
-  `Register-ScheduledTask -TaskName 'Steam Engine Library' -Xml (Get-Content <agent\task_backup\Steam_Engine_Library_*.xml> -Raw)`,
-  or run the older setup without `-Update`.
-- Fix: two library reports at once (the one `install.ps1`/`uninstall.ps1` runs after a game and the
-  one the agent starts for Home Assistant in the same second) added history entries twice and shared
-  their MQTT client IDs. `report.ps1` now runs one at a time, a second one waits for the first.
-- The push "Steam Engine is not reporting" names the scheduled task "Steam Engine Agent" (it still
-  said "SteamAgent", the name of 0.1).
+The Steam client installs the games now instead of SteamCMD, the update check also finds updates of
+single depots, and the PC side got smaller and safer: one scheduled task, the MQTT password
+encrypted, and optionally the screen locked after an autologon.
+
+### Upgrading from 0.2.0
+
+1. Update the integration and restart Home Assistant. Until the PC runs 0.3 (step 2) and has sent its
+   first library report, the update check compares build IDs only, as before.
+2. Then update the PC with the scripts of this version:
+   `powershell -ExecutionPolicy Bypass -File pc\setup\Install-SteamEngine.ps1 -Update`. This
+   - switches to the Steam client as installer (a `settings.psd1` of 0.2 has no `InstallMethod`, and
+     `client` is the default). The client then installs the games itself, so it has to sign in by
+     itself when it starts (account remembered, not in offline mode); otherwise jobs fail with "the
+     Steam client did not log on". To keep SteamCMD, run
+     `Install-SteamEngine.ps1 -Update -InstallMethod steamcmd` instead; the SteamCMD folder and
+     `jobs\steam_login.txt` of 0.2 are used as they are. With the client they are no longer used;
+     keep them as long as you may go back to 0.2.0.
+   - encrypts the MQTT password in `mqtt_credentials.txt`. A plugin that reads the `password=` line
+     itself finds no password any more; it has to dot-source `mqtt_publish.ps1` and use
+     `Get-MqttCredentials`.
+   - removes the scheduled task "Steam Engine Library" (the agent starts the library report now),
+   - restarts the agent.
+
+   If the setup stops with an error, fix the cause and run the same command again; it only does what
+   is still missing. Until then the old agent keeps running.
+3. Optional: `-Update -LockAtLogon on` locks the screen after an autologon (see below).
+
+Going back to 0.2.0, in this order:
+
+1. With 0.3 still installed: if you turned on the lock, run `Install-SteamEngine.ps1 -Update
+   -LockAtLogon off` (0.2 does not know that task). If `jobs\pending_manifest_cleanup.txt` exists,
+   close Steam and delete the `appmanifest_<appid>.acf` files listed in it (0.2 would take them for a
+   running download and never shut the PC down).
+2. Replace the `password_dpapi=` line in `mqtt_credentials.txt` by `password=<password>` (0.2 cannot
+   read the encrypted one).
+3. If the SteamCMD folder and `jobs\steam_login.txt` are still there: register the task again from
+   the newest `agent\task_backup\Steam_Engine_Library_*.xml`
+   (`Register-ScheduledTask -TaskName 'Steam Engine Library' -Xml (Get-Content <file> -Raw)`), then
+   run the setup of 0.2.0 with `-Update` (without the task it stops at its last step). Otherwise run
+   the setup of 0.2.0 without `-Update`: it downloads SteamCMD, asks for the Steam login (Steam
+   Guard) and registers both tasks. If the agent was restarted before step 2, start it again with
+   `Start-ScheduledTask 'Steam Engine Agent'`.
+4. Install the integration 0.2.0 and restart Home Assistant. It drops the list of games waiting for a
+   running game to close; start those again by hand. If the integration stays at 0.3, clear the
+   retained depot list once the PC runs 0.2 (`mqtt.publish` with `topic: steam/depots`, empty
+   payload, `retain: true`), otherwise games the 0.2 PC updated keep showing as outdated.
+
+### Installing and updating with the Steam client
+
+- Games are installed and updated by the Steam client instead of SteamCMD. A first install writes a
+  minimal appmanifest and restarts the client, an update runs `steam://validate/<appid>` (this also
+  pulls in an update Steam had put off). Owned DLC is installed too, no Steam login is stored, and the
+  client is no longer logged off. Progress comes from the Steam content log and the bytes `steam.exe`
+  writes. Install folder, name and size of each game come from api.steamcmd.net, which the PC now
+  asks itself (SteamCMD's `app_info_print` before); if it does not answer, the game fails with
+  "install folder unknown", also for an update.
+- New setting `InstallMethod` in `settings.psd1` (`client` by default). SteamCMD is used only with
+  `InstallMethod = 'steamcmd'`, never as an automatic fallback. The setup downloads SteamCMD only
+  for that method; `Install-SteamEngine.ps1 -InstallMethod steamcmd` also writes the setting into an
+  existing `settings.psd1` (its hint to run the setup again without `-Update` comes only when SteamCMD
+  or its login are missing), and the setup uses the SteamCMD folder named there. A setup with `-New`
+  keeps the method and SteamCMD folder chosen before unless they are given again.
+- An update stays in the library the game is in; only first installs go to the library for new games,
+  which has to be a library Steam knows.
+- A first install is not started while any game runs (the client cannot restart then), and an update
+  of the game being played is not started (an automatic one is not even sent). The job result lists
+  such games under `game_running` and the job ends as `done_with_errors`; the push says so, and the
+  integration starts them by itself once no game runs and the agent is online (also after the PC or
+  Home Assistant was restarted in between). Sending the game again or uninstalling it with Steam
+  Engine in the meantime takes it off that list; an install or uninstall in the Steam client itself
+  does not.
+- A job starts the Steam client if it is not running. Steam errors that Steam retries by itself (a
+  short connection loss) end a job only if Steam does not get past them within 10 minutes; a started
+  download is never thrown away. A game fails when Steam makes no progress for 60 minutes (less than
+  32 MB written or read), when the Steam client is closed for 2 minutes, or when a client the job
+  started does not log on within 3 minutes. A game that Steam does not start within 5 minutes (not
+  owned, Steam offline) fails, and its manifest is removed, or by the next job if that is not possible
+  right then (kept in `jobs\pending_manifest_cleanup.txt`; that job closes and restarts the Steam
+  client to remove it, not while a game runs); until then the agent does not count it as a download,
+  so it does not block the shutdown. A client the job shut down is always started again.
+
+### Update check
+
+- The update check also finds updates that change a single depot but keep the build ID (seen with
+  Battlefield 2042: Steam had such an update waiting for days while the check reported none). The
+  PC sends the installed depots with their manifest IDs on the new retained topic `steam/depots`
+  (cleared by `Uninstall-SteamEngine.ps1`), and the integration compares them with the public
+  manifests from api.steamcmd.net.
+- Automatic updates are sent at most twice per public state of a game (counted since Home Assistant
+  or the integration was last started), so a game that the check keeps seeing as outdated after
+  Steam reported it fine (e.g. a beta branch) is not updated again and again.
+
+### Libraries, drives and paths
+
+- A Steam library on a drive that is not there (USB disk unplugged) no longer breaks the agent's
+  state report, the library report, an uninstall or a job. Its games stay in the library with their
+  last known data (from `library\library_cache.json`, written by every report; after the update from
+  0.2 only once a report of 0.3 has seen the drive) and `unavailable: true` (not reported as removed;
+  left out of update checks and deletion suggestions). An install of such a game fails with the
+  reason "the drive of the library <path> is not available" instead of installing it a second time
+  elsewhere, an uninstall with the new reason code `drive_unavailable`; the agent still notices
+  uninstalls in the other libraries, and the setup marks the drive as not available. A library folder
+  that was deleted while its drive is there counts as empty.
+- The agent, the library report and the install and uninstall jobs read the libraries through one
+  function (`Get-SteamLibraryInfo` in `mqtt_publish.ps1`): `libraryfolders.vdf` read shared and as
+  UTF-8, tried again while Steam writes it (and an error instead of a list without the other
+  libraries; an uninstall then fails with the new reason code `library_unreadable`), no duplicate
+  main folder (the library report listed games in the main Steam folder twice when the registry and
+  the vdf differ in case), and `-LiteralPath`, so `[ ]` is no wildcard (with `[ ]` in the library path
+  an uninstall reported "not installed"; with `[ ]` in the game folder name it removed only the
+  manifest and left the game folder behind). The uninstall reads the manifest as UTF-8 (a game folder
+  with non-ASCII characters was not found).
+
+### PC side: security and fewer parts
+
 - The MQTT password on the PC is stored encrypted with Windows DPAPI (`password_dpapi=` in
   `mqtt_credentials.txt`), readable only for the Windows user who ran the setup, on that PC. The
   setup encrypts a password still in plain text on every run, also with `-Update`; a hand-written
@@ -26,57 +124,33 @@
   The logs say why a login cannot be used (file missing, password not readable for this user), and
   the setup and the uninstall script no longer try to log in to the broker then. A hand-written file
   in ANSI is read as ANSI (a non-ASCII password is not garbled before it is encrypted). Plugins that
-  read the login with `Get-MqttCredentials` need no change. Going back to an older version needs the
-  MQTT login again: replace the `password_dpapi=` line by `password=<password>`.
-- The update check also finds updates that change a single depot but keep the build ID (seen with
-  Battlefield 2042: Steam had such an update waiting for days while the check reported none). The
-  PC sends the installed depots with their manifest IDs on the new retained topic `steam/depots`,
-  and the integration compares them with the public manifests from api.steamcmd.net.
-- Automatic updates are sent at most twice per public state of a game, so a game that the check keeps
-  seeing as outdated after Steam reported it fine (e.g. a beta branch) is not updated again and again.
-
-- PC side: games are installed and updated by the Steam client instead of SteamCMD. A first install
-  writes a minimal appmanifest and restarts the client, an update runs `steam://validate/<appid>`.
-  Owned DLC is installed too, no Steam login is stored, and the client is no longer logged off.
-  Progress comes from the Steam content log and the bytes `steam.exe` writes.
-- New setting `InstallMethod` in `settings.psd1` (`client` by default). SteamCMD is used only with
-  `InstallMethod = 'steamcmd'`, never as an automatic fallback. The setup downloads SteamCMD only
-  for that method; `Install-SteamEngine.ps1 -InstallMethod steamcmd` also writes the setting into an
-  existing `settings.psd1`, and the setup uses the SteamCMD folder named there.
-- An update stays in the library the game is in; only first installs go to the library for new games,
-  which has to be a library Steam knows.
-- A first install is not started while a game runs (the client cannot restart then), and an automatic
-  update of the game being played is not sent. The job result lists such games under `game_running`,
-  the push says so, and the integration starts them by itself once no game runs and the agent is
-  online (also after the PC or Home Assistant was restarted in between). A game installed or
-  uninstalled some other way in the meantime leaves that list.
-- Steam errors that Steam retries by itself (a short connection loss) end a job only if Steam does not
-  get past them within 10 minutes; a started download is never thrown away. A game that Steam does
-  not start within 5 minutes (not owned, Steam offline) fails, and its manifest is removed, or by the
-  next job if that is not possible right then; until then the agent does not count it as a download,
-  so it does not block the shutdown. A client the job shut down is always started again.
-- A Steam library on a drive that is not there (USB disk unplugged) no longer breaks the agent's
-  state report, the library report, an uninstall or a job. Its games stay in the library with their
-  last known data and `unavailable: true` (not reported as removed; left out of update checks and
-  deletion suggestions), an install or uninstall of such a game fails with "the drive of its library
-  is not available" instead of installing it a second time elsewhere, the agent still notices
-  uninstalls in the other libraries, and the setup marks the drive as not available. A library folder
-  that was deleted while its drive is there counts as empty.
-- The agent, the library report and the install and uninstall jobs read the libraries through one
-  function (`Get-SteamLibraryInfo` in `mqtt_publish.ps1`): `libraryfolders.vdf` read shared and as
-  UTF-8, tried again while Steam writes it (and an error instead of a list without the other
-  libraries), no duplicate main folder (the library report listed games in the main Steam folder
-  twice when the registry and the vdf differ in case), and `-LiteralPath`, so `[ ]` is no wildcard
-  (with `[ ]` in the library path an uninstall reported "not installed"; with `[ ]` in the game
-  folder name it removed only the manifest and left the game folder behind). The uninstall reads the
-  manifest as UTF-8 (a game folder with non-ASCII characters was not found).
+  read the login with `Get-MqttCredentials` need no change.
+- One scheduled task less: the agent starts the library report itself, a minute after its start and
+  every 30 minutes (a report that runs longer than 5 minutes is stopped), besides the existing starts
+  after an uninstall and on the command `library`. The setup removes the task "Steam Engine Library"
+  (its definition is saved in `agent\task_backup`), the uninstall script still removes it if present.
+- New option `Install-SteamEngine.ps1 -LockAtLogon on`: the task "Steam Engine Lock" locks the screen
+  right after every logon of this Windows user at the PC itself while Windows autologon is set up
+  (a sign-in by hand too; nothing in a remote desktop session or without autologon), so a PC woken by
+  Home Assistant does not stand open; Steam and the agent keep running. `-LockAtLogon off` removes
+  it, the uninstall script too. A setup without `-Update` also warns, while autologon is off, when
+  "only allow Windows Hello sign-in" would keep autologon from working.
 - Setup: works with only the main Steam folder as library (the list became a single string, and the
   choice "1" picked its first letter), checks the library number, writes `settings.psd1` as UTF-8
   with all quote characters doubled and reads it back, and copies the shared `mqtt_publish.ps1`
   first.
-- Fix: a job that finished within a second (skipped at once) was not seen as accepted, so the
+
+### Fixes
+
+- Two library reports at once (the one `install.ps1`/`uninstall.ps1` runs after a game and the one
+  the agent starts for Home Assistant in the same second) added history entries twice and shared
+  their MQTT client IDs. `report.ps1` now runs one at a time; a second one waits up to 2 minutes for
+  the first and is dropped after that.
+- A job that finished within a second (skipped at once) was not seen as accepted, so the
   integration sent it twice more, by then as an empty `install:` command. New games are also queued
   while a job is between two games.
+- The push "Steam Engine is not reporting" names the scheduled task "Steam Engine Agent" (it still
+  said "SteamAgent", the name of 0.1).
 
 ## 0.2.0 – 2026-10-22
 

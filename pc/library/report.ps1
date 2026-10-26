@@ -1,8 +1,9 @@
-# Library report: sends the installed Steam games (steam/library) and the update history
-# (steam/history) to Home Assistant, both retained (see PROTOCOL.md). Also notices a Steam job that
-# was interrupted. Started by the agent (a minute after its start, every 30 minutes, when a manifest
-# is gone, on its command 'library'), by install.ps1 after each game of a job and by uninstall.ps1
-# after an uninstall; one run at a time (mutex below).
+# Library report: sends the installed depots per game (steam/depots), the installed Steam games
+# (steam/library) and the update history (steam/history) to Home Assistant, all retained (see
+# PROTOCOL.md). Also notices a Steam job that was interrupted and reports it as 'aborted' on
+# steam/job. Started by the agent (a minute after its start, every 30 minutes, when a manifest is
+# gone, on its command 'library'), by install.ps1 after each game of a job and by uninstall.ps1 after
+# an uninstall; one run at a time (mutex below).
 # ASCII only in this file (Windows PowerShell 5.1 reads .ps1 without BOM as ANSI).
 $ErrorActionPreference = 'Stop'
 
