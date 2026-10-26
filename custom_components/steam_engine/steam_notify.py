@@ -45,6 +45,7 @@ NOT_FROM = (STATE_UNKNOWN, STATE_UNAVAILABLE)  # HA reads the retained status ag
 STALL_TICK = timedelta(minutes=10)
 STALL_REPEAT = timedelta(minutes=30)
 SUGGEST_RECENT_DAYS = 14  # games played this recently are suggested for deletion last
+AUTO_TRIES = 2  # automatic update jobs per game and public state (a second try after a failed one)
 AGENT_SILENT_AFTER = timedelta(minutes=10)  # PC on, agent quiet this long: push
 AGENT_TICK = timedelta(minutes=1)
 TAG_AGENT = "steam_engine_agent"
@@ -102,6 +103,8 @@ class SteamNotify:
         self._stall_sent: datetime | None = None
         self._agent_warned = False
         self._reporting_updates = False
+        # appid -> (public state of the game, automatic jobs sent for it), see _report_updates
+        self._auto_tries: dict[str, tuple[str, int]] = {}
 
     # --- lifecycle -------------------------------------------------------------------------
 
@@ -583,6 +586,21 @@ class SteamNotify:
                 auto_games = [g for g in auto_games if str(g.get("appid")) != playing]
                 _LOGGER.info("Auto update of %s waits until the game is closed", playing)
                 await self.jobs.async_wait_for_game([playing])
+            # At most AUTO_TRIES automatic jobs per public state of a game: if Steam reports the game
+            # as fine but the check still sees it outdated (e.g. a beta branch), it is not sent again
+            # and again; a new public build or manifest allows new tries
+            allowed = []
+            for g in auto_games:
+                appid = str(g.get("appid"))
+                state = self.updates.fingerprints.get(appid, "")
+                last_state, tries = self._auto_tries.get(appid, ("", 0))
+                tries = tries if last_state == state else 0
+                if tries >= AUTO_TRIES:
+                    _LOGGER.warning("Auto update of %s skipped: already tried %s times for this public state", appid, tries)
+                    continue
+                self._auto_tries[appid] = (state, tries + 1)
+                allowed.append(g)
+            auto_games = allowed
             rest = sorted((g for g in outdated if str(g.get("appid")) not in auto), key=lambda g: str(g.get("name")))
             rest_ids = [str(g.get("appid")) for g in rest]
             new = [i for i in rest_ids if i not in reported]

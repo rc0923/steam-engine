@@ -48,6 +48,9 @@ STORAGE_KEY = "steam_engine.lists"
 STORAGE_VERSION = 1
 AGENT_COMMAND_TOPIC = "steam/agent/command"
 UNINSTALL_RESULT_TOPIC = "steam/uninstall"
+# Installed depots per game with their manifest IDs (report.ps1, retained): {"<appid>": {"<depot>": "<id>"}}.
+# Not in the library sensor, so its attributes stay small for the recorder.
+DEPOTS_TOPIC = "steam/depots"
 # A second uninstall of the same game within this time is ignored (the list in the dashboard lags behind)
 UNINSTALL_GUARD = timedelta(minutes=2)
 # A Steam job without progress this long no longer keeps the PC on (and the stall push says so)

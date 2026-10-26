@@ -16,6 +16,7 @@ Retained topics keep their last message, so Home Assistant has the state again a
 | `steam/agent/befehl` | `steam/agent/command` | no | HA | commands, see below |
 | `steam/installation` | `steam/job` | final states only | `install.ps1`, `report.ps1` | job state |
 | `steam/bibliothek` | `steam/library` | yes | `report.ps1` | installed games |
+| – | `steam/depots` | yes | `report.ps1` | installed depots per game with their manifest IDs, `{"<appid>": {"<depot>": "<manifest id>"}}`; sent just before `steam/library`. The update check compares them with the public manifests, because an update of a single depot can keep the build ID. Not part of the library sensor (its attributes stay small) |
 | `steam/verlauf` | `steam/history` | yes | `report.ps1` | recent installs and updates |
 | `steam/deinstallation` | `steam/uninstall` | no | `uninstall.ps1` | uninstall result |
 

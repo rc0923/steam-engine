@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The update check also finds updates that change a single depot but keep the build ID (seen with
+  Battlefield 2042: Steam had such an update waiting for days while the check reported none). The
+  PC sends the installed depots with their manifest IDs on the new retained topic `steam/depots`,
+  and the integration compares them with the public manifests from api.steamcmd.net.
+- Automatic updates are sent at most twice per public state of a game, so a game that the check keeps
+  seeing as outdated after Steam reported it fine (e.g. a beta branch) is not updated again and again.
+
 - PC side: games are installed and updated by the Steam client instead of SteamCMD. A first install
   writes a minimal appmanifest and restarts the client, an update runs `steam://validate/<appid>`.
   Owned DLC is installed too, no Steam login is stored, and the client is no longer logged off.

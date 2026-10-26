@@ -79,6 +79,7 @@ $libraries = @(Get-SteamLibraryInfo $steamRoot)
 # data from this cache and not reported as removed, so they do not look uninstalled in HA
 $cacheFile = Join-Path $PSScriptRoot 'library_cache.json'
 $unavailableIds = New-Object System.Collections.ArrayList
+$depotsByApp = [ordered]@{}
 
 $games = @()
 $lastUpdated = @{}
@@ -129,6 +130,18 @@ foreach ($lib in $libraries) {
             $lastUpdated[[string]$appid] = [DateTimeOffset]::FromUnixTimeSeconds([int64]$matches[1]).LocalDateTime
         }
         $lp = if ($lastPlayed.ContainsKey([string]$appid)) { $lastPlayed[[string]$appid] } elseif ($c -match '"LastPlayed"\s+"(\d+)"') { [int64]$matches[1] } else { 0 }
+        # Installed depots with their manifest IDs ("InstalledDepots" { "<depot>" { "manifest" "<id>" ... } }):
+        # HA compares them with the public ones, an update of one depot can keep the build ID.
+        # Sent on their own topic (steam/depots), not in the library sensor's attributes.
+        # Only the InstalledDepots block: "StagedDepots" (an update half done) has the same shape
+        # with the new IDs and would hide the update
+        $depots = [ordered]@{}
+        $im = [regex]::Match($c, '"InstalledDepots"\s*\{((?:[^{}]|\{[^{}]*\})*)\}')
+        if ($im.Success) {
+            foreach ($dm in [regex]::Matches($im.Groups[1].Value, '"(\d+)"\s*\{\s*"manifest"\s+"(\d+)"')) { $depots[$dm.Groups[1].Value] = $dm.Groups[2].Value }
+        }
+        # the first manifest of a game wins, like for the library entry (a stale copy elsewhere)
+        if (-not $depotsByApp.Contains([string]$appid)) { $depotsByApp[[string]$appid] = $depots }
         $games += [ordered]@{
             appid       = [string]$appid
             name        = $name
@@ -319,6 +332,11 @@ $bodyText = $payload | ConvertTo-Json -Depth 6
 $bodyBytes = [System.Text.Encoding]::UTF8.GetBytes($bodyText)
 
 try {
+    # The depots first: HA checks for updates as soon as the library changes, and must then
+    # already compare with the depots after the download
+    $depotBytes = [System.Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $depotsByApp -Depth 4 -Compress))
+    Publish-MqttRetained -BrokerHost $mqttHost -Port $mqttPort -ClientId ($mqttClientId + '-depots') `
+        -Username $mqttCreds.Username -Password $mqttCreds.Password -Topic 'steam/depots' -PayloadBytes $depotBytes -Qos 1 -Retain $true
     Publish-MqttRetained -BrokerHost $mqttHost -Port $mqttPort -ClientId $mqttClientId `
         -Username $mqttCreds.Username -Password $mqttCreds.Password -Topic $mqttTopic -PayloadBytes $bodyBytes -Qos 1 -Retain $true
     Write-Log "OK: $($games.Count) installed games sent over MQTT (retained, topic $mqttTopic)."

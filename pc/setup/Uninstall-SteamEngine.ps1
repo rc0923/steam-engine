@@ -6,7 +6,7 @@ Removes the PC side of Steam Engine. Counterpart of Install-SteamEngine.ps1.
 
 What it does (with -Yes):
   1. Cleans up Home Assistant: clears the retained MQTT discovery of the agent (the entities disappear)
-     and the retained states (steam/agent/..., steam/job, steam/library, steam/history and the old topics of 0.1).
+     and the retained states (steam/agent/..., steam/job, steam/library, steam/depots, steam/history and the old topics of 0.1).
   2. Stops the Steam agent and removes the scheduled tasks "Steam Engine Agent" and "Steam Engine Library"
      (and those of version 0.1, SteamAgent and SteamBibliothekReport).
   3. Deletes %LOCALAPPDATA%\SteamEngine (with the credentials) and the folders of version 0.1.
@@ -49,7 +49,7 @@ $topics = @(
     'homeassistant/button/steam_agent_neustarten/config',
     'homeassistant/button/steam_agent_sperren/config',
     'homeassistant/sensor/steam_installation_status/config',
-    'steam/agent/state', 'steam/agent/status', 'steam/job', 'steam/library', 'steam/history',
+    'steam/agent/state', 'steam/agent/status', 'steam/job', 'steam/library', 'steam/depots', 'steam/history',
     'steam/installation', 'steam/bibliothek', 'steam/verlauf')
 foreach ($file in @((Join-Path $root 'agent\plugins.psd1'), (Join-Path $L 'SteamAgent\erweiterungen.psd1'))) {
     if (-not (Test-Path $file)) { continue }
