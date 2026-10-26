@@ -218,7 +218,7 @@ Everything lives in `%LOCALAPPDATA%\SteamEngine`:
 |---|---|
 | `settings.psd1` | MQTT address, install method, install library, SteamCMD folder |
 | `mqtt_credentials.txt` | MQTT user and password, the password encrypted for your Windows user (DPAPI); use an MQTT user just for this |
-| `agent\` | `steam-agent.ps1`, `plugins.psd1`, `steam-agent.log`, `lock-at-logon.ps1` (task "Steam Engine Lock", only with `-LockAtLogon on`), `task_backup\` (definitions of replaced or removed scheduled tasks) |
+| `agent\` | `steam-agent.ps1`, `plugins.psd1`, `steam-agent.log`, `lock-at-logon.ps1` and `lock-at-logon.log` (task "Steam Engine Lock", only with `-LockAtLogon on`), `task_backup\` (definitions of replaced or removed scheduled tasks) |
 | `jobs\` | `install.ps1`, `uninstall.ps1`, `steam_login.txt` (SteamCMD account name, method `steamcmd` only), `install.log`, `uninstall.log`, `pending_manifest_cleanup.txt` (manifests of failed first installs, removed by the next job) |
 | `library\` | `report.ps1`, `history.jsonl` (update history), `history_state.json`, `library_cache.json` (last known data of games on a drive that is not there), `report.log` |
 
