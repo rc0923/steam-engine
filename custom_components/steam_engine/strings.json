@@ -6,7 +6,7 @@
         "description": "All Steam Engine settings. You can change them later under Configure.",
         "sections": {
           "pc": {
-            "name": "Office PC",
+            "name": "PC",
             "data": {
               "reachable_entity": "PC reachable",
               "wake_entity": "Turn on with"
@@ -94,7 +94,7 @@
         "description": "All Steam Engine settings. You can change them later under Configure.",
         "sections": {
           "pc": {
-            "name": "Office PC",
+            "name": "PC",
             "data": {
               "reachable_entity": "PC reachable",
               "wake_entity": "Turn on with"

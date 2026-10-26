@@ -172,10 +172,24 @@ From the integration:
 | `sensor.steam_engine_download_progress` | Download progress in percent (attributes `job`, `queue`) |
 | `sensor.steam_engine_last_answer`, `sensor.steam_engine_query` | Details of the last update check |
 
-From the agent on the PC (device "Steam PC", entity IDs depend on your setup): Steam job (state and
-progress of a job), Steam library, update history, Steam library free space, Steam running,
-Steam downloading, game running, last input, network throughput, agent online, and the buttons
-Shut down PC, Restart PC and Lock PC.
+From the agent on the PC (device "Steam PC"; these are the entity IDs of a new install, entities
+that already exist keep theirs):
+
+| Entity | Meaning |
+|---|---|
+| `sensor.steam_pc_install_status` | Steam job: state and progress of a job |
+| `sensor.steam_pc_library` | Installed games |
+| `sensor.steam_pc_history` | Update history |
+| `sensor.steam_pc_library_free` | Most free space of all libraries (attribute `libraries`) |
+| `binary_sensor.steam_pc_steam_running` | Steam client running |
+| `binary_sensor.steam_pc_steam_downloading` | Steam downloading (attribute `appids`) |
+| `binary_sensor.steam_pc_game_running` | A game runs (attribute `appid`) |
+| `sensor.steam_pc_last_input` | Last keyboard or mouse input at the PC |
+| `sensor.steam_pc_network` | Network throughput |
+| `binary_sensor.steam_pc_agent_online` | The agent is connected |
+| `button.steam_pc_shutdown`, `button.steam_pc_restart`, `button.steam_pc_lock` | Shut down, restart or lock the PC |
+
+The MQTT details are in [PROTOCOL.md](PROTOCOL.md).
 
 ## Services
 
@@ -205,10 +219,11 @@ Scripts on the PC can be started from Home Assistant too. List them in
 }
 ```
 
-The agent then offers a button "Run my_backup" (MQTT command `run:my_backup`, an optional argument
-goes to the script as `-Job`; command and argument are lower-cased, and the argument may only contain
-a-z, 0-9 and `_ . , = ; -`, otherwise the command is ignored) and a sensor "Busy my_backup" that is on while one of the processes
-runs. Give that sensor the label **PC busy**.
+The agent then offers a button "Run my_backup" (`button.steam_pc_run_my_backup`, MQTT command
+`run:my_backup`, an optional argument goes to the script as `-Job`; command and argument are
+lower-cased, and the argument may only contain a-z, 0-9 and `_ . , = ; -`, otherwise the command is
+ignored) and a sensor "Busy my_backup" (`binary_sensor.steam_pc_busy_my_backup`) that is on while one
+of the processes runs. Give that sensor the label **PC busy**.
 
 ## Files on the PC
 

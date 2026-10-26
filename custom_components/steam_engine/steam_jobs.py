@@ -22,10 +22,6 @@ from .const import (
     AGENT_COMMAND_TOPIC,
     CONF_NOTIFY_SERVICE,
     CONF_STEAM_LINK,
-    LEGACY_AUTO_UPDATE,
-    LEGACY_JOB,
-    LEGACY_QUEUE,
-    LEGACY_REPORTED,
     SECTION_NOTIFY,
     SECTION_STEAM,
     STORAGE_KEY,
@@ -46,14 +42,12 @@ WAKE_TIMEOUT = timedelta(minutes=6)
 SEND_TRIES = 3
 SEND_WAIT = timedelta(seconds=60)  # per try: the agent must report the job as started
 QUEUE_DELAY = 20  # seconds the status must stay done before the queue moves on
-EMPTY_LIST_VALUES = ("", STATE_UNKNOWN, STATE_UNAVAILABLE)
 # Lists in the store
 JOB = "job"  # games of the running job (stays after an abort, so the push can name them)
 QUEUE = "queue"  # games waiting for the next job
 REPORTED = "reported"  # updates already announced by push (steam_notify.py)
 AUTO_UPDATE = "auto_update"  # games whose updates start without asking
 WAITING = "after_game"  # games not started because a game was running; sent again when it is closed
-LEGACY = {JOB: LEGACY_JOB, QUEUE: LEGACY_QUEUE, REPORTED: LEGACY_REPORTED, AUTO_UPDATE: LEGACY_AUTO_UPDATE}
 
 
 def parse_appids(value: Any) -> list[str]:
@@ -73,7 +67,7 @@ class SteamJobs:
         self.power = power
         self.notify_service: str = options[SECTION_NOTIFY][CONF_NOTIFY_SERVICE]
         self.link: str = options[SECTION_STEAM][CONF_STEAM_LINK]
-        self._lock = asyncio.Lock()  # one job hand-over at a time, like the former script (mode queued)
+        self._lock = asyncio.Lock()  # one job hand-over at a time; later calls wait their turn
         self._unsubs: list[CALLBACK_TYPE] = []
         self._queue_timer: CALLBACK_TYPE | None = None
         self._store: Store[dict[str, list[str]]] = Store(hass, STORAGE_VERSION, STORAGE_KEY)
@@ -83,22 +77,8 @@ class SteamJobs:
     # --- lifecycle -------------------------------------------------------------------------
 
     async def async_load(self) -> None:
-        """Read the lists. A list the store does not know yet comes once from its former input_text helper."""
+        """Read the lists from the store; a list it does not know yet starts empty."""
         data = await self._store.async_load() or {}
-        taken: dict[str, list[str]] = {}
-        for key, entity_id in LEGACY.items():
-            if key in data:
-                continue
-            state = self.hass.states.get(entity_id)
-            taken[key] = (
-                [i for i in (x.strip() for x in state.state.split(",")) if i not in EMPTY_LIST_VALUES]
-                if state is not None
-                else []
-            )
-        if taken:
-            data = {**data, **taken}
-            await self._store.async_save({**self._lists, **data})
-            _LOGGER.info("Lists taken over from the input_text helpers: %s", taken)
         for key in self._lists:
             items = data.get(key)
             self._lists[key] = [str(i) for i in items] if isinstance(items, list) else []
@@ -315,7 +295,7 @@ class SteamJobs:
             job = ",".join(self._list(JOB)) + ","
             try:
                 await self._publish(f"install:{job}")
-            except Exception:  # noqa: BLE001 - try again like the former script (continue_on_error)
+            except Exception:  # noqa: BLE001 - a failed publish must not stop the job, the next try follows
                 _LOGGER.warning("Could not publish the Steam job", exc_info=True)
             # Accepted when it runs, or when it already ended: a job skipped at once is over between
             # two looks, and its end clears the job list (only a real end, not an MQTT reconnect)

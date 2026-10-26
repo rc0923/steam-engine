@@ -6,26 +6,24 @@ Removes the PC side of Steam Engine. Counterpart of Install-SteamEngine.ps1.
 
 What it does (with -Yes):
   1. Cleans up Home Assistant: clears the retained MQTT discovery of the agent (the entities disappear)
-     and the retained states (steam/agent/..., steam/job, steam/library, steam/depots, steam/history and the old topics of 0.1).
+     and the retained states (steam/agent/..., steam/job, steam/library, steam/depots, steam/history).
   2. Stops the Steam agent and removes the scheduled tasks "Steam Engine Agent" and "Steam Engine Lock"
-     (and the older ones if still there: "Steam Engine Library" of 0.2, SteamAgent and
-     SteamBibliothekReport of 0.1). Windows autologon itself stays as it is.
-  3. Deletes %LOCALAPPDATA%\SteamEngine (with the credentials) and the folders of version 0.1.
+     (and "Steam Engine Library" of 0.2 if still there). Windows autologon itself stays as it is.
+  3. Deletes %LOCALAPPDATA%\SteamEngine (with the credentials).
   4. With -SteamCmd also the SteamCMD folder. Games and the Steam client stay untouched.
-Plugins (ESPHome build, backup) have their own parts and are not removed here.
-The switch of 0.1 still works: -Ja = -Yes.
+Plugins (e.g. a backup script) have their own parts and are not removed here.
 ASCII only in this file (Windows PowerShell 5.1 reads .ps1 without BOM as ANSI).
 #>
 param(
-    [Alias('Ja')][switch]$Yes,
+    [switch]$Yes,
     [switch]$SteamCmd
 )
 $ErrorActionPreference = 'Stop'
 
 $L = $env:LOCALAPPDATA
 $root = Join-Path $L 'SteamEngine'
-$folders = @($root, (Join-Path $L 'SteamAgent'), (Join-Path $L 'SteamAuftrag'), (Join-Path $L 'SteamBibliothekReport'))
-$tasks = @('Steam Engine Agent', 'Steam Engine Lock', 'Steam Engine Library', 'SteamAgent', 'SteamBibliothekReport')
+$folders = @($root)
+$tasks = @('Steam Engine Agent', 'Steam Engine Lock', 'Steam Engine Library')
 $publish = Join-Path $root 'mqtt_publish.ps1'
 
 function Info($text) { Write-Host "   $text" }
@@ -33,14 +31,13 @@ function Invoke-Step($text, [scriptblock]$action) {
     if ($Yes) { Info $text; & $action } else { Info "(would) $text" }
 }
 
-# Discovery topics of the agent (as in steam-agent.ps1) and the states
+# Discovery topics of the agent (as in steam-agent.ps1) and the states. The topics contain the
+# discovery unique IDs, which are frozen legacy IDs (see Send-Discovery in steam-agent.ps1).
 $topics = @(
     'homeassistant/binary_sensor/steam_agent_steam_laedt/config',
     'homeassistant/binary_sensor/steam_agent_steam_laeuft/config',
     'homeassistant/binary_sensor/steam_agent_spiel_laeuft/config',
     'homeassistant/binary_sensor/steam_agent_online/config',
-    'homeassistant/sensor/steam_agent_compat_steam_busy/config',
-    'homeassistant/sensor/steam_agent_compat_prozessaktiv/config',
     'homeassistant/sensor/steam_agent_bibliothek_frei/config',
     'homeassistant/sensor/steam_agent_zuletzt_aktiv/config',
     'homeassistant/sensor/steam_agent_netzwerk/config',
@@ -50,15 +47,13 @@ $topics = @(
     'homeassistant/button/steam_agent_neustarten/config',
     'homeassistant/button/steam_agent_sperren/config',
     'homeassistant/sensor/steam_installation_status/config',
-    'steam/agent/state', 'steam/agent/status', 'steam/job', 'steam/library', 'steam/depots', 'steam/history',
-    'steam/installation', 'steam/bibliothek', 'steam/verlauf')
-foreach ($file in @((Join-Path $root 'agent\plugins.psd1'), (Join-Path $L 'SteamAgent\erweiterungen.psd1'))) {
-    if (-not (Test-Path $file)) { continue }
-    $p = Import-PowerShellDataFile $file
-    $commands = if ($p.Commands) { $p.Commands } else { $p.Befehle }
-    $busy = if ($p.Busy) { $p.Busy } else { $p.Belegt }
-    foreach ($n in @($commands.Keys)) { $topics += 'homeassistant/button/steam_agent_cmd_' + $n.ToLower() + '/config' }
-    foreach ($n in @($busy.Keys)) { $topics += 'homeassistant/binary_sensor/steam_agent_busy_' + $n.ToLower() + '/config' }
+    'steam/agent/state', 'steam/agent/status', 'steam/job', 'steam/library', 'steam/depots', 'steam/history')
+$pluginsFile = Join-Path $root 'agent\plugins.psd1'
+if (Test-Path $pluginsFile) {
+    $p = Import-PowerShellDataFile $pluginsFile
+    # A missing section would give one $null key
+    if ($p.Commands) { foreach ($n in @($p.Commands.Keys)) { $topics += 'homeassistant/button/steam_agent_cmd_' + $n.ToLower() + '/config' } }
+    if ($p.Busy) { foreach ($n in @($p.Busy.Keys)) { $topics += 'homeassistant/binary_sensor/steam_agent_busy_' + $n.ToLower() + '/config' } }
 }
 
 if (-not $Yes) { Write-Host 'Dry run, nothing is changed. Use -Yes to really remove.' -ForegroundColor Yellow }

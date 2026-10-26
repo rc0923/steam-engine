@@ -6,7 +6,7 @@
         "description": "Alle Einstellungen der Steam Engine. Später jederzeit unter Konfigurieren änderbar.",
         "sections": {
           "pc": {
-            "name": "Büro-PC",
+            "name": "PC",
             "data": {
               "reachable_entity": "PC erreichbar",
               "wake_entity": "Einschalten mit"
@@ -94,7 +94,7 @@
         "description": "Alle Einstellungen der Steam Engine. Später jederzeit unter Konfigurieren änderbar.",
         "sections": {
           "pc": {
-            "name": "Büro-PC",
+            "name": "PC",
             "data": {
               "reachable_entity": "PC erreichbar",
               "wake_entity": "Einschalten mit"
@@ -250,39 +250,39 @@
   "entity": {
     "switch": {
       "pc": {
-        "name": "Büro PC"
+        "name": "PC"
       },
       "auto_off_enabled": {
         "name": "PC automatisch ausschalten"
       },
       "woken_by_automation": {
-        "name": "Büro-PC von Automation geweckt"
+        "name": "Von Automation geweckt"
       },
       "auto_install_purchases": {
-        "name": "Steam Neukäufe automatisch laden"
+        "name": "Neukäufe automatisch installieren"
       }
     },
     "binary_sensor": {
       "safe_to_shut_down": {
-        "name": "Büro-PC sicher zum Abschalten"
+        "name": "Sicher zum Abschalten"
       },
       "steam_busy": {
-        "name": "Steam laedt wirklich"
+        "name": "Steam beschäftigt"
       },
       "plugin_busy": {
-        "name": "Büro-PC durch Erweiterung belegt"
+        "name": "Durch Erweiterung belegt"
       }
     },
     "sensor": {
       "updates": {
-        "name": "Steam Updates",
+        "name": "Steam-Updates",
         "unit_of_measurement": "Spiele"
       },
       "last_answer": {
-        "name": "Steam letzte Antwort"
+        "name": "Letzte Steam-Antwort"
       },
       "query": {
-        "name": "Steam Abfrage",
+        "name": "Steam-Abfrage",
         "state": {
           "ok": "ok",
           "stale": "gestört",
@@ -290,11 +290,11 @@
         }
       },
       "not_installed": {
-        "name": "Steam nicht installiert",
+        "name": "Nicht installierte Spiele",
         "unit_of_measurement": "Spiele"
       },
       "download_progress": {
-        "name": "Steam Download Fortschritt"
+        "name": "Download-Fortschritt"
       }
     }
   }

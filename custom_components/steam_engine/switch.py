@@ -1,7 +1,4 @@
-"""Switches: the PC, auto off, wake flag and new purchases.
-
-On the first start the three stored switches take over the value of the former helper they replace.
-"""
+"""Switches: the PC, auto off, wake flag and new purchases."""
 
 from __future__ import annotations
 
@@ -19,9 +16,6 @@ from .const import (
     ENTITY_AUTO_OFF_ENABLED,
     ENTITY_PC,
     ENTITY_WOKEN_BY_AUTOMATION,
-    LEGACY_AUTO_INSTALL_PURCHASES,
-    LEGACY_AUTO_OFF_ENABLED,
-    LEGACY_WOKEN_BY_AUTOMATION,
 )
 from .pc_power import PcPower
 
@@ -32,33 +26,15 @@ async def async_setup_entry(
     async_add_entities(
         [
             PcSwitch(entry, entry.runtime_data.power),
-            StoredSwitch(
-                entry,
-                "auto_off_enabled",
-                ENTITY_AUTO_OFF_ENABLED,
-                LEGACY_AUTO_OFF_ENABLED,
-                "mdi:power-sleep",
-            ),
-            StoredSwitch(
-                entry,
-                "woken_by_automation",
-                ENTITY_WOKEN_BY_AUTOMATION,
-                LEGACY_WOKEN_BY_AUTOMATION,
-                "mdi:alarm",
-            ),
-            StoredSwitch(
-                entry,
-                "auto_install_purchases",
-                ENTITY_AUTO_INSTALL_PURCHASES,
-                LEGACY_AUTO_INSTALL_PURCHASES,
-                "mdi:cart-arrow-down",
-            ),
+            StoredSwitch(entry, "auto_off_enabled", ENTITY_AUTO_OFF_ENABLED, "mdi:power-sleep"),
+            StoredSwitch(entry, "woken_by_automation", ENTITY_WOKEN_BY_AUTOMATION, "mdi:alarm"),
+            StoredSwitch(entry, "auto_install_purchases", ENTITY_AUTO_INSTALL_PURCHASES, "mdi:cart-arrow-down"),
         ]
     )
 
 
 class PcSwitch(SwitchEntity):
-    """The office PC: on while reachable or the agent reports. On wakes it (without the wake flag),
+    """The PC: on while reachable or the agent reports. On wakes it (without the wake flag),
     off shuts it down unless Steam downloads or a plugin keeps it busy (then a push)."""
 
     _attr_should_poll = False
@@ -90,7 +66,7 @@ class PcSwitch(SwitchEntity):
 
 
 class StoredSwitch(SwitchEntity, RestoreEntity):
-    """A plain on/off setting that survives restarts; on the first start it takes over the former helper.
+    """A plain on/off setting that survives restarts; it starts off on the very first start.
 
     - auto_install_purchases: games bought on Steam are installed at once (read by steam_owned.py)
     - auto_off_enabled: main switch for auto off, idle prompt and reminder (pc_power.py)
@@ -100,10 +76,9 @@ class StoredSwitch(SwitchEntity, RestoreEntity):
     _attr_should_poll = False
     _attr_has_entity_name = True
 
-    def __init__(self, entry: ConfigEntry, key: str, entity_id: str, legacy: str, icon: str) -> None:
+    def __init__(self, entry: ConfigEntry, key: str, entity_id: str, icon: str) -> None:
         self._attr_unique_id = f"{entry.entry_id}_{key}"
         self.entity_id = entity_id
-        self._legacy = legacy
         self._attr_translation_key = key
         self._attr_icon = icon
         self._attr_is_on = False
@@ -112,10 +87,6 @@ class StoredSwitch(SwitchEntity, RestoreEntity):
         last = await self.async_get_last_state()
         if last is not None:
             self._attr_is_on = last.state == STATE_ON
-        else:
-            # First start: take over the former helper
-            legacy = self.hass.states.get(self._legacy)
-            self._attr_is_on = legacy is not None and legacy.state == STATE_ON
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         self._attr_is_on = True

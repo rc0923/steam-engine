@@ -7,7 +7,7 @@ from datetime import timedelta
 DOMAIN = "steam_engine"
 
 # Entity IDs this integration creates its entities with. An entity that already exists
-# keeps the entity ID it has in the registry (older setups have German ones), so the logic looks its
+# keeps the entity ID it has in the registry (e.g. renamed by the user), so the logic looks its
 # own entities up by unique ID (own_entities.py). The agent's entities are found by unique ID too
 # (agent_entities.py).
 ENTITY_PC = "switch.steam_engine_pc"
@@ -23,20 +23,8 @@ QUERY_SENSOR_ENTITY_ID = "sensor.steam_engine_query"
 NOT_INSTALLED_SENSOR_ENTITY_ID = "sensor.steam_engine_not_installed"
 ENTITY_DOWNLOAD_PROGRESS = "sensor.steam_engine_download_progress"
 
-# Former helpers of the original YAML setup; read once on the first start to take over their values.
-LEGACY_AUTO_OFF_ENABLED = "input_boolean.pc_automatisch_ausschalten"
-LEGACY_WOKEN_BY_AUTOMATION = "input_boolean.buro_pc_von_automation_geweckt"
-LEGACY_AUTO_INSTALL_PURCHASES = "input_boolean.steam_neukaeufe_automatisch_laden"
-LEGACY_PC_REACHABLE = "binary_sensor.buero_pc_erreichbar"
-LEGACY_WAKE_ENTITY = "button.buero_pc_einschalten"
-LEGACY_JOB = "input_text.steam_auftrag"
-LEGACY_QUEUE = "input_text.steam_warteschlange"
-LEGACY_REPORTED = "input_text.steam_gemeldet"
-LEGACY_AUTO_UPDATE = "input_text.steam_auto_update"
-
-# Labels that plugins give their entities while they need the PC: "PC busy" (pc_busy); the German
-# "PC beschäftigt" (pc_beschaftigt) of older setups counts too
-LABELS_PC_BUSY = ("pc_busy", "pc_beschaftigt")
+# Label that plugins give their entities while they need the PC: "PC busy" (label ID pc_busy)
+LABEL_PC_BUSY = "pc_busy"
 # Buttons of the PC pushes (mobile_app_notification_action)
 ACTION_PC_SHUTDOWN = "STEAM_ENGINE_PC_SHUTDOWN"
 ACTION_AUTO_OFF_ON = "STEAM_ENGINE_AUTO_OFF_ON"

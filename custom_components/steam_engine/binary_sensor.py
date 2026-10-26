@@ -90,8 +90,7 @@ class SteamBusySensor(BinarySensorEntity, RestoreEntity):
 
     async def async_added_to_hass(self) -> None:
         last = await self.async_get_last_state()
-        # letzter_fortschritt: name in older versions
-        restored = last.attributes.get("last_progress") or last.attributes.get("letzter_fortschritt") if last else None
+        restored = last.attributes.get("last_progress") if last else None
         if restored:
             self._progress.restore(dt_util.parse_datetime(str(restored)))
         self.async_on_remove(self._progress.async_add_listener(self._on_update))

@@ -420,7 +420,7 @@ class PcPower:
         if reachable is None or reachable.state != "off" or flag is None or flag.state != "on":
             return
         # Only if the flag was set before the PC went off. A new wake within the two minutes
-        # (flag set afterwards) keeps it (incident 2026-10-14 16:04).
+        # (flag set afterwards) keeps it.
         if flag.last_changed < reachable.last_changed:
             self._clear_woken("PC is off")
 

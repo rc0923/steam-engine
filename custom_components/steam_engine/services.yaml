@@ -33,21 +33,21 @@ install:
   fields:
     appid:
       required: true
-      example: "648800"
+      example: "440"
       selector:
         text:
 uninstall:
   fields:
     appid:
       required: true
-      example: "648800"
+      example: "440"
       selector:
         text:
 set_auto_update:
   fields:
     appid:
       required: true
-      example: "648800"
+      example: "440"
       selector:
         text:
     enabled:

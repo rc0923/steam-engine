@@ -35,6 +35,7 @@ from .const import (
     DEPOTS_TOPIC,
     SECTION_STEAM,
 )
+from .texts import Texts
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -63,6 +64,7 @@ class SteamUpdates:
         self, hass: HomeAssistant, options: dict[str, dict], agent: AgentEntities, own: OwnEntities
     ) -> None:
         self.hass = hass
+        self.tx = Texts(hass)
         self.agent = agent
         self.own = own
         self.every_hours: int = options[SECTION_STEAM][CONF_CHECK_EVERY_HOURS]
@@ -275,7 +277,11 @@ class SteamUpdates:
                         sorted(f"{d}:{manifests[d]}" for d in depots if d in manifests)
                     )
                 outdated.append(
-                    {"appid": appid, "name": game.get("name") or f"Spiel {appid}", "size_mb": _as_int(game.get("size_mb"))}
+                    {
+                        "appid": appid,
+                        "name": game.get("name") or self.tx("game_fallback", appid=appid),
+                        "size_mb": _as_int(game.get("size_mb")),
+                    }
                 )
         _LOGGER.info("Update check: %s of %s answered, %s outdated", answered, len(library), len(outdated))
         return sorted(outdated, key=lambda g: g["name"])

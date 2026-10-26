@@ -40,7 +40,7 @@ _LOGGER = logging.getLogger(__name__)
 TAG_PROGRESS = "steam_engine_progress"  # also replaces the push about new updates
 TAG_STALLED = "steam_engine_stalled"  # shared by the stalled and the aborted push, one replaces the other
 DONE = protocol.FINISHED
-LOADING = (protocol.DOWNLOADING, protocol.STARTED)
+DOWNLOAD_STATES = (protocol.DOWNLOADING, protocol.STARTED)
 NOT_FROM = (STATE_UNKNOWN, STATE_UNAVAILABLE)  # HA reads the retained status again after a restart
 STALL_TICK = timedelta(minutes=10)
 STALL_REPEAT = timedelta(minutes=30)
@@ -392,7 +392,7 @@ class SteamNotify:
     def _on_stall_tick(self, _now: datetime) -> None:
         pc = self.hass.states.get(self.own.pc)
         status = self.hass.states.get(self.agent.install_status)
-        if pc is None or pc.state != "on" or status is None or status.state not in LOADING:
+        if pc is None or pc.state != "on" or status is None or status.state not in DOWNLOAD_STATES:
             return
         stalled = self.progress.stalled_seconds()
         if stalled is None:
@@ -466,8 +466,8 @@ class SteamNotify:
 
     @callback
     def _on_push_action(self, event: Event) -> None:
-        """Buttons of the pushes: "Alle installieren" of the update push; those of the
-        "zu wenig Speicher" push (first ask, only "Ja, loeschen" uninstalls)."""
+        """Buttons of the pushes: "Install all" of the update push; those of the
+        "not enough space" push (the first one asks, only "Yes, delete" uninstalls)."""
         action = str(event.data.get("action") or "")
         if action == ACTION_INSTALL_ALL:
             self.hass.async_create_task(self._install_all())
@@ -531,7 +531,8 @@ class SteamNotify:
             return None
         if agent is not None and agent.state not in NOT_FROM:
             return None
-        # Like the former triggers "PC on for 10 min" or "agent unavailable for 10 min"
+        # Counted from whichever came first, PC on or agent unavailable, so either one lasting
+        # 10 min is enough
         return min(pc.last_changed, agent.last_changed) if agent is not None else pc.last_changed
 
     @callback
@@ -565,7 +566,7 @@ class SteamNotify:
     @callback
     def _on_check_done(self, _event: Event) -> None:
         if self._reporting_updates:
-            return  # like the former automation (mode single)
+            return  # one report at a time; a check that ends meanwhile is left to the next one
         self.hass.async_create_background_task(self._report_updates(), "steam_engine report updates")
 
     async def _report_updates(self) -> None:

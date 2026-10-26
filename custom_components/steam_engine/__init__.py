@@ -21,15 +21,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.start import async_at_started
 
 from .agent_entities import resolve_agent_entities
-from .const import (
-    CONF_REACHABLE_ENTITY,
-    CONF_WAKE_ENTITY,
-    DOMAIN,
-    LEGACY_PC_REACHABLE,
-    LEGACY_WAKE_ENTITY,
-    SECTION_PC,
-    merged_options,
-)
+from .const import DOMAIN, merged_options
 from .own_entities import OwnEntities
 from .pc_power import PcPower
 from .plugin_busy import PluginBusy
@@ -89,19 +81,7 @@ class SteamEngineData:
 type SteamEngineConfigEntry = ConfigEntry[SteamEngineData]
 
 
-def _take_over_pc_entities(hass: HomeAssistant, entry: SteamEngineConfigEntry) -> None:
-    """Older versions had fixed PC entities; take them over once into the options."""
-    if SECTION_PC in entry.options:
-        return
-    pc = {
-        CONF_REACHABLE_ENTITY: LEGACY_PC_REACHABLE if hass.states.get(LEGACY_PC_REACHABLE) else "",
-        CONF_WAKE_ENTITY: LEGACY_WAKE_ENTITY if hass.states.get(LEGACY_WAKE_ENTITY) else "",
-    }
-    hass.config_entries.async_update_entry(entry, options={**entry.options, SECTION_PC: pc})
-
-
 async def async_setup_entry(hass: HomeAssistant, entry: SteamEngineConfigEntry) -> bool:
-    _take_over_pc_entities(hass, entry)
     options = merged_options(dict(entry.options))
     agent = resolve_agent_entities(hass)
     own = OwnEntities(hass, entry.entry_id)
@@ -164,8 +144,8 @@ def _register_services(hass: HomeAssistant, entry: SteamEngineConfigEntry, data:
         max_wait = timedelta(hours=call.data["max_wait_hours"])
         if call.return_response:
             return await power.async_shutdown_when_idle(max_wait)
-        # Without a response the caller does not wait (e.g. the backup plugin, whose own
-        # "PC busy" label would otherwise block the shutdown until the timeout).
+        # Without a response the caller does not wait (e.g. a plugin such as a backup script, whose
+        # own "PC busy" label would otherwise block the shutdown until the timeout).
         entry.async_create_background_task(
             hass, power.async_shutdown_when_idle(max_wait), "steam_engine pc_shutdown_when_idle"
         )

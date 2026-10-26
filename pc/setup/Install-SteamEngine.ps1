@@ -16,32 +16,28 @@ Layout on the PC (%LOCALAPPDATA%\SteamEngine):
 
 What it does:
   1. Checks for Windows PowerShell 5.1 and the Steam client.
-  2. Moves an installation of version 0.1 (folders SteamAgent, SteamAuftrag, SteamBibliothekReport,
-     tasks SteamAgent and SteamBibliothekReport, erweiterungen.psd1) to the layout above.
-  3. Copies the scripts from this repository.
-  4. Creates settings.psd1 (MQTT address, library, install method) and mqtt_credentials.txt, only if
+  2. Copies the scripts from this repository.
+  3. Creates settings.psd1 (MQTT address, library, install method) and mqtt_credentials.txt, only if
      they are missing or -New is given (the MQTT login also with -MqttLogin). Passwords are asked for
      hidden and never printed. The MQTT password is stored encrypted with DPAPI, readable only for
      this Windows user on this PC; a password in plain text (older versions, or written by hand) is
      encrypted on every run, also with -Update.
-  5. Only with -InstallMethod steamcmd (or InstallMethod = 'steamcmd' in settings.psd1): downloads
+  4. Only with -InstallMethod steamcmd (or InstallMethod = 'steamcmd' in settings.psd1): downloads
      SteamCMD if it is missing and guides through the first login (Steam Guard). The default method
      'client' lets the Steam client install the games and needs neither.
-  6. Creates the scheduled task "Steam Engine Agent" (at logon, without a window) if it is missing or
+  5. Creates the scheduled task "Steam Engine Agent" (at logon, without a window) if it is missing or
      on a new setup, and removes the task "Steam Engine Library" of 0.2 (the agent starts the library
      report itself now). With -LockAtLogon on the task "Steam Engine Lock": it locks the screen right
      after an autologon at the PC itself (Steam and the agent keep running), so a woken PC does not
      stand open; -LockAtLogon off removes it.
-  7. Restarts the agent; it sends the library about a minute later.
-  8. Clears the retained messages of the old German topics (version 0.1).
-Plugins (ESPHome, backup) bring their own parts; their entries in agent\plugins.psd1 stay.
+  6. Restarts the agent; it sends the library about a minute later.
+Plugins (e.g. a backup script) bring their own parts; their entries in agent\plugins.psd1 stay.
 For the PC to start without anyone logging in after a wake-up, it needs autologon (see the note at the end).
-The switches of 0.1 still work: -Aktualisieren = -Update, -Neu = -New.
 ASCII only in this file (Windows PowerShell 5.1 reads .ps1 without BOM as ANSI).
 #>
 param(
-    [Alias('Aktualisieren')][switch]$Update,
-    [Alias('Neu')][switch]$New,
+    [switch]$Update,
+    [switch]$New,
     [switch]$MqttLogin,
     [ValidateSet('on', 'off')][string]$LockAtLogon,
     [string]$MqttHost,
@@ -60,14 +56,8 @@ $cfgFile    = Join-Path $root 'settings.psd1'
 $credFile   = Join-Path $root 'mqtt_credentials.txt'
 $loginFile  = Join-Path $dirJobs 'steam_login.txt'
 $taskAgent   = 'Steam Engine Agent'
-$taskLibrary = 'Steam Engine Library'   # until 0.2; removed in step 6, the agent starts the report
+$taskLibrary = 'Steam Engine Library'   # until 0.2; removed in step 5, the agent starts the report
 $taskLock    = 'Steam Engine Lock'
-# Version 0.1: folders, tasks and retained topics with German names
-$oldAgent   = Join-Path $env:LOCALAPPDATA 'SteamAgent'
-$oldJobs    = Join-Path $env:LOCALAPPDATA 'SteamAuftrag'
-$oldReport  = Join-Path $env:LOCALAPPDATA 'SteamBibliothekReport'
-$oldTasks   = @('SteamAgent', 'SteamBibliothekReport')
-$oldTopics  = @('steam/installation', 'steam/bibliothek', 'steam/verlauf')
 
 function Step($text) { Write-Host ''; Write-Host "== $text" -ForegroundColor Cyan }
 function Info($text) { Write-Host "   $text" }
@@ -141,42 +131,7 @@ foreach ($c in $copies) {
     if (-not (Test-Path (Join-Path $repoPc $c[0]))) { throw "Source missing: $(Join-Path $repoPc $c[0]). Start the script from the repository folder pc\setup." }
 }
 
-# --- 2. Move an installation of 0.1 ---------------------------------------------------------
-$moved = $false
-if ((Test-Path $oldAgent) -or (Test-Path $oldJobs) -or (Test-Path $oldReport)) {
-    Step 'Move the installation of version 0.1'
-    $lock = Join-Path $oldJobs 'install.lock'
-    if (Test-Path $lock) {
-        $lockPid = (Get-Content $lock -Raw).Trim()
-        if ($lockPid -match '^\d+$' -and (Get-Process -Id ([int]$lockPid) -ErrorAction SilentlyContinue)) {
-            throw 'A Steam job is running (install.lock). Please try again when it is done.'
-        }
-    }
-    foreach ($pair in @(@($oldAgent, $dirAgent), @($oldJobs, $dirJobs), @($oldReport, $dirLibrary))) {
-        if ((Test-Path $pair[0]) -and (Test-Path $pair[1])) { throw "Both $($pair[0]) and $($pair[1]) exist; please merge them by hand." }
-    }
-    foreach ($t in $oldTasks) { Stop-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue }
-    Stop-Agent
-    Start-Sleep 2
-    New-Item -ItemType Directory -Force $root | Out-Null
-    foreach ($pair in @(@($oldAgent, $dirAgent), @($oldJobs, $dirJobs), @($oldReport, $dirLibrary))) {
-        if (-not (Test-Path $pair[0])) { continue }
-        Move-Item $pair[0] $pair[1]
-        Info "$($pair[0]) -> $($pair[1])"
-    }
-    # After the move, so the backup lands in the moved agent folder
-    foreach ($t in $oldTasks) {
-        if (Save-TaskDefinition $t) { Unregister-ScheduledTask -TaskName $t -Confirm:$false; Info "Old task $t removed (definition saved)." }
-    }
-    # Shared files from the old report folder to the root
-    foreach ($pair in @(@('steam-engine.local.psd1', 'settings.psd1'), @('mqtt_credentials.txt', 'mqtt_credentials.txt'), @('mqtt_publish.ps1', 'mqtt_publish.ps1'))) {
-        $from = Join-Path $dirLibrary $pair[0]
-        if (Test-Path $from) { Move-Item $from (Join-Path $root $pair[1]) -Force; Info "$($pair[0]) -> SteamEngine\$($pair[1])" }
-    }
-    $moved = $true
-}
-
-# --- 3. Copy scripts ------------------------------------------------------------------
+# --- 2. Copy scripts ------------------------------------------------------------------
 Step 'Copy scripts'
 foreach ($d in $root, $dirAgent, $dirJobs, $dirLibrary) { New-Item -ItemType Directory -Force $d | Out-Null }
 foreach ($c in $copies) {
@@ -186,24 +141,6 @@ foreach ($c in $copies) {
     if (Test-Path $target) { Copy-Item $target ($target + '.bak_' + (Get-Date -Format 'yyyyMMdd_HHmmss')) }
     Copy-Item $source $target -Force
     Info "$(Split-Path $target -Leaf): updated"
-}
-# Plugin file of 0.1 (erweiterungen.psd1 with German keys) -> plugins.psd1
-$oldPlugins = Join-Path $dirAgent 'erweiterungen.psd1'
-$newPlugins = Join-Path $dirAgent 'plugins.psd1'
-if ((Test-Path $oldPlugins) -and -not (Test-Path $newPlugins)) {
-    $p = Import-PowerShellDataFile $oldPlugins
-    $lines = @('# Plugins of the Steam agent (converted from erweiterungen.psd1 by Install-SteamEngine.ps1).', '@{', '    Commands = @{')
-    foreach ($k in @($p.Befehle.Keys)) { $lines += "        $k = '$($p.Befehle[$k])'" }
-    $lines += '    }', '    Busy = @{'
-    foreach ($k in @($p.Belegt.Keys)) {
-        $procs = (@($p.Belegt[$k].Prozesse) | ForEach-Object { "'$_'" }) -join ', '
-        $after = if ($p.Belegt[$k].NachlaufSek) { [int]$p.Belegt[$k].NachlaufSek } else { 0 }
-        $lines += "        $k = @{ Processes = @($procs); AfterSec = $after }"
-    }
-    $lines += '    }', '}'
-    $lines | Set-Content $newPlugins -Encoding ascii
-    Move-Item $oldPlugins ($oldPlugins + '.bak_' + (Get-Date -Format 'yyyyMMdd_HHmmss'))
-    Info 'erweiterungen.psd1 converted to plugins.psd1 (old file kept as .bak).'
 }
 
 # An explicit -InstallMethod also changes an existing settings.psd1 (with -Update too)
@@ -255,7 +192,7 @@ if ((Test-Path $cfgFile) -and -not $New -and $PSBoundParameters.ContainsKey('Ins
 }
 
 if (-not $Update) {
-    # --- 4. Settings and credentials ----------------------------------------------------
+    # --- 3. Settings and credentials ----------------------------------------------------
     Step 'Settings'
     if ((Test-Path $cfgFile) -and -not $New) {
         Info "settings.psd1 exists, kept (use -New to create it again)."
@@ -312,9 +249,9 @@ if (-not $Update) {
 
 }
 
-# --- 4b. MQTT login (also with -Update: a password in plain text gets encrypted) ---------------
+# --- 3b. MQTT login (also with -Update: a password in plain text gets encrypted) ---------------
 Step 'MQTT login'
-# The shared file was copied in step 3; it reads and writes mqtt_credentials.txt
+# The shared file was copied in step 2; it reads and writes mqtt_credentials.txt
 . (Join-Path $root 'mqtt_publish.ps1')
 $current = Get-MqttCredentials $credFile
 if ($New -or $MqttLogin -or (-not $Update -and -not (Test-Path $credFile))) {
@@ -341,7 +278,7 @@ if ($New -or $MqttLogin -or (-not $Update -and -not (Test-Path $credFile))) {
 $current = $null
 
 if (-not $Update) {
-    # --- 5. SteamCMD (only for InstallMethod 'steamcmd') -----------------------------------
+    # --- 4. SteamCMD (only for InstallMethod 'steamcmd') -----------------------------------
     Step 'SteamCMD'
     $cfgNow = $null
     try { $cfgNow = Import-PowerShellDataFile $cfgFile } catch { }
@@ -381,12 +318,12 @@ if (-not $Update) {
     }
 }
 
-# --- 6. Scheduled task -------------------------------------------------------------------
-if (-not $Update -or $moved -or -not (Get-ScheduledTask -TaskName $taskAgent -ErrorAction SilentlyContinue)) {
+# --- 5. Scheduled task -------------------------------------------------------------------
+if (-not $Update -or -not (Get-ScheduledTask -TaskName $taskAgent -ErrorAction SilentlyContinue)) {
     Step 'Scheduled task'
     Register-Task $taskAgent (Join-Path $dirAgent 'steam-agent.ps1') 'PT1M' 'PT0S'
 }
-# Until 0.2 the library report had a task of its own; the agent copied in step 3 starts it now
+# Until 0.2 the library report had a task of its own; the agent copied in step 2 starts it now
 if (Get-ScheduledTask -TaskName $taskLibrary -ErrorAction SilentlyContinue) {
     Step 'Remove the task of the library report'
     Stop-ScheduledTask -TaskName $taskLibrary -ErrorAction SilentlyContinue
@@ -404,7 +341,7 @@ if ($LockAtLogon -eq 'on') {
     Info "Task $taskLock removed."
 }
 
-# --- 7. Restart the agent ------------------------------------------------------------------
+# --- 6. Restart the agent ------------------------------------------------------------------
 Step 'Restart the Steam agent'
 Stop-Agent
 Start-Sleep 2
@@ -414,27 +351,7 @@ $log = Join-Path $dirAgent 'steam-agent.log'
 if (Test-Path $log) { Get-Content $log -Tail 2 | ForEach-Object { Info ($_.Substring(0, [Math]::Min(240, $_.Length))) } }
 Info 'The agent sends the library in about a minute.'
 
-# --- 8. Clear the old topics of 0.1 ------------------------------------------------------
-Step 'Clear old topics'
-if (Test-Path $credFile) {
-    . (Join-Path $root 'mqtt_publish.ps1')
-    $cfg = Get-SteamEngineConfig
-    $cred = Get-MqttCredentials $credFile
-    if ($cred.Problem) { Warn "Old topics not cleared, MQTT login: $($cred.Problem)."; $oldTopics = @() }
-    foreach ($t in $oldTopics) {
-        try {
-            Publish-MqttRetained -BrokerHost $cfg.MqttHost -Port $cfg.MqttPort -ClientId ('steam-engine-setup-' + $env:COMPUTERNAME) `
-                -Username $cred.Username -Password $cred.Password -Topic $t -PayloadBytes ([byte[]]@()) -Qos 1 -Retain $true
-            Info "$t cleared."
-        } catch { Warn "$t not cleared: $($_.Exception.Message)" }
-    }
-}
-
 Step 'Done'
-if ($moved) {
-    Warn 'Moved from version 0.1: plugin scripts outside of this repository that use the old folders'
-    Warn '(e.g. SteamBibliothekReport\mqtt_publish.ps1) need the new paths in %LOCALAPPDATA%\SteamEngine.'
-}
 if (-not $Update) {
     $w = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' -ErrorAction SilentlyContinue
     if ($w.AutoAdminLogon -ne '1') {

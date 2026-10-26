@@ -25,14 +25,14 @@ $uninstallScript = Join-Path $seRoot 'jobs\uninstall.ps1'
 # Manifests install.ps1 could not take back yet (see Add-PendingCleanup there)
 $pendingCleanupFile = Join-Path $seRoot 'jobs\pending_manifest_cleanup.txt'
 $intervalSec     = 20
-# Library report: a minute after the agent's start, then every 30 minutes (until 0.2 a scheduled task
-# of its own did that); one still running after 5 minutes hangs and is stopped (checked every round)
+# Library report: a minute after the agent's start, then every 30 minutes; one still running after
+# 5 minutes hangs and is stopped (checked every round)
 $reportFirstSec  = 60
 $reportEverySec  = 1800
 $reportMaxSec    = 300
 # Plugins: a local file next to the agent, not in the repository, e.g.
-# @{ Commands = @{ esphome_update = 'C:\ESPHome\update.ps1' }
-#    Busy     = @{ esphome = @{ Processes = @('esphome','cc1plus','ninja'); AfterSec = 120 } } }
+# @{ Commands = @{ my_backup = 'C:\Scripts\backup.ps1' }
+#    Busy     = @{ my_backup = @{ Processes = @('robocopy'); AfterSec = 60 } } }
 # Commands: a button in HA sends 'run:<name>' and starts the script. Busy: a sensor per entry, on while
 # one of the processes runs (plus AfterSec); give it the label "PC busy" in HA.
 $pluginsFile = Join-Path $PSScriptRoot 'plugins.psd1'
@@ -443,8 +443,13 @@ function Wait-Commands([int]$seconds) {
 }
 
 function Send-Discovery {
-    # The unique IDs are the ones of 0.1 (German), so existing entities keep their entity IDs.
+    # The unique IDs (and with them the discovery topics) are frozen legacy IDs and must never change:
+    # Home Assistant knows each entity by its unique ID, a new one orphans the entity together with its
+    # history, area and labels. The integration finds the entities by these IDs (agent_entities.py).
+    # default_entity_id (HA 2025.10 or newer) only names entities new to Home Assistant; existing ones
+    # keep their entity ID.
     $device = [ordered]@{ identifiers = @('steam_pc'); name = 'Steam PC'; manufacturer = 'Steam Engine' }
+    # key: the state field, also the end of the default entity ID (binary_sensor.steam_pc_<key>)
     $sensors = @(
         @{ uid = 'steam_laedt';  key = 'steam_downloading'; name = 'Steam downloading'; icon = 'mdi:download';        attrs = '{{ {"appids": value_json.downloading_appids} | tojson }}' },
         @{ uid = 'steam_laeuft'; key = 'steam_running';     name = 'Steam running';     icon = 'mdi:steam';           attrs = $null },
@@ -452,17 +457,17 @@ function Send-Discovery {
     )
     foreach ($s in $sensors) {
         $cfg = [ordered]@{
-            name           = $s.name
-            unique_id      = 'steam_agent_' + $s.uid
-            object_id      = 'steam_agent_' + $s.uid
-            state_topic    = $stateTopic
-            value_template = '{{ value_json.' + $s.key + ' }}'
-            payload_on     = 'ON'
-            payload_off    = 'OFF'
-            device_class   = 'running'
-            icon           = $s.icon
-            expire_after   = $expireSec
-            device         = $device
+            name              = $s.name
+            unique_id         = 'steam_agent_' + $s.uid
+            default_entity_id = 'binary_sensor.steam_pc_' + $s.key
+            state_topic       = $stateTopic
+            value_template    = '{{ value_json.' + $s.key + ' }}'
+            payload_on        = 'ON'
+            payload_off       = 'OFF'
+            device_class      = 'running'
+            icon              = $s.icon
+            expire_after      = $expireSec
+            device            = $device
         }
         if ($s.attrs) {
             $cfg['json_attributes_topic'] = $stateTopic
@@ -474,7 +479,7 @@ function Send-Discovery {
     $cfg = [ordered]@{
         name                     = 'Steam library free space'
         unique_id                = 'steam_agent_bibliothek_frei'
-        object_id                = 'steam_agent_bibliothek_frei'
+        default_entity_id        = 'sensor.steam_pc_library_free'
         state_topic              = $stateTopic
         value_template           = '{{ value_json.free_gb }}'
         unit_of_measurement      = 'GB'
@@ -489,21 +494,21 @@ function Send-Discovery {
     Send-Mqtt 'homeassistant/sensor/steam_agent_bibliothek_frei/config' $cfg $true
     # Telemetry is sent every round, hence the short expire_after
     $cfg = [ordered]@{
-        name           = 'Last input'
-        unique_id      = 'steam_agent_zuletzt_aktiv'
-        object_id      = 'steam_agent_zuletzt_aktiv'
-        state_topic    = $telemetryTopic
-        value_template = '{{ value_json.last_input }}'
-        device_class   = 'timestamp'
-        icon           = 'mdi:clock-time-three-outline'
-        expire_after   = $telemetryExpireSec
-        device         = $device
+        name              = 'Last input'
+        unique_id         = 'steam_agent_zuletzt_aktiv'
+        default_entity_id = 'sensor.steam_pc_last_input'
+        state_topic       = $telemetryTopic
+        value_template    = '{{ value_json.last_input }}'
+        device_class      = 'timestamp'
+        icon              = 'mdi:clock-time-three-outline'
+        expire_after      = $telemetryExpireSec
+        device            = $device
     }
     Send-Mqtt 'homeassistant/sensor/steam_agent_zuletzt_aktiv/config' $cfg $true
     $cfg = [ordered]@{
         name                     = 'Network throughput'
         unique_id                = 'steam_agent_netzwerk'
-        object_id                = 'steam_agent_netzwerk'
+        default_entity_id        = 'sensor.steam_pc_network'
         state_topic              = $telemetryTopic
         value_template           = '{{ value_json.network_bytes_s if value_json.network_bytes_s is not none else 0 }}'
         unit_of_measurement      = 'B/s'
@@ -516,12 +521,11 @@ function Send-Discovery {
         device                   = $device
     }
     Send-Mqtt 'homeassistant/sensor/steam_agent_netzwerk/config' $cfg $true
-    # Library and history from report.ps1 (retained). Until 0.1 they were announced by nothing in
-    # this repository, so they only existed from an older retained message.
+    # Library and history from report.ps1 (retained), which only sends the states
     $cfg = [ordered]@{
         name                     = 'Steam library'
         unique_id                = 'steam_bibliothek'
-        object_id                = 'steam_bibliothek'
+        default_entity_id        = 'sensor.steam_pc_library'
         state_topic              = $libraryTopic
         value_template           = '{{ value_json.count }}'
         unit_of_measurement      = 'games'
@@ -534,7 +538,7 @@ function Send-Discovery {
     $cfg = [ordered]@{
         name                     = 'Update history'
         unique_id                = 'steam_verlauf'
-        object_id                = 'steam_verlauf'
+        default_entity_id        = 'sensor.steam_pc_history'
         state_topic              = $historyTopic
         value_template           = '{{ value_json.latest }}'
         device_class             = 'timestamp'
@@ -548,7 +552,7 @@ function Send-Discovery {
     $cfg = [ordered]@{
         name                  = 'Steam job'
         unique_id             = 'steam_installation_status'
-        object_id             = 'steam_installation_status'
+        default_entity_id     = 'sensor.steam_pc_install_status'
         state_topic           = $jobTopic
         value_template        = '{{ value_json.state }}'
         json_attributes_topic = $jobTopic
@@ -556,7 +560,8 @@ function Send-Discovery {
         device                = $device
     }
     Send-Mqtt 'homeassistant/sensor/steam_installation_status/config' $cfg $true
-    # PC buttons, available while the agent is online
+    # PC buttons, available while the agent is online (key: the command, also the end of the default
+    # entity ID button.steam_pc_<key>)
     foreach ($k in @(
             @{ uid = 'herunterfahren'; key = 'shutdown'; name = 'Shut down PC'; icon = 'mdi:power' },
             @{ uid = 'neustarten';     key = 'restart';  name = 'Restart PC';   icon = 'mdi:restart' },
@@ -564,7 +569,7 @@ function Send-Discovery {
         $cfg = [ordered]@{
             name                  = $k.name
             unique_id             = 'steam_agent_' + $k.uid
-            object_id             = 'steam_agent_' + $k.uid
+            default_entity_id     = 'button.steam_pc_' + $k.key
             command_topic         = $commandTopic
             payload_press         = $k.key
             availability_topic    = $statusTopic
@@ -577,15 +582,15 @@ function Send-Discovery {
     }
     # Agent reachable: online on connect, offline by the last will (PC off, agent crashed)
     $cfg = [ordered]@{
-        name         = 'Agent online'
-        unique_id    = 'steam_agent_online'
-        object_id    = 'steam_agent_online'
-        state_topic  = $statusTopic
-        payload_on   = 'online'
-        payload_off  = 'offline'
-        device_class = 'connectivity'
-        icon         = 'mdi:lan-connect'
-        device       = $device
+        name              = 'Agent online'
+        unique_id         = 'steam_agent_online'
+        default_entity_id = 'binary_sensor.steam_pc_agent_online'
+        state_topic       = $statusTopic
+        payload_on        = 'online'
+        payload_off       = 'offline'
+        device_class      = 'connectivity'
+        icon              = 'mdi:lan-connect'
+        device            = $device
     }
     Send-Mqtt 'homeassistant/binary_sensor/steam_agent_online/config' $cfg $true
     # Plugins: a button per command, a busy sensor per entry
@@ -594,7 +599,7 @@ function Send-Discovery {
         $cfg = [ordered]@{
             name                  = 'Run ' + $n
             unique_id             = 'steam_agent_cmd_' + $n
-            object_id             = 'steam_agent_cmd_' + $n
+            default_entity_id     = 'button.steam_pc_run_' + $n
             command_topic         = $commandTopic
             payload_press         = 'run:' + $n
             availability_topic    = $statusTopic
@@ -608,17 +613,17 @@ function Send-Discovery {
     foreach ($name in $script:plugins.Busy.Keys) {
         $n = $name.ToLower()
         $cfg = [ordered]@{
-            name           = 'Busy ' + $n
-            unique_id      = 'steam_agent_busy_' + $n
-            object_id      = 'steam_agent_busy_' + $n
-            state_topic    = $stateTopic
-            value_template = '{{ value_json.busy.' + $n + ' | default("OFF") }}'
-            payload_on     = 'ON'
-            payload_off    = 'OFF'
-            device_class   = 'running'
-            icon           = 'mdi:progress-wrench'
-            expire_after   = $expireSec
-            device         = $device
+            name              = 'Busy ' + $n
+            unique_id         = 'steam_agent_busy_' + $n
+            default_entity_id = 'binary_sensor.steam_pc_busy_' + $n
+            state_topic       = $stateTopic
+            value_template    = '{{ value_json.busy.' + $n + ' | default("OFF") }}'
+            payload_on        = 'ON'
+            payload_off       = 'OFF'
+            device_class      = 'running'
+            icon              = 'mdi:progress-wrench'
+            expire_after      = $expireSec
+            device            = $device
         }
         Send-Mqtt ('homeassistant/binary_sensor/steam_agent_busy_' + $n + '/config') $cfg $true
     }

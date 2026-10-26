@@ -4,12 +4,16 @@
 
 The Steam client installs the games now instead of SteamCMD, the update check also finds updates of
 single depots, and the PC side got smaller and safer: one scheduled task, the MQTT password
-encrypted, and optionally the screen locked after an autologon.
+encrypted, and optionally the screen locked after an autologon. New agent entities get English
+entity IDs, and the leftovers of the unreleased 0.1 are gone.
 
 ### Upgrading from 0.2.0
 
 1. Update the integration and restart Home Assistant. Until the PC runs 0.3 (step 2) and has sent its
-   first library report, the update check compares build IDs only, as before.
+   first library report, the update check compares build IDs only, as before. If entities of your
+   plugins carry the German label "PC beschäftigt" (label ID `pc_beschaftigt`), give them a new label
+   "PC busy" first (renaming the old label keeps its ID): 0.3 reads only `pc_busy`, so a running
+   plugin would no longer keep the PC on.
 2. Then update the PC with the scripts of this version:
    `powershell -ExecutionPolicy Bypass -File pc\setup\Install-SteamEngine.ps1 -Update`. This
    - switches to the Steam client as installer (a `settings.psd1` of 0.2 has no `InstallMethod`, and
@@ -85,11 +89,11 @@ Going back to 0.2.0, in this order:
 
 ### Update check
 
-- The update check also finds updates that change a single depot but keep the build ID (seen with
-  Battlefield 2042: Steam had such an update waiting for days while the check reported none). The
-  PC sends the installed depots with their manifest IDs on the new retained topic `steam/depots`
-  (cleared by `Uninstall-SteamEngine.ps1`), and the integration compares them with the public
-  manifests from api.steamcmd.net.
+- The update check also finds updates that change a single depot but keep the build ID (Steam can
+  keep such an update waiting for days, and the check used to report none). The PC sends the
+  installed depots with their manifest IDs on the new retained topic `steam/depots` (cleared by
+  `Uninstall-SteamEngine.ps1`), and the integration compares them with the public manifests from
+  api.steamcmd.net.
 - Automatic updates are sent at most twice per public state of a game (counted since Home Assistant
   or the integration was last started), so a game that the check keeps seeing as outdated after
   Steam reported it fine (e.g. a beta branch) is not updated again and again.
@@ -140,6 +144,46 @@ Going back to 0.2.0, in this order:
   with all quote characters doubled and reads it back, and copies the shared `mqtt_publish.ps1`
   first.
 
+### Entity IDs, names and texts
+
+- The agent and `install.ps1` announce their entities with `default_entity_id` instead of the
+  deprecated MQTT `object_id` (Home Assistant 2025.10 or newer; this integration needs 2026.3
+  anyway). Entities new to Home Assistant get English entity IDs such as `sensor.steam_pc_library`,
+  `binary_sensor.steam_pc_steam_downloading` and `button.steam_pc_shutdown` (all of them in the
+  README); entities that already exist keep their entity IDs. The discovery unique IDs and topics
+  stay as they are and are documented as frozen. Until the agent has run once, the integration
+  looks for its entities under these new entity IDs too.
+- The PC scripts connect with new MQTT client IDs: `<pc>-steam-job`, `<pc>-steam-uninstall`,
+  `<pc>-steam-library` (`-depots`, `-history`) and `<pc>-steam-job-check`. A broker that only lets
+  in known client IDs needs them.
+- German: "PC" instead of "Büro-PC" and other mixed wording in the pushes, umlauts fixed, and the
+  push "PC bleibt an" points to the shut down button of the PC. The German push channel of the PC is
+  now called "PC", so Android creates a new channel; set its sound and importance again. The German
+  entity names follow the English ones (e.g. "Steam beschäftigt", "Sicher zum Abschalten", "Nicht
+  installierte Spiele"); entity IDs do not change, dashboard cards without a name of their own show
+  the new names.
+- English: the settings section "Office PC" is now "PC".
+- An outdated game without a name is listed as "Game <appid>" in the language of Home Assistant
+  (it was always the German "Spiel <appid>").
+- The service examples use app ID 440. PROTOCOL.md lists only the current names, with a table of the
+  discovery unique IDs and default entity IDs.
+
+### Removed
+
+- The one-time takeover of the YAML setup of the unreleased 0.1 (its input_boolean and input_text
+  helpers for the switches and job lists, and fixed entities for "PC reachable" and waking the PC).
+  Updating from that setup is no longer supported, updating from 0.2.0 is not affected.
+  `input_boolean` is no longer an after-dependency.
+- The German label ID `pc_beschaftigt`: only the label "PC busy" (label ID `pc_busy`) keeps the PC
+  from shutting down (see *Upgrading from 0.2.0*).
+- Restoring the attributes `besitz` and `letzter_fortschritt` of versions before 0.2 after a restart.
+- `Install-SteamEngine.ps1` no longer moves an installation of 0.1 to the current layout and no
+  longer clears its MQTT topics; `Uninstall-SteamEngine.ps1` no longer removes its folders, tasks and
+  topics. `report.ps1` no longer reads history lines with the German keys of 0.1 and no longer
+  renames its history files.
+- The German switch aliases: use `-Update` and `-New` (`Install-SteamEngine.ps1`) and `-Yes`
+  (`Uninstall-SteamEngine.ps1`) instead of `-Aktualisieren`, `-Neu` and `-Ja`.
+
 ### Fixes
 
 - Two library reports at once (the one `install.ps1`/`uninstall.ps1` runs after a game and the one
@@ -151,6 +195,8 @@ Going back to 0.2.0, in this order:
   while a job is between two games.
 - The push "Steam Engine is not reporting" names the scheduled task "Steam Engine Agent" (it still
   said "SteamAgent", the name of 0.1).
+- Errors of the Steam Web API are logged without the request URL, so the API key and the SteamID no
+  longer end up in `home-assistant.log`.
 
 ## 0.2.0 – 2026-10-22
 
@@ -166,5 +212,4 @@ First public version.
 - Plugins: entities with the label "PC busy" keep the PC on; scripts listed in `plugins.psd1` can be
   started from Home Assistant.
 
-0.1 was the unreleased predecessor with German names; `Install-SteamEngine.ps1` moves such an
-installation to the layout of 0.2.
+0.1 was an unreleased predecessor.

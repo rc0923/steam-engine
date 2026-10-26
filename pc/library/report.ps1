@@ -8,7 +8,7 @@
 $ErrorActionPreference = 'Stop'
 
 $mqttTopic = 'steam/library'
-$mqttClientId = ($env:COMPUTERNAME.ToLower() + '-steam-bibliothek')
+$mqttClientId = ($env:COMPUTERNAME.ToLower() + '-steam-library')
 $seRoot = Join-Path $env:LOCALAPPDATA 'SteamEngine'
 $credFile = Join-Path $seRoot 'mqtt_credentials.txt'
 $logFile = Join-Path $PSScriptRoot 'report.log'
@@ -77,7 +77,7 @@ if (Test-Path $installLock) {
         if (-not $stillRunning) {
             $stateBody = [ordered]@{ state = 'aborted'; reason = 'The job was interrupted (PC off or script stopped). Start it again.' }
             $stateBytes = [System.Text.Encoding]::UTF8.GetBytes(($stateBody | ConvertTo-Json -Compress))
-            Publish-MqttRetained -BrokerHost $mqttHost -Port $mqttPort -ClientId ($env:COMPUTERNAME.ToLower() + '-steam-auftrag-check') `
+            Publish-MqttRetained -BrokerHost $mqttHost -Port $mqttPort -ClientId ($env:COMPUTERNAME.ToLower() + '-steam-job-check') `
                 -Username $mqttCreds.Username -Password $mqttCreds.Password -Topic 'steam/job' -PayloadBytes $stateBytes -Qos 1 -Retain $true
             Remove-Item $installLock -Force -ErrorAction SilentlyContinue
             "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')  Interrupted job found (lock file without a running install.ps1) - state 'aborted' sent." | Add-Content -Path (Join-Path $installDir 'install.log')
@@ -218,12 +218,6 @@ $historyFile   = Join-Path $PSScriptRoot 'history.jsonl'
 $historyShown  = 30
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
-# Files of 0.1 with German names: rename once (old lines are translated when read, see below)
-foreach ($pair in @(@('verlauf_stand.json', $stateFile), @('verlauf.jsonl', $historyFile))) {
-    $old = Join-Path $PSScriptRoot $pair[0]
-    if ((Test-Path $old) -and -not (Test-Path $pair[1])) { Move-Item $old $pair[1] }
-}
-
 function Get-HaOkTimes {
     $map = @{}
     $installLogFile = Join-Path $installDir 'install.log'
@@ -254,23 +248,6 @@ function New-HistoryEntry($haOk, [datetime]$time, $appid, $name, $kind, $oldBuil
         source    = $source
         old_build = [string]$oldBuild
         new_build = [string]$newBuild
-    }
-}
-
-function ConvertTo-HistoryEntry($line) {
-    # A line of history.jsonl; lines written by 0.1 have German keys and values
-    $e = $line | ConvertFrom-Json
-    if ($null -eq $e.zeit) { return $e }
-    $kinds = @{ installiert = 'installed'; aktualisiert = 'updated'; entfernt = 'removed' }
-    $kind = if ($kinds.ContainsKey([string]$e.art)) { $kinds[[string]$e.art] } else { [string]$e.art }
-    return [pscustomobject][ordered]@{
-        time      = $e.zeit
-        appid     = $e.appid
-        name      = $e.name
-        kind      = $kind
-        source    = ([string]$e.quelle).ToLower()
-        old_build = $e.alt
-        new_build = $e.neu
     }
 }
 
@@ -370,7 +347,7 @@ try {
     $all = @()
     if (Test-Path $historyFile) {
         $all = @([System.IO.File]::ReadAllLines($historyFile, [System.Text.Encoding]::UTF8) |
-            Where-Object { $_.Trim() } | ForEach-Object { ConvertTo-HistoryEntry $_ })
+            Where-Object { $_.Trim() } | ForEach-Object { $_ | ConvertFrom-Json })
     }
     $latest = @($all | Sort-Object { $_.time } -Descending | Select-Object -First $historyShown)
     $historyPayload = [ordered]@{
@@ -379,7 +356,7 @@ try {
         entries = $latest
     }
     $historyBytes = [System.Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $historyPayload -Depth 5 -Compress))
-    Publish-MqttRetained -BrokerHost $mqttHost -Port $mqttPort -ClientId ($mqttClientId + '-verlauf') `
+    Publish-MqttRetained -BrokerHost $mqttHost -Port $mqttPort -ClientId ($mqttClientId + '-history') `
         -Username $mqttCreds.Username -Password $mqttCreds.Password -Topic $historyTopic -PayloadBytes $historyBytes -Qos 1 -Retain $true
     if ($historyChanged) { Write-Log "OK: update history sent ($($latest.Count) of $($all.Count) entries, topic $historyTopic)." }
 } catch {

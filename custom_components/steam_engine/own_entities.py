@@ -1,8 +1,8 @@
 """Entities of this integration, looked up by unique ID.
 
 The logic reads the state of some of its own entities (the PC switch, the auto off switches, the
-busy sensors). Their entity IDs differ from setup to setup (kept from an older setup, renamed by
-the user, or generated for a new one), so they are looked up in the entity registry on every use.
+busy sensors). Their entity IDs can differ from setup to setup (renamed by the user, or generated
+for a new one), so they are looked up in the entity registry on every use.
 That is a dictionary lookup, and it follows renames. Before the entity exists (first start) the
 entity ID it is created with is used.
 """

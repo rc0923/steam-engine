@@ -9,7 +9,7 @@ $ErrorActionPreference = 'Stop'
 
 $logFile      = Join-Path $PSScriptRoot 'uninstall.log'
 $installLock  = Join-Path $PSScriptRoot 'install.lock'
-$mqttClientId = ($env:COMPUTERNAME.ToLower() + '-steam-deinstallation')
+$mqttClientId = ($env:COMPUTERNAME.ToLower() + '-steam-uninstall')
 $mqttTopic    = 'steam/uninstall'
 $seRoot = Join-Path $env:LOCALAPPDATA 'SteamEngine'
 $mqttCredFile = Join-Path $seRoot 'mqtt_credentials.txt'

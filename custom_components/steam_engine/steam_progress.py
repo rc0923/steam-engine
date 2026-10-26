@@ -19,7 +19,7 @@ from .own_entities import OwnEntities
 from . import protocol
 from .const import BUSY_STALL_LIMIT
 
-LOADING = (protocol.DOWNLOADING, protocol.STARTED)
+DOWNLOAD_STATES = (protocol.DOWNLOADING, protocol.STARTED)
 TICK = timedelta(minutes=1)  # the 6 h limit runs out by time alone
 
 
@@ -50,7 +50,7 @@ class SteamProgress:
     def async_start(self) -> None:
         self._unsubs.append(
             async_track_state_change_event(
-                self.hass, [self.agent.install_status, self.own.pc, self.agent.steam_loading], self._on_change
+                self.hass, [self.agent.install_status, self.own.pc, self.agent.steam_downloading], self._on_change
             )
         )
         self._unsubs.append(async_track_time_interval(self.hass, self._on_tick, TICK))
@@ -112,11 +112,11 @@ class SteamProgress:
     def _evaluate(self) -> None:
         pc = self.hass.states.get(self.own.pc)
         status = self.hass.states.get(self.agent.install_status)
-        agent = self.hass.states.get(self.agent.steam_loading)
+        agent = self.hass.states.get(self.agent.steam_downloading)
         since = self._since(status)
         job_running = (
             status is not None
-            and status.state in LOADING
+            and status.state in DOWNLOAD_STATES
             and since is not None
             and dt_util.utcnow() - since < BUSY_STALL_LIMIT
         )

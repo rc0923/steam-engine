@@ -8,3 +8,15 @@ __pycache__/
 *.local.psd1
 mqtt_credentials.txt
 steam_login.txt
+settings.psd1
+plugins.psd1
+
+# Runtime files of the PC side (logs, backups, library and history data)
+*.log
+*.bak_*
+history*.json*
+library_cache.json
+pending_manifest_cleanup.txt
+install.lock
+space_test_free_gb.txt
+task_backup/

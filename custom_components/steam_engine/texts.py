@@ -1,8 +1,7 @@
 """Push texts in the language of Home Assistant. German and English so far; every other
 language gets English.
 
-Keys ending in _one / _other are picked by a count (Texts.n). The German texts are the ones the
-integration sent before step 16c2.
+Keys ending in _one / _other are picked by a count (Texts.n).
 """
 
 from __future__ import annotations
@@ -116,30 +115,30 @@ TEXTS: dict[str, dict[str, str]] = {
         "purchase_manual": "{names} — not installed yet.",
     },
     "de": {
-        "channel_pc": "Büro",
+        "channel_pc": "PC",
         "channel_steam": "Steam",
         "button_view": "Ansehen",
         "minutes_one_hour": "einer Stunde",
         "minutes_hours": "{hours} Stunden",
         "minutes_minutes": "{minutes} Minuten",
-        "auto_off_title": "Büro-PC",
-        "auto_off_message": "Rechner war {idle}+ Min. im Leerlauf, {quiet} Min. ununterbrochen ruhig, "
+        "auto_off_title": "PC",
+        "auto_off_message": "Der PC war {idle}+ Min. im Leerlauf, {quiet} Min. ununterbrochen ruhig, "
         "kein Download aktiv – wird jetzt heruntergefahren.",
-        "idle_title": "Büro-PC im Leerlauf",
-        "idle_message": "Computer ist seit {duration} im Leerlauf. Soll er heruntergefahren werden?",
+        "idle_title": "PC im Leerlauf",
+        "idle_message": "Der PC ist seit {duration} im Leerlauf. Soll er heruntergefahren werden?",
         "idle_button": "Herunterfahren",
         "reminder_title": "Abschaltautomatik ist noch aus",
-        "reminder_message": "Die automatische Abschaltung des Büro-PCs ist seit über {hours} Stunden "
+        "reminder_message": "Die automatische Abschaltung des PCs ist seit über {hours} Stunden "
         "deaktiviert. Download durch? Dann darf sie wieder an.",
         "reminder_button": "Wieder einschalten",
         "lock_steam": "Steam lädt oder installiert gerade",
         "lock_plugin": "Belegt: {names}",
         "lock_title": "PC bleibt an",
-        "lock_message": "{reason} – der Büro-PC wurde nicht heruntergefahren. "
-        "Zum Erzwingen: Büro → Trotzdem herunterfahren.",
+        "lock_message": "{reason} – der PC wurde nicht heruntergefahren. "
+        "Zum Erzwingen den Herunterfahren-Knopf des PCs benutzen.",
         "game_fallback": "Spiel {appid}",
         "uninstall_failed_title": "Steam: Deinstallation fehlgeschlagen",
-        "agent_unreachable": "Der Steam-Agent auf dem Büro-PC ist nicht erreichbar.",
+        "agent_unreachable": "Der Steam-Agent auf dem PC ist nicht erreichbar.",
         "started_update_one": "Update startet",
         "started_update_other": "{count} Updates starten",
         "started_install_one": "Installation startet",
@@ -172,18 +171,18 @@ TEXTS: dict[str, dict[str, str]] = {
         "suggest": "Platz schaffen: {items}. Knopf tippen = löschen (mit Rückfrage).",
         "done_all": "Alle Aufträge abgearbeitet.",
         "aborted_title": "Steam-Download abgebrochen",
-        "aborted_message": "Der Steam-Auftrag wurde unterbrochen (Rechner war aus oder das Skript wurde beendet).",
+        "aborted_message": "Der Steam-Auftrag wurde unterbrochen (der PC war aus oder das Skript wurde beendet).",
         "aborted_open": " Noch offen: {ids}. Zum Fortsetzen den Steam-Auftrag erneut auslösen.",
         "stall_package": "Paket {position} von {count}",
         "silent_title": "Steam meldet sich nicht mehr",
-        "silent_message": "Das Melde-Skript auf dem Rechner schickt seit {minutes} Minuten nichts mehr. "
-        "Zuletzt: {pct} % ({package}). Steam-Auftrag neu ausloesen?",
-        "stalled_title": "Steam-Download haengt",
+        "silent_message": "Das Melde-Skript auf dem PC schickt seit {minutes} Minuten nichts mehr. "
+        "Zuletzt: {pct} % ({package}). Steam-Auftrag neu auslösen?",
+        "stalled_title": "Steam-Download hängt",
         "stalled_message": "Seit {minutes} Minuten {phase}bei {pct} % ({package}). ",
         "stalled_phase_verify": "beim Prüfen ",
         "stalled_phase_commit": "beim Übernehmen ",
         "stalled_phase_prepare": "beim Vorbereiten ",
-        "stalled_rest": "Der Rechner bleibt noch {minutes} Minuten an.",
+        "stalled_rest": "Der PC bleibt noch {minutes} Minuten an.",
         "stalled_free": "Die Abschaltautomatik ist jetzt wieder frei.",
         "uninstalled_title": "Steam: Deinstalliert",
         "uninstalled_message": "{name} wurde entfernt.",
@@ -199,13 +198,13 @@ TEXTS: dict[str, dict[str, str]] = {
         "reason_steam_did_not_exit": "der Steam-Client hat sich nicht beendet",
         "reason_delete_failed": "Löschen fehlgeschlagen",
         "uninstall_ask_title": "Wirklich deinstallieren?",
-        "uninstall_ask_message": "{game} wird vom Büro-PC gelöscht.",
+        "uninstall_ask_message": "{game} wird vom PC gelöscht.",
         "uninstall_yes": "Ja, löschen",
         "uninstall_no": "Abbrechen",
         "install_all_title": "Steam legt los",
         "install_all_message": "{count} Update(s) in der Warteschlange.",
         "agent_silent_title": "Steam Engine meldet sich nicht",
-        "agent_silent_message": "Der Büro-PC läuft, aber der Steam-Agent schickt nichts. Steam-Aufträge "
+        "agent_silent_message": "Der PC läuft, aber der Steam-Agent schickt nichts. Steam-Aufträge "
         "und der Download-Schutz beim Abschalten sind eingeschränkt. Aufgabe „Steam Engine Agent“ "
         "in der Aufgabenplanung prüfen.",
         "updates_title_one": "{count} Steam-Update",
@@ -213,7 +212,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "updates_auto": " · {count} läuft automatisch",
         "updates_install_all": "Alle installieren",
         "purchase_title": "Steam: Neu gekauft",
-        "purchase_auto": "{names} wird automatisch installiert. Der Rechner wird dafür bei Bedarf eingeschaltet.",
+        "purchase_auto": "{names} wird automatisch installiert. Der PC wird dafür bei Bedarf eingeschaltet.",
         "purchase_manual": "{names} — noch nicht installiert.",
     },
 }
@@ -238,7 +237,7 @@ class Texts:
         return self(f"{key}_{'one' if count == 1 else 'other'}", count=count, **values)
 
     def reason(self, code: Any) -> str:
-        """Text for a reason code from the PC (since 0.2); older PCs send a text, which is shown as it is."""
+        """Text for a reason code from the PC; an unknown code is shown as it is."""
         text = str(code or "")
         key = f"reason_{text}"
         return self(key) if key in TEXTS["en"] else text

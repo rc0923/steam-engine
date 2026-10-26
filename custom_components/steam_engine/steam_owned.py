@@ -153,7 +153,7 @@ class SteamOwned:
                 for g in owned_games
                 if isinstance(g, dict) and str(g.get("appid")) not in installed
             ),
-            key=lambda g: g["name"].lower(),  # like the former Jinja sort (not case sensitive)
+            key=lambda g: g["name"].lower(),  # not case sensitive
         )
         # New = not owned before. Uninstalled games were owned already and do not count; on the
         # very first check (nothing known) it stays quiet.
@@ -176,7 +176,8 @@ class SteamOwned:
                     return None
                 data = await response.json(content_type=None)
         except (aiohttp.ClientError, TimeoutError, ValueError) as err:
-            _LOGGER.warning("Steam Web API not reachable: %s", err)
+            # Only the error type: the text of some errors holds the request URL with the API key
+            _LOGGER.warning("Steam Web API not reachable (%s)", type(err).__name__)
             return None
         games = (data.get("response") or {}).get("games") if isinstance(data, dict) else None
         return games if isinstance(games, list) else None

@@ -2,8 +2,7 @@
   "domain": "steam_engine",
   "name": "Steam Engine",
   "after_dependencies": [
-    "mqtt",
-    "input_boolean"
+    "mqtt"
   ],
   "codeowners": [
     "@dust51490-spec"

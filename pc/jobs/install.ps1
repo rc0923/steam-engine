@@ -3,7 +3,7 @@
 # Two methods, chosen by InstallMethod in settings.psd1 (no automatic switch between them):
 #   client   (default) the Steam client does the work. A first install writes a minimal
 #            appmanifest and restarts the client, an update is started with steam://validate/<appid>.
-#   steamcmd SteamCMD with the stored login (steam_login.txt), as before 0.3.
+#   steamcmd SteamCMD with the stored login (steam_login.txt).
 # ASCII only in this file (Windows PowerShell 5.1 reads .ps1 without BOM as ANSI).
 # Not -AppIds: a parameter and a later variable of the same name are the same variable in PowerShell.
 param([string]$JobAppIds = '')
@@ -20,8 +20,9 @@ $spaceTestFile = Join-Path $PSScriptRoot 'space_test_free_gb.txt'
 $spaceReserveShare = 0.10
 $spaceReserveMin   = 5GB
 
-$mqttClientId       = ($env:COMPUTERNAME.ToLower() + '-steam-installation')
+$mqttClientId       = ($env:COMPUTERNAME.ToLower() + '-steam-job')
 $mqttJobTopic       = 'steam/job'
+# Contains the frozen legacy unique ID of the job sensor (see Send-Discovery below)
 $mqttDiscoveryTopic = 'homeassistant/sensor/steam_installation_status/config'
 $mqttCredFile       = Join-Path $seRoot 'mqtt_credentials.txt'
 $mqttRetainedStates = @('done', 'done_with_errors')
@@ -59,11 +60,14 @@ if (-not $mqttReady) {
 }
 
 function Send-Discovery {
+    # The same config as in steam-agent.ps1. The unique ID is a frozen legacy ID and must never change:
+    # a new one orphans the entity together with its history, area and labels. default_entity_id
+    # (HA 2025.10 or newer) only names an entity new to Home Assistant.
     if (-not $mqttReady) { return }
     try {
         $discovery = [ordered]@{
             name                  = 'Steam job'
-            object_id             = 'steam_installation_status'
+            default_entity_id     = 'sensor.steam_pc_install_status'
             unique_id             = 'steam_installation_status'
             state_topic           = $mqttJobTopic
             value_template        = '{{ value_json.state }}'
@@ -122,7 +126,7 @@ function Get-DownloadPercent($realManifestPath, $nestedManifestPath) {
 function Get-SteamCmdProgress($since) {
     # steamcmd writes BytesDownloaded into the manifest only at the start (0 % for hours on big games).
     # Its own console log is live instead: a line every ~2 s like
-    # "[2026-10-15 12:05:43]  Update state (0x61) downloading, progress: 13.91 (9437184 / 67863136)".
+    # "[YYYY-MM-DD hh:mm:ss]  Update state (0x61) downloading, progress: 13.91 (9437184 / 67863136)".
     # The redirected standard output is buffered and of no use.
     # Returns the last line since $since (local time) or $null.
     if (-not (Test-Path $steamCmdConsoleLog)) { return $null }
