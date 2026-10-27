@@ -21,7 +21,9 @@ What it does:
      they are missing or -New is given (the MQTT login also with -MqttLogin). Passwords are asked for
      hidden and never printed. The MQTT password is stored encrypted with DPAPI, readable only for
      this Windows user on this PC; a password in plain text (older versions, or written by hand) is
-     encrypted on every run, also with -Update.
+     encrypted on every run, also with -Update. A new login is tried with the broker before it is
+     saved (three tries; an unreachable broker asks for its address again if that was asked in this
+     run); a kept login is tried too, a failure then only warns.
   4. Only with -InstallMethod steamcmd (or InstallMethod = 'steamcmd' in settings.psd1): downloads
      SteamCMD if it is missing and guides through the first login (Steam Guard). The default method
      'client' lets the Steam client install the games and needs neither.
@@ -29,8 +31,9 @@ What it does:
      on a new setup, and removes the task "Steam Engine Library" of 0.2 (the agent starts the library
      report itself now). With -LockAtLogon on the task "Steam Engine Lock": it locks the screen right
      after an autologon at the PC itself (Steam and the agent keep running), so a woken PC does not
-     stand open; -LockAtLogon off removes it.
-  6. Restarts the agent; it sends the library about a minute later.
+     stand open; -LockAtLogon off removes it. A setup without -Update asks for it if the task is
+     missing and -LockAtLogon is not given.
+  6. Restarts the agent, checks that it runs and says what is left to do in Home Assistant.
 Plugins (e.g. a backup script) bring their own parts; their entries in agent\plugins.psd1 stay.
 For the PC to start without anyone logging in after a wake-up, it needs autologon (see the note at the end).
 ASCII only in this file (Windows PowerShell 5.1 reads .ps1 without BOM as ANSI).
@@ -76,6 +79,58 @@ function Read-Secret($question) {
     try { return [Runtime.InteropServices.Marshal]::PtrToStringBSTR($b) } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($b) }
 }
 
+function Read-YesNo($question, [bool]$default) {
+    $hint = if ($default) { 'Y/n' } else { 'y/N' }
+    $a = Read-Host ("   $question [$hint]")
+    if ([string]::IsNullOrWhiteSpace($a)) { return $default }
+    return ($a.Trim() -match '^(y|yes|j|ja)$')
+}
+
+# Tries the MQTT login with an empty retained message to a topic nothing uses (it keeps nothing on
+# the broker). Needs mqtt_publish.ps1. Returns $null if it works, else @{ Kind; Message } with Kind
+# 'login' (user or password refused), 'network' (broker not reachable) or 'other'.
+function Test-MqttLogin($hostName, [int]$port, $user, $password) {
+    try {
+        Publish-MqttRetained -BrokerHost $hostName -Port $port -ClientId ('steam-engine-setup-' + $env:COMPUTERNAME.ToLower()) `
+            -Username $user -Password $password -Topic 'steam/setup/test' -PayloadBytes ([byte[]]@()) -Qos 1 -Retain $true -TimeoutMs 5000
+        return $null
+    } catch {
+        # The messages of Publish-MqttRetained never contain the login
+        $m = $_.Exception.GetBaseException().Message.TrimEnd('.')
+        if ($m -match 'return code (\d+)') {
+            if ([int]$matches[1] -in 4, 5) { return @{ Kind = 'login'; Message = 'The MQTT broker refused the login: user or password wrong, or the user may not use MQTT.' } }
+            return @{ Kind = 'other'; Message = "The MQTT broker refused the connection ($m)." }
+        }
+        return @{ Kind = 'network'; Message = "The MQTT broker ${hostName}:$port is not reachable ($m)." }
+    }
+}
+
+# Writes settings.psd1 from $MqttHost, $InstallMethod, $SteamCmdDir and $InstallLibrary
+function Save-Settings {
+    # Single quotes doubled (a path like D:\Bob's Games), also the typographic ones PowerShell takes
+    # as quotes (U+2018..U+201B); UTF-8 with BOM, so a library path with non-ASCII characters
+    # (E:\Jeux Video with an accent) stays intact
+    $quoteChars = "['" + [char]0x2018 + [char]0x2019 + [char]0x201A + [char]0x201B + "]"
+    $q = { param($v) "$v" -replace $quoteChars, '$0$0' }
+    @(
+        '# Local settings of Steam Engine, created by Install-SteamEngine.ps1. Not for the repository.',
+        '@{',
+        "    MqttHost       = '$(& $q $MqttHost)'",
+        '    MqttPort       = 1883',
+        "    InstallMethod  = '$InstallMethod'",
+        "    SteamCmdDir    = '$(& $q $SteamCmdDir)'",
+        "    InstallLibrary = '$(& $q $InstallLibrary)'",
+        '}'
+    ) | Set-Content $cfgFile -Encoding UTF8
+    # Read it back once: a file the scripts cannot read would make them run on defaults silently
+    $check = $null
+    try { $check = Import-PowerShellDataFile $cfgFile } catch { }
+    if ($null -eq $check -or $check.InstallLibrary -ne $InstallLibrary -or $check.MqttHost -ne $MqttHost) {
+        throw "settings.psd1 could not be written readably ($cfgFile). Please check the values and run the setup again."
+    }
+    Info "settings.psd1 saved (MQTT $MqttHost, library $InstallLibrary)."
+}
+
 function Get-SteamLibraries($steamRoot) {
     $paths = @($steamRoot)
     $vdf = Join-Path $steamRoot 'steamapps\libraryfolders.vdf'
@@ -111,6 +166,10 @@ function Register-Task($name, $script, $delay, $timeLimit) {
 function Stop-Agent {
     Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like '*steam-agent.ps1*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
 }
+
+# A first setup on this PC (for the hints at the end)
+$firstSetup = -not (Test-Path $cfgFile)
+$settingsSaved = $false
 
 # --- 1. Requirements ------------------------------------------------------------------
 Step 'Requirements'
@@ -223,28 +282,8 @@ if (-not $Update) {
             if (-not [int]::TryParse("$choice", [ref]$n) -or $n -lt 1 -or $n -gt $libs.Count) { throw "Invalid library number '$choice' (1 to $($libs.Count))." }
             $InstallLibrary = $libs[$n - 1]
         }
-        # Single quotes doubled (a path like D:\Bob's Games), also the typographic ones PowerShell takes
-        # as quotes (U+2018..U+201B); UTF-8 with BOM, so a library path with non-ASCII characters
-        # (E:\Jeux Video with an accent) stays intact
-        $quoteChars = "['" + [char]0x2018 + [char]0x2019 + [char]0x201A + [char]0x201B + "]"
-        $q = { param($v) "$v" -replace $quoteChars, '$0$0' }
-        @(
-            '# Local settings of Steam Engine, created by Install-SteamEngine.ps1. Not for the repository.',
-            '@{',
-            "    MqttHost       = '$(& $q $MqttHost)'",
-            '    MqttPort       = 1883',
-            "    InstallMethod  = '$InstallMethod'",
-            "    SteamCmdDir    = '$(& $q $SteamCmdDir)'",
-            "    InstallLibrary = '$(& $q $InstallLibrary)'",
-            '}'
-        ) | Set-Content $cfgFile -Encoding UTF8
-        # Read it back once: a file the scripts cannot read would make them run on defaults silently
-        $check = $null
-        try { $check = Import-PowerShellDataFile $cfgFile } catch { }
-        if ($null -eq $check -or $check.InstallLibrary -ne $InstallLibrary -or $check.MqttHost -ne $MqttHost) {
-            throw "settings.psd1 could not be written readably ($cfgFile). Please check the values and run the setup again."
-        }
-        Info "settings.psd1 created (MQTT $MqttHost, library $InstallLibrary)."
+        Save-Settings
+        $settingsSaved = $true
     }
 
 }
@@ -254,13 +293,46 @@ Step 'MQTT login'
 # The shared file was copied in step 2; it reads and writes mqtt_credentials.txt
 . (Join-Path $root 'mqtt_publish.ps1')
 $current = Get-MqttCredentials $credFile
+$loginOk = $false
+$loginTested = $false
 if ($New -or $MqttLogin -or (-not $Update -and -not (Test-Path $credFile))) {
     Info 'A user of the Mosquitto broker in Home Assistant (Settings > People > Users, or the Mosquitto login).'
-    $u = Read-Value 'MQTT user' $current.Username
-    $pw = Read-Secret 'MQTT password (not shown)'
-    if ([string]::IsNullOrWhiteSpace($u) -or [string]::IsNullOrWhiteSpace($pw)) { throw 'MQTT user and password are needed, nothing was changed.' }
+    $cfg = Get-SteamEngineConfig
+    $u = $current.Username
+    $askLogin = $true
+    $saveUnchecked = $false
+    # Three tries; a broker that is not reachable asks for its address again (only if it was asked
+    # in this run), a refused login for user and password
+    for ($try = 1; $try -le 3 -and -not $loginOk -and -not $saveUnchecked; $try++) {
+        if ($askLogin) {
+            $u = Read-Value 'MQTT user' $u
+            $pw = Read-Secret 'MQTT password (not shown)'
+            if ([string]::IsNullOrWhiteSpace($u) -or [string]::IsNullOrWhiteSpace($pw)) { throw 'MQTT user and password are needed, nothing was changed.' }
+        }
+        $problem = Test-MqttLogin $cfg.MqttHost $cfg.MqttPort $u $pw
+        if (-not $problem) { $loginOk = $true; break }
+        Warn $problem.Message
+        $askLogin = ($problem.Kind -ne 'network')
+        if ($problem.Kind -eq 'network' -and $try -lt 3) {
+            if ($settingsSaved) {
+                $MqttHost = Read-Value 'Address of the MQTT broker (Home Assistant)' $cfg.MqttHost
+                Save-Settings
+                $cfg = Get-SteamEngineConfig
+            } elseif (Read-YesNo "Save the login anyway (the address $($cfg.MqttHost) is in settings.psd1)?" $false) {
+                $saveUnchecked = $true
+            } else {
+                break
+            }
+        }
+    }
+    if (-not $loginOk -and -not $saveUnchecked) {
+        $pw = $null
+        throw 'The MQTT login did not work, it was not saved. Check that Home Assistant runs, its MQTT broker and the MQTT user, then run the setup again.'
+    }
     Save-MqttCredentials $credFile $u $pw
     $pw = $null
+    $loginTested = $true
+    if ($loginOk) { Info "The login works (broker $($cfg.MqttHost))." }
     Info 'mqtt_credentials.txt saved, the password encrypted for this Windows user.'
 } elseif ($current.PlainText -and -not $current.Problem) {
     # A plain file keeps working, so a failure here (read-only file) does not stop the update
@@ -276,6 +348,23 @@ if ($New -or $MqttLogin -or (-not $Update -and -not (Test-Path $credFile))) {
     Info 'mqtt_credentials.txt exists, kept (password encrypted).'
 }
 $current = $null
+# A login that was kept: check it, but do not stop (Home Assistant may just be restarting)
+if (-not $loginTested) {
+    $kept = Get-MqttCredentials $credFile
+    if (-not $kept.Problem) {
+        $cfg = Get-SteamEngineConfig
+        $problem = Test-MqttLogin $cfg.MqttHost $cfg.MqttPort $kept.Username $kept.Password
+        if ($problem) {
+            Warn $problem.Message
+            if ($problem.Kind -eq 'login') { Warn 'Enter it again with: Install.cmd -MqttLogin' }
+            Warn 'Until this works the agent cannot reach Home Assistant.'
+        } else {
+            $loginOk = $true
+            Info "The login works (broker $($cfg.MqttHost))."
+        }
+    }
+    $kept = $null
+}
 
 if (-not $Update) {
     # --- 4. SteamCMD (only for InstallMethod 'steamcmd') -----------------------------------
@@ -331,8 +420,17 @@ if (Get-ScheduledTask -TaskName $taskLibrary -ErrorAction SilentlyContinue) {
     Unregister-ScheduledTask -TaskName $taskLibrary -Confirm:$false
     Info "Task $taskLibrary removed, the agent starts the library report now (definition saved in agent\task_backup)."
 }
-if ($LockAtLogon -eq 'on') {
+# A setup without -Update asks once (the task does nothing while autologon is off, so it can come first)
+$lockAsked = $false
+if (-not $Update -and -not $LockAtLogon -and -not (Get-ScheduledTask -TaskName $taskLock -ErrorAction SilentlyContinue)) {
     Step 'Lock at logon'
+    $lockAsked = $true
+    Info 'When Home Assistant wakes this PC, Windows signs in by itself (autologon) and the PC stands open.'
+    Info 'Steam Engine can lock the screen right after such a logon; Steam and the agent keep running.'
+    if (Read-YesNo 'Lock the screen after an automatic logon?' $true) { $LockAtLogon = 'on' } else { Info 'Not set up (later: Install.cmd -LockAtLogon on).' }
+}
+if ($LockAtLogon -eq 'on') {
+    if (-not $lockAsked) { Step 'Lock at logon' }
     Register-Task $taskLock (Join-Path $dirAgent 'lock-at-logon.ps1') 'PT0S' 'PT1M'
     Info 'After an autologon at the PC the screen is locked at once; Steam and the agent keep running.'
 } elseif ($LockAtLogon -eq 'off' -and (Get-ScheduledTask -TaskName $taskLock -ErrorAction SilentlyContinue)) {
@@ -348,10 +446,38 @@ Start-Sleep 2
 Start-ScheduledTask -TaskName $taskAgent
 Start-Sleep 10
 $log = Join-Path $dirAgent 'steam-agent.log'
-if (Test-Path $log) { Get-Content $log -Tail 2 | ForEach-Object { Info ($_.Substring(0, [Math]::Min(240, $_.Length))) } }
-Info 'The agent sends the library in about a minute.'
+# The agent's lines since its last start; it stops at once when the MQTT login is not usable
+$sinceStart = @()
+if (Test-Path $log) {
+    $lines = @(Get-Content $log -Tail 50)
+    $i = -1
+    for ($n = 0; $n -lt $lines.Count; $n++) { if ($lines[$n] -match '  Start \(PID ') { $i = $n } }
+    if ($i -ge 0) { $sinceStart = @($lines[$i..($lines.Count - 1)]) }
+}
+$stopped = @($sinceStart | Where-Object { $_ -match '  Stopped: ' })
+$agentRuns = [bool](Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like '*steam-agent.ps1*' })
+if ($agentRuns -and -not $stopped) {
+    Info 'The agent runs; it sends the library in about a minute.'
+} else {
+    Warn 'The agent does not run:'
+    foreach ($l in @(@($stopped) + @($sinceStart | Select-Object -Last 2) | Select-Object -Unique)) { Warn ($l.Substring(0, [Math]::Min(240, $l.Length))) }
+    Warn "Log: $log"
+}
 
 Step 'Done'
+if ($agentRuns -and -not $stopped -and $loginOk) {
+    Info 'Steam Engine runs on this PC and reaches Home Assistant.'
+} elseif ($agentRuns -and -not $stopped) {
+    Warn 'Steam Engine runs on this PC, but the MQTT login could not be checked (see above).'
+} else {
+    Warn 'Steam Engine does not run on this PC yet (see above). Fix the cause and run the setup again.'
+}
+if ($firstSetup) {
+    Info 'Next, in Home Assistant: install Steam Engine with HACS and add it under Settings > Devices & services.'
+    Info 'The device "Steam PC" appears within a minute; if the integration was there before, reload it once.'
+} else {
+    Info 'Home Assistant needs the Steam Engine integration of the same version as these scripts.'
+}
 if (-not $Update) {
     $w = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' -ErrorAction SilentlyContinue
     if ($w.AutoAdminLogon -ne '1') {
@@ -364,8 +490,5 @@ if (-not $Update) {
             Warn 'First turn off "For improved security, only allow Windows Hello sign-in" (Settings > Accounts >'
             Warn 'Sign-in options), otherwise autologon cannot sign in with the password.'
         }
-    } elseif (-not (Get-ScheduledTask -TaskName $taskLock -ErrorAction SilentlyContinue)) {
-        Info 'Autologon is on. To lock the screen right after it (Steam keeps running): -Update -LockAtLogon on'
     }
-    Info 'In Home Assistant: check the MQTT integration and add the Steam Engine integration; the device "Steam PC" appears.'
 }

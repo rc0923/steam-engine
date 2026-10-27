@@ -147,6 +147,12 @@ Going back to 0.2.0, in this order:
   `Install.cmd` (set up or update by double-click; the window stays open at the end) and
   `Uninstall.cmd` (shows what it would remove, then asks). Built by a GitHub Action that also checks
   the tag against the version in `manifest.json`.
+- Setup: a new MQTT login is tried with the broker before it is saved (three tries; a wrong password
+  asks for the login again, an unreachable broker for its address if that was asked in the same run,
+  otherwise whether to save it unchecked); a kept login is tried on every run and only warns. A setup
+  without `-Update` asks whether to lock the screen after an automatic logon (unless the task exists
+  or `-LockAtLogon` is given). At the end it checks that the agent runs and says what is left to do in
+  Home Assistant (add the integration on a first setup, otherwise the same version).
 
 ### Entity IDs, names and texts
 

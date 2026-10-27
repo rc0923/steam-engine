@@ -73,9 +73,12 @@ powershell -ExecutionPolicy Bypass -File pc\setup\Install-SteamEngine.ps1
 ```
 
 Options of the setup (below) can be given to `Install.cmd` too, e.g. `Install.cmd -MqttLogin` in a
-command prompt. The setup asks for the MQTT broker address and login, lets you pick the Steam library for new games and
+command prompt. The setup asks for the MQTT broker address and login and tries the login with the
+broker before it saves it (a wrong password or address is asked for again), lets you pick the Steam
+library for new games, asks whether to lock the screen after an automatic logon (see below) and
 creates the scheduled task "Steam Engine Agent" (the agent also sends the library every 30 minutes;
-the setup removes the task "Steam Engine Library" of 0.2, which did that before). The MQTT password is
+the setup removes the task "Steam Engine Library" of 0.2, which did that before). At the end it says
+whether the agent runs and reaches Home Assistant, and what is left to do there. The MQTT password is
 stored encrypted with Windows DPAPI for your Windows user, so run the setup as the user the scheduled
 tasks run as. That keeps it from other Windows accounts and from copies of the file (backups, another
 PC), not from programs running as your own user. MQTT on port 1883 sends the login unencrypted over
@@ -108,9 +111,10 @@ For waking to be useful the PC has to start without anyone logging in: Windows a
 [Sysinternals Autologon](https://learn.microsoft.com/sysinternals/downloads/autologon), which stores
 the password encrypted. If Settings → Accounts → Sign-in options has "only allow Windows Hello
 sign-in" on, turn it off first, or autologon cannot sign in with the password. A Microsoft account
-works too (its e-mail address and account password, not the PIN). Then let the setup lock the screen
+works too (its e-mail address and account password, not the PIN). The setup offers to lock the screen
 right after each logon at the PC itself while autologon is set up, so a woken PC does not stand open
-(Steam and the agent keep running; a remote desktop session is not locked):
+(Steam and the agent keep running; a remote desktop session is not locked; without autologon the lock
+does nothing, so it can be set up first). To turn it on or off later (`off` removes it):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File pc\setup\Install-SteamEngine.ps1 -Update -LockAtLogon on
