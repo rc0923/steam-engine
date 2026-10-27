@@ -81,7 +81,11 @@ if (Test-Path $publish) {
 
 Write-Host ''; Write-Host '== Agent and tasks' -ForegroundColor Cyan
 Invoke-Step 'stop the Steam agent' {
-    Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like '*steam-agent.ps1*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+    # Only the agent of this Windows user (started from its own folder), not one of another user
+    $agentScript = Join-Path $root 'agent\steam-agent.ps1'
+    Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" |
+        Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf($agentScript, [StringComparison]::OrdinalIgnoreCase) -ge 0 } |
+        ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
 }
 foreach ($t in $tasks) {
     if (Get-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue) { Invoke-Step "remove task $t" { Unregister-ScheduledTask -TaskName $t -Confirm:$false } }

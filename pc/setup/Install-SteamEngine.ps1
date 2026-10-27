@@ -163,8 +163,15 @@ function Register-Task($name, $script, $delay, $timeLimit) {
     Info "Task $name created$(if ($existing) { ' (old definition saved in agent\task_backup)' })."
 }
 
+# Only the agent of this Windows user (started from its own folder): an agent of another user on the
+# same PC stays, and stopping it would need administrator rights
+function Get-AgentProcess {
+    $script = Join-Path $dirAgent 'steam-agent.ps1'
+    Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf($script, [StringComparison]::OrdinalIgnoreCase) -ge 0 }
+}
+
 function Stop-Agent {
-    Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like '*steam-agent.ps1*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+    Get-AgentProcess | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
 }
 
 # A first setup on this PC (for the hints at the end)
@@ -455,7 +462,7 @@ if (Test-Path $log) {
     if ($i -ge 0) { $sinceStart = @($lines[$i..($lines.Count - 1)]) }
 }
 $stopped = @($sinceStart | Where-Object { $_ -match '  Stopped: ' })
-$agentRuns = [bool](Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like '*steam-agent.ps1*' })
+$agentRuns = [bool](Get-AgentProcess)
 if ($agentRuns -and -not $stopped) {
     Info 'The agent runs; it sends the library in about a minute.'
 } else {
