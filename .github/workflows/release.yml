@@ -37,7 +37,7 @@ jobs:
           cp LICENSE "build/$name/"
           # cmd.exe needs CRLF; checkout on Linux keeps it through .gitattributes, check anyway
           for f in "build/$name"/*.cmd; do
-            grep -q $'\r$' "$f" || { echo "::error::$f has no CRLF line endings"; exit 1; }
+            grep -qU $'\r$' "$f" || { echo "::error::$f has no CRLF line endings"; exit 1; }
           done
           (cd build && zip -r -X "$name.zip" "$name")
           echo "ZIP=build/$name.zip" >> "$GITHUB_ENV"
