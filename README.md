@@ -62,13 +62,18 @@ settings page (see below).
 
 ### 2. The PC
 
-Copy the `pc` folder of this repository to the PC and run in Windows PowerShell:
+Download `SteamEngine-PC-<version>.zip` from the
+[releases](https://github.com/dust51490-spec/steam-engine/releases) (the same version as the
+integration), extract it anywhere and double-click **`Install.cmd`**. Windows may ask once whether
+to run a file from the internet; choose *Run*. Instead of the zip you can also use the `pc` folder of
+this repository; `Install.cmd` is the same as running in Windows PowerShell:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File pc\setup\Install-SteamEngine.ps1
 ```
 
-It asks for the MQTT broker address and login, lets you pick the Steam library for new games and
+Options of the setup (below) can be given to `Install.cmd` too, e.g. `Install.cmd -MqttLogin` in a
+command prompt. The setup asks for the MQTT broker address and login, lets you pick the Steam library for new games and
 creates the scheduled task "Steam Engine Agent" (the agent also sends the library every 30 minutes;
 the setup removes the task "Steam Engine Library" of 0.2, which did that before). The MQTT password is
 stored encrypted with Windows DPAPI for your Windows user, so run the setup as the user the scheduled
@@ -114,7 +119,8 @@ powershell -ExecutionPolicy Bypass -File pc\setup\Install-SteamEngine.ps1 -Updat
 ### Updating
 
 Update the integration in HACS and restart Home Assistant. Then update the PC side with the scripts
-of the same version:
+of the same version: extract the new `SteamEngine-PC-<version>.zip` and double-click `Install.cmd`
+(it keeps your settings and MQTT login), or run:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File pc\setup\Install-SteamEngine.ps1 -Update
@@ -133,9 +139,10 @@ also for the way back.
 
 ### Uninstalling
 
-`pc\setup\Uninstall-SteamEngine.ps1 -Yes` removes the PC side and the agent's entities in Home
-Assistant (without `-Yes` it only shows what it would do; games, SteamCMD and the Steam client stay, with
-`-SteamCmd` the SteamCMD folder goes too).
+Double-click `Uninstall.cmd`: it shows what it would remove and asks before it does. The same
+without asking is `pc\setup\Uninstall-SteamEngine.ps1 -Yes`. It removes the PC side and the agent's
+entities in Home Assistant (without `-Yes` it only shows what it would do; games, SteamCMD and the
+Steam client stay, with `-SteamCmd` the SteamCMD folder goes too).
 Then remove the integration under *Settings → Devices & services*.
 
 ## Settings

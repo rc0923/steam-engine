@@ -143,6 +143,10 @@ Going back to 0.2.0, in this order:
   choice "1" picked its first letter), checks the library number, writes `settings.psd1` as UTF-8
   with all quote characters doubled and reads it back, and copies the shared `mqtt_publish.ps1`
   first.
+- Ready-made package for the PC: each release has a `SteamEngine-PC-<version>.zip` with
+  `Install.cmd` (set up or update by double-click; the window stays open at the end) and
+  `Uninstall.cmd` (shows what it would remove, then asks). Built by a GitHub Action that also checks
+  the tag against the version in `manifest.json`.
 
 ### Entity IDs, names and texts
 

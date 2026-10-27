@@ -1,0 +1,56 @@
+# Packs the PC side as SteamEngine-PC-<version>.zip and attaches it to a published release.
+# Run by hand (Actions > Release package > Run workflow) it only builds the zip as a workflow artifact.
+name: Release package
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the version
+        id: version
+        run: |
+          manifest=$(python3 -c "import json; print(json.load(open('custom_components/steam_engine/manifest.json'))['version'])")
+          if [ "${{ github.event_name }}" = "release" ]; then
+            tag="${{ github.event.release.tag_name }}"
+            if [ "${tag#v}" != "$manifest" ]; then
+              echo "::error::Tag $tag does not match manifest.json version $manifest"
+              exit 1
+            fi
+          fi
+          echo "version=$manifest" >> "$GITHUB_OUTPUT"
+
+      - name: Build the zip
+        run: |
+          name="SteamEngine-PC-${{ steps.version.outputs.version }}"
+          mkdir -p "build/$name"
+          cp -r pc/. "build/$name/"
+          cp LICENSE "build/$name/"
+          # cmd.exe needs CRLF; checkout on Linux keeps it through .gitattributes, check anyway
+          for f in "build/$name"/*.cmd; do
+            grep -q $'\r$' "$f" || { echo "::error::$f has no CRLF line endings"; exit 1; }
+          done
+          (cd build && zip -r -X "$name.zip" "$name")
+          echo "ZIP=build/$name.zip" >> "$GITHUB_ENV"
+
+      - name: Attach to the release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" "$ZIP" --clobber
+
+      - name: Keep as workflow artifact
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: steam-engine-pc
+          path: ${{ env.ZIP }}
