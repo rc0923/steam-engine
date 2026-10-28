@@ -138,8 +138,24 @@ function Get-SteamLibraries($steamRoot) {
         # UTF-8 without BOM (PS 5.1 would read ANSI and garble non-ASCII paths)
         foreach ($m in [regex]::Matches((Get-Content $vdf -Raw -Encoding UTF8), '"path"\s+"([^"]+)"')) { $paths += ($m.Groups[1].Value -replace '\\\\', '\') }
     }
-    # without a trailing backslash; Sort-Object -Unique ignores case
-    return @($paths | ForEach-Object { $_.TrimEnd('\') } | Sort-Object -Unique)
+    # without a trailing backslash, in the spelling of the file system (Steam keeps its own folder in
+    # lower case, c:\program files (x86)\steam); Sort-Object -Unique ignores case
+    return @($paths | ForEach-Object { Get-ActualPath $_.TrimEnd('\') } | Sort-Object -Unique)
+}
+
+# A path as the file system spells it; unchanged if a part of it does not exist
+function Get-ActualPath($path) {
+    try {
+        $dir = [IO.DirectoryInfo]::new($path)
+        $parts = @()
+        while ($dir.Parent) {
+            $match = @($dir.Parent.GetFileSystemInfos($dir.Name))
+            if ($match.Count -ne 1) { return $path }
+            $parts = @($match[0].Name) + $parts
+            $dir = $dir.Parent
+        }
+        return (Join-Path $dir.Name.ToUpper() ($parts -join '\'))
+    } catch { return $path }
 }
 
 function Save-TaskDefinition($name) {
@@ -272,23 +288,35 @@ if (-not $Update) {
         }
         # @(): with only the main Steam folder the function gives one string, not a list
         $libs = @(Get-SteamLibraries $steamRoot)
-        Info 'Steam libraries:'
-        for ($i = 0; $i -lt $libs.Count; $i++) {
-            $drive = $null
-            try { $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($libs[$i])) } catch { }
-            if ($drive -and $drive.IsReady) {
-                Info ("  [{0}] {1} ({2} GB free)" -f ($i + 1), $libs[$i], [math]::Floor($drive.AvailableFreeSpace / 1GB))
+        if (-not $InstallLibrary) {
+            if ($libs.Count -eq 1) {
+                $InstallLibrary = $libs[0]
+                Info "New games will be installed to the only Steam library: $InstallLibrary"
             } else {
-                Info ("  [{0}] {1} (drive not available)" -f ($i + 1), $libs[$i])
+                Info 'Your Steam libraries:'
+                for ($i = 0; $i -lt $libs.Count; $i++) {
+                    $drive = $null
+                    try { $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($libs[$i])) } catch { }
+                    if ($drive -and $drive.IsReady) {
+                        Info ("  {0} = {1} ({2} GB free)" -f ($i + 1), $libs[$i], [math]::Floor($drive.AvailableFreeSpace / 1GB))
+                    } else {
+                        Info ("  {0} = {1} (drive not available)" -f ($i + 1), $libs[$i])
+                    }
+                }
+                for ($try = 1; -not $InstallLibrary; $try++) {
+                    $choice = Read-Value "Which of them should new games be installed to? Type its number (1 to $($libs.Count)) and press Enter, or just Enter for" '1'
+                    $n = 0
+                    if ([int]::TryParse("$choice", [ref]$n) -and $n -ge 1 -and $n -le $libs.Count) {
+                        $InstallLibrary = $libs[$n - 1]
+                    } elseif ($try -ge 3) {
+                        throw "Invalid library number '$choice' (1 to $($libs.Count))."
+                    } else {
+                        Warn "'$choice' is not one of the numbers 1 to $($libs.Count)."
+                    }
+                }
             }
         }
         if (-not $MqttHost) { $MqttHost = Read-Value 'Address of the MQTT broker (Home Assistant)' 'homeassistant.local' }
-        if (-not $InstallLibrary) {
-            $choice = Read-Value 'Which library should games be installed to? Number' '1'
-            $n = 0
-            if (-not [int]::TryParse("$choice", [ref]$n) -or $n -lt 1 -or $n -gt $libs.Count) { throw "Invalid library number '$choice' (1 to $($libs.Count))." }
-            $InstallLibrary = $libs[$n - 1]
-        }
         Save-Settings
         $settingsSaved = $true
     }

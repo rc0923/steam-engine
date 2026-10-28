@@ -162,6 +162,9 @@ Going back to 0.2.0, in this order:
   without `-Update` asks whether to lock the screen after an automatic logon (unless the task exists
   or `-LockAtLogon` is given). At the end it checks that the agent runs and says what is left to do in
   Home Assistant (add the integration on a first setup, otherwise the same version).
+- Setup, library for new games: asked right below the list of libraries (numbered "1 = <path>"),
+  three tries for a valid number; with only one library there is no question. The paths are shown
+  and saved as the file system spells them (Steam keeps its own folder in lower case).
 
 ### Entity IDs, names and texts
 
