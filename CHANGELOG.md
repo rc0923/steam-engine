@@ -53,6 +53,15 @@ Going back to 0.2.0, in this order:
    retained depot list once the PC runs 0.2 (`mqtt.publish` with `topic: steam/depots`, empty
    payload, `retain: true`), otherwise games the 0.2 PC updated keep showing as outdated.
 
+### Current game
+
+- New `sensor.steam_engine_current_game`: the name of the Steam game running on the PC (from the
+  library, "Game <appid>" if it has none), unknown when no game runs. Attributes `appid` and
+  `started` (kept over a restart of Home Assistant while the same game runs); the entity picture is
+  the game's header image from the Steam CDN, loaded by the browser. Use it in cards, or trigger on
+  it to start a scene per game. Only games started through Steam are seen (the agent reads the
+  running app ID from Steam); the PC side needs no update for it.
+
 ### Installing and updating with the Steam client
 
 - Games are installed and updated by the Steam client instead of SteamCMD. A first install writes a

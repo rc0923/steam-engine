@@ -295,6 +295,9 @@
       },
       "download_progress": {
         "name": "Download-Fortschritt"
+      },
+      "current_game": {
+        "name": "Aktuelles Spiel"
       }
     }
   }

@@ -22,6 +22,7 @@ LAST_ANSWER_SENSOR_ENTITY_ID = "sensor.steam_engine_last_answer"
 QUERY_SENSOR_ENTITY_ID = "sensor.steam_engine_query"
 NOT_INSTALLED_SENSOR_ENTITY_ID = "sensor.steam_engine_not_installed"
 ENTITY_DOWNLOAD_PROGRESS = "sensor.steam_engine_download_progress"
+ENTITY_CURRENT_GAME = "sensor.steam_engine_current_game"
 
 # Label that plugins give their entities while they need the PC: "PC busy" (label ID pc_busy)
 LABEL_PC_BUSY = "pc_busy"

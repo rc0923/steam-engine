@@ -295,6 +295,9 @@
       },
       "download_progress": {
         "name": "Download progress"
+      },
+      "current_game": {
+        "name": "Current game"
       }
     }
   }

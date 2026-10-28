@@ -1,4 +1,4 @@
-"""Sensors of the Steam update check, the owned games and the download progress."""
+"""Sensors of the Steam update check, the owned games, the download progress and the running game."""
 
 from __future__ import annotations
 
@@ -8,12 +8,15 @@ from typing import Any
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import Event, EventStateChangedData, HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.util import dt as dt_util
 
+from .agent_entities import AgentEntities
 from .const import (
+    ENTITY_CURRENT_GAME,
     ENTITY_DOWNLOAD_PROGRESS,
     LAST_ANSWER_SENSOR_ENTITY_ID,
     NOT_INSTALLED_SENSOR_ENTITY_ID,
@@ -24,6 +27,7 @@ from .steam_jobs import SteamJobs
 from .steam_owned import SteamOwned
 from .steam_progress import SteamProgress
 from .steam_updates import SteamUpdates
+from .texts import Texts
 
 
 async def async_setup_entry(
@@ -37,6 +41,7 @@ async def async_setup_entry(
             SteamQuerySensor(entry, updates),
             SteamNotInstalledSensor(entry, entry.runtime_data.owned),
             SteamDownloadProgressSensor(entry, entry.runtime_data.progress, entry.runtime_data.jobs),
+            SteamCurrentGameSensor(entry, entry.runtime_data.power.agent, entry.runtime_data.owned),
         ]
     )
 
@@ -201,3 +206,83 @@ class SteamDownloadProgressSensor(_UpdatesEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         return {"job": self._jobs.job, "queue": self._jobs.queue}
+
+
+GAME_PICTURE_URL = "https://cdn.cloudflare.steamstatic.com/steam/apps/{appid}/header.jpg"
+
+
+class SteamCurrentGameSensor(SensorEntity, RestoreEntity):
+    """Name of the Steam game running on the PC (unknown when none runs), attributes appid and
+    started; the entity picture is the game's header image from the Steam CDN."""
+
+    _attr_should_poll = False
+    _attr_has_entity_name = True
+    _attr_translation_key = "current_game"
+    _attr_icon = "mdi:gamepad-variant"
+
+    def __init__(self, entry: ConfigEntry, agent: AgentEntities, owned: SteamOwned) -> None:
+        self._attr_unique_id = f"{entry.entry_id}_current_game"
+        self.entity_id = ENTITY_CURRENT_GAME
+        self._agent = agent
+        self._owned = owned
+        self._appid = ""
+        self._started: datetime | None = None
+        self._restored: tuple[str, datetime | None] | None = None
+        self._last: Any = None
+
+    async def async_added_to_hass(self) -> None:
+        last = await self.async_get_last_state()
+        if last is not None and last.attributes.get("appid"):
+            # Keep the start time over a restart of HA if the same game still runs (the agent's
+            # sensor may come back only after this one).
+            self._restored = (
+                str(last.attributes["appid"]),
+                dt_util.parse_datetime(str(last.attributes.get("started") or "")),
+            )
+        self.async_on_remove(
+            async_track_state_change_event(
+                self.hass, [self._agent.game_running, self._agent.library], self._on_state_change
+            )
+        )
+        self.async_on_remove(self._owned.async_add_listener(self._refresh))
+        self._refresh()
+
+    @callback
+    def _on_state_change(self, event: Event[EventStateChangedData]) -> None:
+        self._refresh()
+
+    def _running_appid(self) -> str:
+        state = self.hass.states.get(self._agent.game_running)
+        if state is None or state.state != "on":
+            return ""
+        appid = str(state.attributes.get("appid") or "")
+        return "" if appid in ("", "0") else appid
+
+    def _name(self, appid: str) -> str:
+        library = self.hass.states.get(self._agent.library)
+        games = list(library.attributes.get("games") or []) if library is not None else []
+        for game in games + self._owned.missing:
+            if isinstance(game, dict) and str(game.get("appid")) == appid and game.get("name"):
+                return str(game["name"])
+        return Texts(self.hass)("game_fallback", appid=appid)
+
+    @callback
+    def _refresh(self) -> None:
+        appid = self._running_appid()
+        if appid != self._appid:
+            self._appid = appid
+            self._started = dt_util.utcnow() if appid else None
+            if appid and self._restored is not None:
+                if self._restored[0] == appid and self._restored[1] is not None:
+                    self._started = self._restored[1]
+                self._restored = None
+        self._attr_native_value = self._name(appid) if appid else None
+        self._attr_entity_picture = GAME_PICTURE_URL.format(appid=appid) if appid else None
+        self._attr_extra_state_attributes = {
+            "appid": appid or None,
+            "started": self._started.isoformat() if self._started else None,
+        }
+        current = (self._attr_native_value, self._attr_extra_state_attributes)
+        if current != self._last:
+            self._last = current
+            self.async_write_ha_state()
