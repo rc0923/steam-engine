@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Firmware and build guide for a Wake-on-LAN box (`hardware/wol-box/`): a WT32-ETH01 with ESPHome
+  that switches on a PC on Wi-Fi through a cable into its LAN port.
+
 ## 0.3.0 – 2026-10-28
 
 The Steam client installs the games now instead of SteamCMD, the update check also finds updates of

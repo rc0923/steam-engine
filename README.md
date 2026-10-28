@@ -42,8 +42,9 @@ build.
   in by itself when it starts (account remembered, not in offline mode), because it installs the games.
 - Something in Home Assistant that can switch the PC on: a button, switch or script. For example the
   button of the *Wake on LAN* integration (needs the PC's MAC address; over Wi-Fi it usually works only
-  from sleep, not from off), a smart plug with "power on after AC loss" in the BIOS, or a small
-  device that presses the power button. Optional: a binary sensor that shows whether the PC is
+  from sleep, not from off; for a PC on Wi-Fi see the [Wake-on-LAN box](hardware/wol-box/README.md)),
+  a smart plug with "power on after AC loss" in the BIOS, or a small device that presses the power
+  button. Optional: a binary sensor that shows whether the PC is
   reachable (e.g. Ping).
 - The Home Assistant Companion App for push notifications.
 - Optional: a Steam Web API key and your SteamID64 to notice new purchases.
