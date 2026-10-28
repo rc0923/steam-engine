@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 – not released yet
+## 0.3.0 – 2026-10-28
 
 The Steam client installs the games now instead of SteamCMD, the update check also finds updates of
 single depots, and the PC side got smaller and safer: one scheduled task, the MQTT password
