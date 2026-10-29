@@ -4,6 +4,8 @@
 
 - Firmware and build guide for a Wake-on-LAN box (`hardware/wol-box/`): a WT32-ETH01 with ESPHome
   that switches on a PC on Wi-Fi through a cable into its LAN port.
+- Fixed: the push "Steam Engine is not reporting" came right after waking the PC when it had been
+  off for more than about 10 minutes. The 10 minutes now count from the PC switching on.
 
 ## 0.3.0 – 2026-10-28
 

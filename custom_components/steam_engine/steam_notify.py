@@ -531,9 +531,9 @@ class SteamNotify:
             return None
         if agent is not None and agent.state not in NOT_FROM:
             return None
-        # Counted from whichever came first, PC on or agent unavailable, so either one lasting
-        # 10 min is enough
-        return min(pc.last_changed, agent.last_changed) if agent is not None else pc.last_changed
+        # Counted from whichever came last, PC on or agent unavailable: the agent goes unavailable
+        # while the PC is off, so after a wake only the time since PC on counts
+        return max(pc.last_changed, agent.last_changed) if agent is not None else pc.last_changed
 
     @callback
     def _on_agent_change(self, _event: Event) -> None:
