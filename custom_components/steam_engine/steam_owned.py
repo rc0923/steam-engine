@@ -1,7 +1,8 @@
 """Owned Steam games: which bought games are not installed, and new purchases.
 
 The PC stays off: the Steam Web API answers for the account (key and SteamID64 on the settings page).
-Free games that were never played are not part of the answer.
+Free games count once played (Steam gives the licence then); free games never played are not part
+of the answer.
 """
 
 from __future__ import annotations
@@ -61,6 +62,9 @@ class SteamOwned:
         self.missing: list[dict[str, str]] = []  # owned, not installed: [{appid, name}] by name
         self.owned: list[str] = []
         self.new: list[str] = []
+        # The known list includes the played free games (older versions left them out: the first check
+        # with them must not report them as new purchases)
+        self.with_free = False
 
     # --- lifecycle -------------------------------------------------------------------------
 
@@ -91,12 +95,13 @@ class SteamOwned:
             listener()
 
     @callback
-    def restore(self, missing: list[dict[str, str]] | None, owned: list[str] | None) -> None:
+    def restore(self, missing: list[dict[str, str]] | None, owned: list[str] | None, with_free: bool) -> None:
         """Take over the last known result after a restart (from the sensor's restore state)."""
         if missing is not None and not self.missing:
             self.missing = missing
         if owned is not None and not self.owned:
             self.owned = owned
+            self.with_free = with_free
         self._changed()
 
     # --- triggers --------------------------------------------------------------------------
@@ -156,10 +161,10 @@ class SteamOwned:
             key=lambda g: g["name"].lower(),  # not case sensitive
         )
         # New = not owned before. Uninstalled games were owned already and do not count; on the
-        # very first check (nothing known) it stays quiet.
+        # very first check (nothing known) it stays quiet, as does the first one with the free games.
         before = set(self.owned)
-        new = [g["appid"] for g in missing if g["appid"] not in before] if before else []
-        self.missing, self.owned, self.new = missing, owned, new
+        new = [g["appid"] for g in missing if g["appid"] not in before] if before and self.with_free else []
+        self.missing, self.owned, self.new, self.with_free = missing, owned, new, True
         self._changed()
         _LOGGER.info("Owned games: %s, not installed %s, new %s", len(owned), len(missing), new)
         if new:
@@ -167,7 +172,13 @@ class SteamOwned:
         return {"games": missing, "new": new, "skipped": False}
 
     async def _fetch(self) -> list[dict[str, Any]] | None:
-        params = {"key": self.api_key, "steamid": self.steam_id, "include_appinfo": "1", "format": "json"}
+        params = {
+            "key": self.api_key,
+            "steamid": self.steam_id,
+            "include_appinfo": "1",
+            "include_played_free_games": "1",  # otherwise played free games are missing
+            "format": "json",
+        }
         session = async_get_clientsession(self.hass)
         try:
             async with session.get(OWNED_URL, params=params, timeout=REQUEST_TIMEOUT) as response:

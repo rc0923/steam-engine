@@ -170,6 +170,7 @@ class SteamNotInstalledSensor(_UpdatesEntity, RestoreEntity):
             self._owned.restore(
                 list(games) if isinstance(games, list) else None,
                 [str(i) for i in owned] if isinstance(owned, list) else None,
+                last.attributes.get("with_free_games") is True,
             )
         await super().async_added_to_hass()
 
@@ -179,7 +180,12 @@ class SteamNotInstalledSensor(_UpdatesEntity, RestoreEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        return {"games": self._owned.missing, "owned": self._owned.owned, "new": self._owned.new}
+        return {
+            "games": self._owned.missing,
+            "owned": self._owned.owned,
+            "new": self._owned.new,
+            "with_free_games": self._owned.with_free,
+        }
 
 
 class SteamDownloadProgressSensor(_UpdatesEntity):

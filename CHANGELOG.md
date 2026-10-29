@@ -6,6 +6,9 @@
   that switches on a PC on Wi-Fi through a cable into its LAN port.
 - Fixed: the push "Steam Engine is not reporting" came right after waking the PC when it had been
   off for more than about 10 minutes. The 10 minutes now count from the PC switching on.
+- Free-to-play games you have played once now count as owned, so they show up among the games that
+  are not installed and can be installed from Home Assistant. The first check after the update takes
+  them in quietly (no "new purchase" push). Free games never played still need "Play" in Steam once.
 
 ## 0.3.0 – 2026-10-28
 
