@@ -1,0 +1,38 @@
+# Checks every push and pull request: hassfest (Home Assistant's own checks of the integration),
+# the HACS validation and the tests in tests/ (pytest-homeassistant-custom-component, which pins
+# the Home Assistant version in requirements_test.txt).
+name: Validate
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  hassfest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: home-assistant/actions/hassfest@master
+
+  hacs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: hacs/action@main
+        with:
+          category: integration
+          # Not checkable while the repository is private (description, topics) or not needed
+          # (brands: the integration brings its icons in custom_components/steam_engine/brand)
+          ignore: brands description topics
+
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: requirements_test.txt
+      - run: pip install -r requirements_test.txt
+      - run: pytest
