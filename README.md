@@ -47,7 +47,8 @@ build.
   button. Optional: a binary sensor that shows whether the PC is
   reachable (e.g. Ping).
 - The Home Assistant Companion App for push notifications.
-- Optional: a Steam Web API key and your SteamID64 to notice new purchases.
+- Optional: a Steam Web API key and your SteamID64 to notice new purchases and to pick games to
+  install (without them the list of games that are not installed stays empty).
 
 ## Installation
 
@@ -166,7 +167,8 @@ Then remove the integration under *Settings → Devices & services*.
 ## Entities
 
 Entity names follow the language of Home Assistant (English and German so far). The integration
-brings no dashboard; use the entities in any card you like. Its entities belong to the device
+brings no dashboard; use the entities in any card you like, or start with the
+[dashboard example](#dashboard-example). Its entities belong to the device
 "Steam Engine", the agent's to the device "Steam PC". "Steam Engine" is shown as connected through
 "Steam PC" from the first start of the integration after the agent has reported.
 
@@ -186,6 +188,17 @@ From the integration:
 | `sensor.steam_engine_download_progress` | Download progress in percent (attributes `job`, `queue`) |
 | `sensor.steam_engine_current_game` | Name of the Steam game running on the PC, unknown when none runs (attributes `appid`, `started`; picture: the game's header image from the Steam CDN) |
 | `sensor.steam_engine_last_answer`, `sensor.steam_engine_query` | Details of the last update check |
+| `select.steam_engine_game_to_install` | Pick an owned game that is not installed (needs the Steam Web API key and SteamID64) |
+| `button.steam_engine_install_game` | Install the game picked in `select.steam_engine_game_to_install` |
+| `select.steam_engine_installed_game` | Pick an installed game |
+| `button.steam_engine_uninstall_game` | Uninstall the game picked in `select.steam_engine_installed_game` |
+
+A pick lasts 10 minutes. It also ends when its button starts the job, when the game leaves the list,
+and when Home Assistant restarts or the integration reloads (e.g. after changing its options), so a
+pick made and forgotten is not acted on later. The device page of "Steam Engine" (*Settings →
+Devices & services → Devices → Steam Engine*) shows all of them, so you can install a game there
+without any dashboard; its Press button does not ask before it uninstalls, the dashboard example
+below does.
 
 From the agent on the PC (device "Steam PC"; these are the entity IDs of a new install, entities
 that already exist keep theirs):
@@ -205,6 +218,111 @@ that already exist keep theirs):
 | `button.steam_pc_shutdown`, `button.steam_pc_restart`, `button.steam_pc_lock` | Shut down, restart or lock the PC |
 
 The MQTT details are in [PROTOCOL.md](PROTOCOL.md).
+
+## Dashboard example
+
+A view with built-in cards only (no HACS cards): the PC, the running game, updates, and installing
+or uninstalling a game. Create a new dashboard (*Settings → Dashboards → Add dashboard → New
+dashboard from scratch*), open it, choose *Edit dashboard → ⋮ → Raw configuration editor* and paste
+it. It uses the entity IDs of a new install; if yours differ, change them.
+
+```yaml
+views:
+  - title: Steam
+    type: sections
+    max_columns: 3
+    sections:
+      - type: grid
+        cards:
+          - type: heading
+            heading: PC
+          - type: tile
+            entity: switch.steam_engine_pc
+            icon_tap_action:
+              action: more-info
+          - type: tile
+            entity: switch.steam_engine_auto_off
+          - type: tile
+            entity: sensor.steam_engine_current_game
+            grid_options:
+              columns: full
+          - type: tile
+            entity: sensor.steam_engine_download_progress
+            grid_options:
+              columns: full
+      - type: grid
+        cards:
+          - type: heading
+            heading: Updates
+          - type: tile
+            entity: sensor.steam_engine_updates
+            name: Updates (tap to check now)
+            tap_action:
+              action: perform-action
+              perform_action: steam_engine.check_updates
+            grid_options:
+              columns: full
+          - type: markdown
+            content: |
+              {% for g in state_attr('sensor.steam_engine_updates', 'games') or [] -%}
+              - {{ g.name }} ({{ g.size_mb }} MB installed)
+              {% else -%}
+              No updates.
+              {%- endfor %}
+          - type: tile
+            entity: switch.steam_engine_install_new_purchases
+            grid_options:
+              columns: full
+      - type: grid
+        cards:
+          - type: heading
+            heading: Library
+          - type: tile
+            entity: select.steam_engine_game_to_install
+            features:
+              - type: select-options
+            grid_options:
+              columns: full
+          - type: tile
+            entity: button.steam_engine_install_game
+            tap_action:
+              action: perform-action
+              perform_action: button.press
+              target:
+                entity_id: button.steam_engine_install_game
+            icon_tap_action:
+              action: perform-action
+              perform_action: button.press
+              target:
+                entity_id: button.steam_engine_install_game
+            grid_options:
+              columns: full
+          - type: tile
+            entity: select.steam_engine_installed_game
+            features:
+              - type: select-options
+            grid_options:
+              columns: full
+          - type: tile
+            entity: button.steam_engine_uninstall_game
+            tap_action:
+              action: perform-action
+              perform_action: button.press
+              target:
+                entity_id: button.steam_engine_uninstall_game
+              confirmation:
+                text: Uninstall the picked game?
+            # without this, a tap on the icon would press the button without asking
+            icon_tap_action:
+              action: perform-action
+              perform_action: button.press
+              target:
+                entity_id: button.steam_engine_uninstall_game
+              confirmation:
+                text: Uninstall the picked game?
+            grid_options:
+              columns: full
+```
 
 ## Services
 

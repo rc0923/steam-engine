@@ -273,6 +273,22 @@
         "name": "Durch Erweiterung belegt"
       }
     },
+    "button": {
+      "install_game": {
+        "name": "Spiel installieren"
+      },
+      "uninstall_game": {
+        "name": "Spiel deinstallieren"
+      }
+    },
+    "select": {
+      "game_to_install": {
+        "name": "Spiel zum Installieren"
+      },
+      "installed_game": {
+        "name": "Installiertes Spiel"
+      }
+    },
     "sensor": {
       "updates": {
         "name": "Updates",
@@ -299,6 +315,11 @@
       "current_game": {
         "name": "Aktuelles Spiel"
       }
+    }
+  },
+  "exceptions": {
+    "no_game_picked": {
+      "message": "Erst ein Spiel auswählen."
     }
   }
 }

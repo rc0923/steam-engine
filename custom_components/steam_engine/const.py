@@ -23,6 +23,10 @@ QUERY_SENSOR_ENTITY_ID = "sensor.steam_engine_query"
 NOT_INSTALLED_SENSOR_ENTITY_ID = "sensor.steam_engine_not_installed"
 ENTITY_DOWNLOAD_PROGRESS = "sensor.steam_engine_download_progress"
 ENTITY_CURRENT_GAME = "sensor.steam_engine_current_game"
+ENTITY_GAME_TO_INSTALL = "select.steam_engine_game_to_install"
+ENTITY_INSTALLED_GAME = "select.steam_engine_installed_game"
+ENTITY_INSTALL_GAME = "button.steam_engine_install_game"
+ENTITY_UNINSTALL_GAME = "button.steam_engine_uninstall_game"
 # The agent's MQTT device "Steam PC" (identifiers in steam-agent.ps1), parent of the device "Steam Engine"
 AGENT_DEVICE = ("mqtt", "steam_pc")
 

@@ -3,8 +3,9 @@
 The integration talks to a small agent on the PC over MQTT (see PROTOCOL.md). Its parts:
 pc_power.py (wake, auto off, idle prompt, reminder, the PC switch), steam_updates.py (update
 check), steam_jobs.py (install and uninstall jobs with a queue), steam_notify.py (pushes),
-steam_owned.py (owned games and new purchases), steam_progress.py (download state) and
-plugin_busy.py (plugins that keep the PC busy). All settings are on one options page.
+steam_owned.py (owned games and new purchases), steam_progress.py (download state),
+plugin_busy.py (plugins that keep the PC busy) and game_choice.py with select.py and button.py
+(pick a game and install or uninstall it). All settings are on one options page.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from homeassistant.helpers.start import async_at_started
 from .agent_entities import resolve_agent_entities
 from .const import DOMAIN, merged_options
 from .device import steam_engine_device
+from .game_choice import GameChoice
 from .own_entities import OwnEntities
 from .pc_power import PcPower
 from .plugin_busy import PluginBusy
@@ -33,7 +35,7 @@ from .steam_owned import SteamOwned
 from .steam_progress import SteamProgress
 from .steam_updates import SteamUpdates
 
-PLATFORMS = [Platform.BINARY_SENSOR, Platform.SENSOR, Platform.SWITCH]
+PLATFORMS = [Platform.BINARY_SENSOR, Platform.BUTTON, Platform.SELECT, Platform.SENSOR, Platform.SWITCH]
 
 SERVICE_PC_WAKE = "pc_wake"
 SERVICE_PC_SHUTDOWN_WHEN_IDLE = "pc_shutdown_when_idle"
@@ -79,6 +81,7 @@ class SteamEngineData:
     progress: SteamProgress
     plugin_busy: PluginBusy
     device: DeviceInfo
+    choice: GameChoice
 
 
 type SteamEngineConfigEntry = ConfigEntry[SteamEngineData]
@@ -97,7 +100,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: SteamEngineConfigEntry) 
     owned = SteamOwned(hass, options, agent, own)
     plugin_busy = PluginBusy(hass)
     entry.runtime_data = SteamEngineData(
-        power, updates, jobs, notify, owned, progress, plugin_busy, steam_engine_device(hass, entry)
+        power, updates, jobs, notify, owned, progress, plugin_busy, steam_engine_device(hass, entry), GameChoice(hass)
     )
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
@@ -120,6 +123,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: SteamEngineConfigEntry) 
     entry.async_on_unload(owned.async_stop)
     entry.async_on_unload(progress.async_stop)
     entry.async_on_unload(plugin_busy.async_stop)
+    entry.async_on_unload(entry.runtime_data.choice.async_stop)
     entry.async_on_unload(entry.add_update_listener(_async_options_updated))
     _register_services(hass, entry, entry.runtime_data)
     return True

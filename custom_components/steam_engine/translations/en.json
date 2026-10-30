@@ -273,6 +273,22 @@
         "name": "Busy by plugin"
       }
     },
+    "button": {
+      "install_game": {
+        "name": "Install game"
+      },
+      "uninstall_game": {
+        "name": "Uninstall game"
+      }
+    },
+    "select": {
+      "game_to_install": {
+        "name": "Game to install"
+      },
+      "installed_game": {
+        "name": "Installed game"
+      }
+    },
     "sensor": {
       "updates": {
         "name": "Updates",
@@ -299,6 +315,11 @@
       "current_game": {
         "name": "Current game"
       }
+    }
+  },
+  "exceptions": {
+    "no_game_picked": {
+      "message": "Pick a game first."
     }
   }
 }
