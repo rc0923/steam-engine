@@ -3,19 +3,27 @@
 They come by MQTT discovery with fixed unique IDs, but their entity IDs can differ from setup to
 setup (renamed by the user, or created before the PC side suggested one). So the integration looks
 them up in the entity registry by unique ID. One that is not there yet (agent never ran) falls back
-to the default entity ID that discovery gives a new entity (default_entity_id); after the agent's
-first run, reload the integration.
+to the default entity ID that discovery gives a new entity (default_entity_id); while one is
+missing there is a hint under Repairs, and the integration reloads by itself once the agent has
+created them all (first start of the PC side).
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, fields
+from datetime import datetime, timedelta
 import logging
 
-from homeassistant.core import HomeAssistant
+from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.event import async_call_later
+
+from .issues import ISSUE_AGENT_MISSING, set_issue
 
 _LOGGER = logging.getLogger(__name__)
+
+# The agent creates its entities within seconds of each other; reload once they are all there
+RELOAD_DELAY = timedelta(seconds=10)
 
 PLATFORM = "mqtt"
 
@@ -56,8 +64,8 @@ class AgentEntities:
     shutdown_button: str
 
 
-def resolve_agent_entities(hass: HomeAssistant) -> AgentEntities:
-    registry = er.async_get(hass)
+def _lookup(registry: er.EntityRegistry) -> tuple[dict[str, str], list[str]]:
+    """Entity ID per field (the default one when missing) and the default IDs of the missing ones."""
     found: dict[str, str] = {}
     missing: list[str] = []
     for field in fields(AgentEntities):
@@ -68,10 +76,54 @@ def resolve_agent_entities(hass: HomeAssistant) -> AgentEntities:
             entity_id = default_entity_id
             missing.append(entity_id)
         found[field.name] = entity_id
+    return found, missing
+
+
+def resolve_agent_entities(hass: HomeAssistant) -> tuple[AgentEntities, bool]:
+    """The agent's entity IDs, and whether all of them are there."""
+    found, missing = _lookup(er.async_get(hass))
     if missing:
         _LOGGER.warning(
             "Steam agent entities not found yet (has the agent run on the PC?), using %s; "
-            "reload Steam Engine after the agent's first start",
+            "Steam Engine reloads by itself after the agent's first start",
             ", ".join(missing),
         )
-    return AgentEntities(**found)
+    set_issue(hass, ISSUE_AGENT_MISSING, bool(missing))
+    return AgentEntities(**found), not missing
+
+
+@callback
+def async_reload_when_agent_appears(hass: HomeAssistant, entry_id: str) -> CALLBACK_TYPE:
+    """While agent entities are missing: reload the integration once the agent has created them all."""
+    registry = er.async_get(hass)
+    unique_ids = {unique_id for unique_id, _ in UNIQUE_IDS.values()}
+    cancel_timer: CALLBACK_TYPE | None = None
+
+    @callback
+    def reload(_now: datetime) -> None:
+        nonlocal cancel_timer
+        cancel_timer = None
+        if not _lookup(registry)[1]:
+            hass.config_entries.async_schedule_reload(entry_id)
+
+    @callback
+    def on_registry(event: Event[er.EventEntityRegistryUpdatedData]) -> None:
+        nonlocal cancel_timer
+        if event.data["action"] != "create":
+            return
+        created = registry.async_get(event.data["entity_id"])
+        if created is None or created.platform != PLATFORM or created.unique_id not in unique_ids:
+            return
+        if cancel_timer is not None:
+            cancel_timer()
+        cancel_timer = async_call_later(hass, RELOAD_DELAY, reload)
+
+    unsub = hass.bus.async_listen(er.EVENT_ENTITY_REGISTRY_UPDATED, on_registry)
+
+    @callback
+    def stop() -> None:
+        unsub()
+        if cancel_timer is not None:
+            cancel_timer()
+
+    return stop

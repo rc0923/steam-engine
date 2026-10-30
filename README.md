@@ -47,8 +47,9 @@ build.
   button. Optional: a binary sensor that shows whether the PC is
   reachable (e.g. Ping).
 - The Home Assistant Companion App for push notifications.
-- Optional: a Steam Web API key and your SteamID64 to notice new purchases and to pick games to
-  install (without them the list of games that are not installed stays empty).
+- Optional: a Steam Web API key (steamcommunity.com/dev/apikey) and your Steam profile to notice new
+  purchases and to pick games to install (without them the list of games that are not installed
+  stays empty). The game details of the profile must be public.
 
 ## Installation
 
@@ -109,8 +110,9 @@ SteamCMD is still there as a second method, but only when you choose it: run the
 login with Steam Guard), or set `InstallMethod = 'steamcmd'` in `settings.psd1` and run the setup
 again. There is no automatic switch between the two methods.
 
-After the agent's first start the device **Steam PC** appears in Home Assistant. Reload the Steam
-Engine integration once so it finds the agent's entities.
+After the agent's first start the device **Steam PC** appears in Home Assistant, and the Steam Engine
+integration reloads by itself to pick up the agent's entities. Until then *Settings → Repairs* says
+that the PC side has not reported yet.
 
 For waking to be useful the PC has to start without anyone logging in: Windows autologon. The setup
 offers to set it up while it is off. It works like
@@ -174,7 +176,17 @@ Then remove the integration under *Settings → Devices & services*.
 | Auto off | Idle time, quiet time, minimum time after waking, network limit |
 | Idle prompt | When to ask about a PC that was started by hand |
 | Reminder | Reminder while auto off is switched off |
-| Steam | Update check interval, stall limit, page to open, Steam Web API key and SteamID64 |
+| Steam | Update check interval, stall limit, page to open, Steam Web API key and Steam ID |
+
+The Steam ID field takes the SteamID64, the address of your Steam profile or its custom name; it is
+saved as SteamID64. When you change the key or the Steam ID, Steam Engine checks both with Steam
+before it saves them and says what is wrong (key rejected, profile not found, game details not
+public). If Steam cannot be reached, a SteamID64 is saved unchecked.
+
+Problems you have to fix yourself show up under *Settings → Repairs* and go away by themselves once
+fixed: the PC side has not reported yet, Steam rejects the key, the profile shows no games, the Steam
+client on the PC is not signed in (a job failed for that), and the agent does not run although the
+PC is reachable (needs the "PC reachable" sensor).
 
 ## Entities
 

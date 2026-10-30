@@ -530,7 +530,7 @@ if ($agentRuns -and -not $stopped -and $loginOk) {
 }
 if ($firstSetup) {
     Info 'Next, in Home Assistant: install Steam Engine with HACS and add it under Settings > Devices & services.'
-    Info 'The device "Steam PC" appears within a minute; if the integration was there before, reload it once.'
+    Info 'The device "Steam PC" appears within a minute; the integration then picks it up by itself.'
 } else {
     Info 'Home Assistant needs the Steam Engine integration of the same version as these scripts.'
 }

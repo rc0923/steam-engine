@@ -4,8 +4,9 @@ The integration talks to a small agent on the PC over MQTT (see PROTOCOL.md). It
 pc_power.py (wake, auto off, idle prompt, reminder, the PC switch), steam_updates.py (update
 check), steam_jobs.py (install and uninstall jobs with a queue), steam_notify.py (pushes),
 steam_owned.py (owned games and new purchases), steam_progress.py (download state),
-plugin_busy.py (plugins that keep the PC busy) and game_choice.py with select.py and button.py
-(pick a game and install or uninstall it). All settings are on one options page.
+plugin_busy.py (plugins that keep the PC busy), game_choice.py with select.py and button.py
+(pick a game and install or uninstall it) and issues.py (hints under Repairs). All settings are on
+one options page; steam_account.py checks the Steam key and account there.
 """
 
 from __future__ import annotations
@@ -22,10 +23,11 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.start import async_at_started
 
-from .agent_entities import resolve_agent_entities
+from .agent_entities import async_reload_when_agent_appears, resolve_agent_entities
 from .const import DOMAIN, merged_options
 from .device import steam_engine_device
 from .game_choice import GameChoice
+from .issues import SteamEngineIssues, delete_all
 from .own_entities import OwnEntities
 from .pc_power import PcPower
 from .plugin_busy import PluginBusy
@@ -89,7 +91,10 @@ type SteamEngineConfigEntry = ConfigEntry[SteamEngineData]
 
 async def async_setup_entry(hass: HomeAssistant, entry: SteamEngineConfigEntry) -> bool:
     options = merged_options(dict(entry.options))
-    agent = resolve_agent_entities(hass)
+    agent, agent_complete = resolve_agent_entities(hass)
+    if not agent_complete:
+        entry.async_on_unload(async_reload_when_agent_appears(hass, entry.entry_id))
+    issues = SteamEngineIssues(hass, options, agent)
     own = OwnEntities(hass, entry.entry_id)
     power = PcPower(hass, options, agent, own)
     updates = SteamUpdates(hass, options, agent, own)
@@ -114,8 +119,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: SteamEngineConfigEntry) 
         jobs.async_start()
         notify.async_start()
         owned.async_start()
+        issues.async_start()
 
     entry.async_on_unload(async_at_started(hass, _start))
+    entry.async_on_unload(issues.async_stop)
     entry.async_on_unload(power.async_stop)
     entry.async_on_unload(updates.async_stop)
     entry.async_on_unload(jobs.async_stop)
@@ -133,6 +140,10 @@ async def async_unload_entry(hass: HomeAssistant, entry: SteamEngineConfigEntry)
     for service in SERVICES:
         hass.services.async_remove(DOMAIN, service)
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: SteamEngineConfigEntry) -> None:
+    delete_all(hass)
 
 
 async def _async_options_updated(hass: HomeAssistant, entry: SteamEngineConfigEntry) -> None:

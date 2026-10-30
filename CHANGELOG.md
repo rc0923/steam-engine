@@ -51,6 +51,16 @@ autologon itself. Needs Home Assistant 2026.8 or newer.
   that switches on a PC on Wi-Fi through a cable into its LAN port.
 - Each release also has `steam_engine-<version>.zip` with the integration, for installing it without
   HACS.
+- The settings check the Steam Web API key and the Steam ID with Steam before saving them (only when
+  they changed) and say what is wrong. The Steam ID field also takes the profile address or its
+  custom name and saves the SteamID64.
+- Hints under Settings → Repairs for problems you have to fix: the PC side has not reported yet, Steam
+  rejects the key, the profile shows no games, the Steam client on the PC is not signed in, the agent
+  does not run although the PC is reachable. Each goes away by itself once fixed.
+- After the agent's first start the integration reloads by itself to pick up its entities (no more
+  reloading by hand).
+- Fixed: the help text under "Push to" on the settings page showed "Translation error" instead of
+  the text (an example in angle brackets).
 
 ## 0.3.0 – 2026-10-28
 

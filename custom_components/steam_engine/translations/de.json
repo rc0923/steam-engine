@@ -23,7 +23,7 @@
               "link": "Link beim Antippen"
             },
             "data_description": {
-              "notify_service": "Benachrichtigungsdienst der Companion-App (notify.<name>).",
+              "notify_service": "Benachrichtigungsdienst der Companion App (notify.mobile_app_deinhandy).",
               "link": "Dashboard-Pfad, der beim Antippen der Push geöffnet wird."
             }
           },
@@ -80,11 +80,18 @@
               "stalled_minutes": "Push, wenn ein laufender Steam-Auftrag so lange keinen Fortschritt zeigt (geprüft alle 10 min, höchstens alle 30 min).",
               "link": "Dashboard-Pfad, der beim Antippen einer Steam-Push geöffnet wird.",
               "api_key": "Schlüssel von steamcommunity.com/dev/apikey. Damit werden die gekauften Spiele abgefragt (nicht installiert, Neukäufe).",
-              "steam_id": "SteamID64 deines Kontos (17 Ziffern, beginnt mit 7656)."
+              "steam_id": "SteamID64 (17 Ziffern, beginnt mit 7656), die Adresse deines Steam-Profils oder der Name aus deiner benutzerdefinierten Profil-URL (steamcommunity.com/id/deinname). Gespeichert wird die SteamID64."
             }
           }
         }
       }
+    },
+    "error": {
+      "steam_both": "Steam-Web-API-Schlüssel und Steam-ID entweder beide eintragen oder beide leer lassen.",
+      "invalid_api_key": "Steam lehnt den Steam-Web-API-Schlüssel ab. Kopiere ihn noch einmal von steamcommunity.com/dev/apikey.",
+      "steam_id_not_found": "Zu dieser Steam-ID, Adresse oder diesem Namen gibt es kein Steam-Profil.",
+      "profile_private": "Steam zeigt für dieses Profil keine Spiele. Stelle in den Steam-Privatsphäre-Einstellungen „Spieldetails“ auf Öffentlich und prüfe die Steam-ID.",
+      "cannot_connect": "Steam hat nicht geantwortet. Versuche es später noch einmal oder trage die SteamID64 ein."
     }
   },
   "options": {
@@ -111,7 +118,7 @@
               "link": "Link beim Antippen"
             },
             "data_description": {
-              "notify_service": "Benachrichtigungsdienst der Companion-App (notify.<name>).",
+              "notify_service": "Benachrichtigungsdienst der Companion App (notify.mobile_app_deinhandy).",
               "link": "Dashboard-Pfad, der beim Antippen der Push geöffnet wird."
             }
           },
@@ -168,11 +175,18 @@
               "stalled_minutes": "Push, wenn ein laufender Steam-Auftrag so lange keinen Fortschritt zeigt (geprüft alle 10 min, höchstens alle 30 min).",
               "link": "Dashboard-Pfad, der beim Antippen einer Steam-Push geöffnet wird.",
               "api_key": "Schlüssel von steamcommunity.com/dev/apikey. Damit werden die gekauften Spiele abgefragt (nicht installiert, Neukäufe).",
-              "steam_id": "SteamID64 deines Kontos (17 Ziffern, beginnt mit 7656)."
+              "steam_id": "SteamID64 (17 Ziffern, beginnt mit 7656), die Adresse deines Steam-Profils oder der Name aus deiner benutzerdefinierten Profil-URL (steamcommunity.com/id/deinname). Gespeichert wird die SteamID64."
             }
           }
         }
       }
+    },
+    "error": {
+      "steam_both": "Steam-Web-API-Schlüssel und Steam-ID entweder beide eintragen oder beide leer lassen.",
+      "invalid_api_key": "Steam lehnt den Steam-Web-API-Schlüssel ab. Kopiere ihn noch einmal von steamcommunity.com/dev/apikey.",
+      "steam_id_not_found": "Zu dieser Steam-ID, Adresse oder diesem Namen gibt es kein Steam-Profil.",
+      "profile_private": "Steam zeigt für dieses Profil keine Spiele. Stelle in den Steam-Privatsphäre-Einstellungen „Spieldetails“ auf Öffentlich und prüfe die Steam-ID.",
+      "cannot_connect": "Steam hat nicht geantwortet. Versuche es später noch einmal oder trage die SteamID64 ein."
     }
   },
   "services": {
@@ -323,6 +337,28 @@
   "exceptions": {
     "no_game_picked": {
       "message": "Erst ein Spiel auswählen."
+    }
+  },
+  "issues": {
+    "agent_missing": {
+      "title": "Die PC-Seite der Steam Engine hat sich noch nicht gemeldet",
+      "description": "Home Assistant hat den Steam-Agenten des PCs noch nicht gesehen. Richte die PC-Seite ein: die SteamEngine-PC-ZIP des Release (SteamEngine-PC-x.y.z.zip) auf dem Spiele-PC entpacken und Install.cmd doppelklicken (siehe README). Die Steam Engine lädt sich nach dem ersten Start des Agenten innerhalb einer Minute selbst neu, dann verschwindet dieser Hinweis."
+    },
+    "api_key_invalid": {
+      "title": "Steam lehnt den Steam-Web-API-Schlüssel ab",
+      "description": "Die gekauften Spiele können nicht abgefragt werden (nicht installierte Spiele, Neukäufe). Trage den Schlüssel unter Einstellungen > Geräte & Dienste > Steam Engine > Konfigurieren > Steam neu ein (von steamcommunity.com/dev/apikey). Der Hinweis verschwindet nach der nächsten erfolgreichen Prüfung."
+    },
+    "profile_private": {
+      "title": "Steam zeigt für das Steam-Profil keine Spiele",
+      "description": "Die gekauften Spiele können nicht abgefragt werden. Stelle in den Steam-Privatsphäre-Einstellungen (steamcommunity.com/my/edit/settings) „Spieldetails“ auf Öffentlich und prüfe die Steam-ID unter Einstellungen > Geräte & Dienste > Steam Engine > Konfigurieren > Steam. Der Hinweis verschwindet nach der nächsten erfolgreichen Prüfung (stündlich)."
+    },
+    "steam_not_logged_on": {
+      "title": "Der Steam-Client auf dem PC ist nicht angemeldet",
+      "description": "Ein Steam-Auftrag ist gescheitert, weil sich der Steam-Client beim Start nicht angemeldet hat. Melde dich auf dem PC in Steam mit „Angemeldet bleiben“ an, verlasse den Offlinemodus und starte den Auftrag erneut. Der Hinweis verschwindet nach dem nächsten erfolgreichen Auftrag."
+    },
+    "agent_not_running": {
+      "title": "Der Steam-Agent läuft nicht auf dem PC",
+      "description": "Der PC ist seit {minutes} Minuten erreichbar, aber der Steam-Agent meldet sich nicht. Steam-Aufträge und das automatische Ausschalten funktionieren deshalb nicht. Prüfe auf dem PC die geplante Aufgabe „Steam Engine Agent“ oder führe Install.cmd -Update aus. Der Hinweis verschwindet, sobald sich der Agent meldet."
     }
   }
 }

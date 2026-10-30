@@ -53,6 +53,7 @@ from .const import (
     WAKE_ACTIONS,
     merged_options,
 )
+from .steam_account import async_check_account
 
 
 def _number(minimum: int, maximum: int, unit: str) -> NumberSelector:
@@ -189,15 +190,33 @@ def _clean(user_input: dict[str, Any]) -> dict[str, dict]:
     return merged_options(result)
 
 
+async def _checked(hass: HomeAssistant, user_input: dict[str, Any], before: dict[str, dict]) -> tuple[dict, dict]:
+    """The cleaned options and the form errors. Key and Steam ID are checked with Steam when they
+    changed; a profile URL or name is stored as the SteamID64."""
+    options = _clean(user_input)
+    steam = options[SECTION_STEAM]
+    steam[CONF_API_KEY] = (steam.get(CONF_API_KEY) or "").strip()
+    steam[CONF_STEAM_ID] = (steam.get(CONF_STEAM_ID) or "").strip()
+    old = before[SECTION_STEAM]
+    unchanged = ((old.get(CONF_API_KEY) or "").strip(), (old.get(CONF_STEAM_ID) or "").strip())
+    if (steam[CONF_API_KEY], steam[CONF_STEAM_ID]) == unchanged:
+        return options, {}
+    steam[CONF_STEAM_ID], error = await async_check_account(hass, steam[CONF_API_KEY], steam[CONF_STEAM_ID])
+    return options, ({"base": error} if error else {})
+
+
 class SteamEngineConfigFlow(ConfigFlow, domain=DOMAIN):
     """Set up Steam Engine. Settings live in the options (Configure)."""
 
     VERSION = 1
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        options, errors = merged_options(DEFAULT_OPTIONS), {}
         if user_input is not None:
-            return self.async_create_entry(title="Steam Engine", data={}, options=_clean(user_input))
-        return self.async_show_form(step_id="user", data_schema=_schema(self.hass, merged_options(DEFAULT_OPTIONS)))
+            options, errors = await _checked(self.hass, user_input, merged_options(DEFAULT_OPTIONS))
+            if not errors:
+                return self.async_create_entry(title="Steam Engine", data={}, options=options)
+        return self.async_show_form(step_id="user", data_schema=_schema(self.hass, options), errors=errors)
 
     @staticmethod
     @callback
@@ -209,8 +228,9 @@ class SteamEngineOptionsFlow(OptionsFlow):
     """The settings page."""
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        options, errors = merged_options(dict(self.config_entry.options)), {}
         if user_input is not None:
-            return self.async_create_entry(data=_clean(user_input))
-        return self.async_show_form(
-            step_id="init", data_schema=_schema(self.hass, merged_options(dict(self.config_entry.options)))
-        )
+            options, errors = await _checked(self.hass, user_input, options)
+            if not errors:
+                return self.async_create_entry(data=options)
+        return self.async_show_form(step_id="init", data_schema=_schema(self.hass, options), errors=errors)

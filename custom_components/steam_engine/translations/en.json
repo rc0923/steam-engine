@@ -23,7 +23,7 @@
               "link": "Link on tap"
             },
             "data_description": {
-              "notify_service": "Companion app notify service (notify.<name>).",
+              "notify_service": "Companion app notify service (notify.mobile_app_yourphone).",
               "link": "Dashboard path opened when the push is tapped."
             }
           },
@@ -80,11 +80,18 @@
               "stalled_minutes": "A push comes when a running Steam job shows no progress this long (checked every 10 min, at most every 30 min).",
               "link": "Dashboard path opened when a Steam push is tapped.",
               "api_key": "Key from steamcommunity.com/dev/apikey. Used to list your owned games (not installed, new purchases).",
-              "steam_id": "SteamID64 of your account (17 digits, starts with 7656)."
+              "steam_id": "SteamID64 (17 digits, starts with 7656), the address of your Steam profile, or the name from its custom profile URL (steamcommunity.com/id/yourname). Saved as SteamID64."
             }
           }
         }
       }
+    },
+    "error": {
+      "steam_both": "Enter both the Steam Web API key and the Steam ID, or neither.",
+      "invalid_api_key": "Steam rejects the Steam Web API key. Copy it again from steamcommunity.com/dev/apikey.",
+      "steam_id_not_found": "No Steam profile found for this Steam ID, address or name.",
+      "profile_private": "Steam shows no games for this profile. Set \"Game details\" to Public in the Steam privacy settings, and check the Steam ID.",
+      "cannot_connect": "Steam did not answer. Try again later, or enter the SteamID64."
     }
   },
   "options": {
@@ -111,7 +118,7 @@
               "link": "Link on tap"
             },
             "data_description": {
-              "notify_service": "Companion app notify service (notify.<name>).",
+              "notify_service": "Companion app notify service (notify.mobile_app_yourphone).",
               "link": "Dashboard path opened when the push is tapped."
             }
           },
@@ -168,11 +175,18 @@
               "stalled_minutes": "A push comes when a running Steam job shows no progress this long (checked every 10 min, at most every 30 min).",
               "link": "Dashboard path opened when a Steam push is tapped.",
               "api_key": "Key from steamcommunity.com/dev/apikey. Used to list your owned games (not installed, new purchases).",
-              "steam_id": "SteamID64 of your account (17 digits, starts with 7656)."
+              "steam_id": "SteamID64 (17 digits, starts with 7656), the address of your Steam profile, or the name from its custom profile URL (steamcommunity.com/id/yourname). Saved as SteamID64."
             }
           }
         }
       }
+    },
+    "error": {
+      "steam_both": "Enter both the Steam Web API key and the Steam ID, or neither.",
+      "invalid_api_key": "Steam rejects the Steam Web API key. Copy it again from steamcommunity.com/dev/apikey.",
+      "steam_id_not_found": "No Steam profile found for this Steam ID, address or name.",
+      "profile_private": "Steam shows no games for this profile. Set \"Game details\" to Public in the Steam privacy settings, and check the Steam ID.",
+      "cannot_connect": "Steam did not answer. Try again later, or enter the SteamID64."
     }
   },
   "services": {
@@ -323,6 +337,28 @@
   "exceptions": {
     "no_game_picked": {
       "message": "Pick a game first."
+    }
+  },
+  "issues": {
+    "agent_missing": {
+      "title": "The PC side of Steam Engine has not reported yet",
+      "description": "Home Assistant has not seen the Steam agent of the PC yet. Set up the PC side: unzip the SteamEngine-PC zip of the release (SteamEngine-PC-x.y.z.zip) on the gaming PC and double-click Install.cmd (see the README). Steam Engine reloads by itself within a minute after the agent's first start, and this message goes away."
+    },
+    "api_key_invalid": {
+      "title": "Steam rejects the Steam Web API key",
+      "description": "The owned games cannot be checked (games that are not installed, new purchases). Enter the key again under Settings > Devices & services > Steam Engine > Configure > Steam (from steamcommunity.com/dev/apikey). This message goes away after the next successful check."
+    },
+    "profile_private": {
+      "title": "Steam shows no games for the Steam profile",
+      "description": "The owned games cannot be checked. Set \"Game details\" to Public in the Steam privacy settings (steamcommunity.com/my/edit/settings), and check the Steam ID under Settings > Devices & services > Steam Engine > Configure > Steam. This message goes away after the next successful check (every hour)."
+    },
+    "steam_not_logged_on": {
+      "title": "The Steam client on the PC is not signed in",
+      "description": "A Steam job failed because the Steam client did not sign in when it started. On the PC, sign in to Steam with \"Remember me\" and leave offline mode, then start the job again. This message goes away after the next successful job."
+    },
+    "agent_not_running": {
+      "title": "The Steam agent does not run on the PC",
+      "description": "The PC has been reachable for {minutes} minutes, but the Steam agent has not reported, so Steam jobs and automatic shutdown do not work. On the PC, check the scheduled task \"Steam Engine Agent\" or run Install.cmd -Update. This message goes away once the agent reports."
     }
   }
 }

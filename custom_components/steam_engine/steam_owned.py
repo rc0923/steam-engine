@@ -30,6 +30,7 @@ from .const import (
     SECTION_STEAM,
 )
 from .agent_entities import AgentEntities
+from .issues import ISSUE_API_KEY, ISSUE_PRIVATE, set_issue
 from .own_entities import OwnEntities
 from .push import send_push
 from .texts import Texts
@@ -58,6 +59,7 @@ class SteamOwned:
         self._listeners: list[Callable[[], None]] = []
         self._lock = asyncio.Lock()
         self._again = False
+        self._empty_answers = 0  # empty answers of Steam in a row (profile_private hint)
         # Public state for the sensor
         self.missing: list[dict[str, str]] = []  # owned, not installed: [{appid, name}] by name
         self.owned: list[str] = []
@@ -72,6 +74,12 @@ class SteamOwned:
     def async_start(self) -> None:
         self._unsubs.append(async_track_time_change(self.hass, self._on_full_hour, minute=0, second=0))
         self._unsubs.append(async_track_state_change_event(self.hass, [self.agent.library], self._on_library))
+        # One check right away, so a hint under Repairs fits the settings at once (also after a change)
+        if self.api_key and self.steam_id:
+            self.hass.async_create_background_task(self.async_check(), "steam_engine check_owned at start")
+        else:
+            set_issue(self.hass, ISSUE_API_KEY, False)
+            set_issue(self.hass, ISSUE_PRIVATE, False)
 
     @callback
     def async_stop(self) -> None:
@@ -184,13 +192,27 @@ class SteamOwned:
             async with session.get(OWNED_URL, params=params, timeout=REQUEST_TIMEOUT) as response:
                 if response.status != 200:
                     _LOGGER.warning("Steam Web API answered %s for the owned games", response.status)
+                    # Other codes (rate limit, maintenance) say nothing about the key
+                    if response.status in (401, 403):
+                        set_issue(self.hass, ISSUE_API_KEY, True)
                     return None
                 data = await response.json(content_type=None)
         except (aiohttp.ClientError, TimeoutError, ValueError) as err:
             # Only the error type: the text of some errors holds the request URL with the API key
             _LOGGER.warning("Steam Web API not reachable (%s)", type(err).__name__)
             return None
-        games = (data.get("response") or {}).get("games") if isinstance(data, dict) else None
+        set_issue(self.hass, ISSUE_API_KEY, False)
+        answer = data.get("response") if isinstance(data, dict) else None
+        # A profile whose game details are not public answers with an empty response; Steam also does
+        # that now and then for a public one, so the hint comes after two in a row
+        if isinstance(answer, dict) and "game_count" in answer:
+            self._empty_answers = 0
+            set_issue(self.hass, ISSUE_PRIVATE, False)
+        else:
+            self._empty_answers += 1
+            if self._empty_answers >= 2:
+                set_issue(self.hass, ISSUE_PRIVATE, True)
+        games = answer.get("games") if isinstance(answer, dict) else None
         return games if isinstance(games, list) else None
 
     async def _report_purchases(self, new: list[str]) -> None:
