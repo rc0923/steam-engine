@@ -45,6 +45,7 @@ class PcSwitch(SwitchEntity):
     def __init__(self, entry: ConfigEntry, power: PcPower) -> None:
         self._power = power
         self._attr_unique_id = f"{entry.entry_id}_pc"
+        self._attr_device_info = entry.runtime_data.device
         self.entity_id = ENTITY_PC
 
     async def async_added_to_hass(self) -> None:
@@ -78,6 +79,7 @@ class StoredSwitch(SwitchEntity, RestoreEntity):
 
     def __init__(self, entry: ConfigEntry, key: str, entity_id: str, icon: str) -> None:
         self._attr_unique_id = f"{entry.entry_id}_{key}"
+        self._attr_device_info = entry.runtime_data.device
         self.entity_id = entity_id
         self._attr_translation_key = key
         self._attr_icon = icon

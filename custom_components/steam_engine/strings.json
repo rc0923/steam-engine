@@ -275,14 +275,14 @@
     },
     "sensor": {
       "updates": {
-        "name": "Steam updates",
+        "name": "Updates",
         "unit_of_measurement": "games"
       },
       "last_answer": {
-        "name": "Last Steam answer"
+        "name": "Last answer"
       },
       "query": {
-        "name": "Steam query",
+        "name": "Query",
         "state": {
           "ok": "OK",
           "stale": "No answer",

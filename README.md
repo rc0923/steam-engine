@@ -37,7 +37,7 @@ build.
 
 ## Requirements
 
-- Home Assistant 2026.3 or newer with the MQTT integration (e.g. the Mosquitto broker app).
+- Home Assistant 2026.8 or newer with the MQTT integration (e.g. the Mosquitto broker app).
 - A Windows 10/11 PC with the Steam client and Windows PowerShell 5.1. The Steam client has to sign
   in by itself when it starts (account remembered, not in offline mode), because it installs the games.
 - Something in Home Assistant that can switch the PC on: a button, switch or script. For example the
@@ -166,7 +166,9 @@ Then remove the integration under *Settings → Devices & services*.
 ## Entities
 
 Entity names follow the language of Home Assistant (English and German so far). The integration
-brings no dashboard; use the entities in any card you like.
+brings no dashboard; use the entities in any card you like. Its entities belong to the device
+"Steam Engine", the agent's to the device "Steam PC". "Steam Engine" is shown as connected through
+"Steam PC" from the first start of the integration after the agent has reported.
 
 From the integration:
 

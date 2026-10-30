@@ -54,6 +54,7 @@ class _UpdatesEntity(SensorEntity):
     ) -> None:
         self._updates = updates
         self._attr_unique_id = f"{entry.entry_id}_{key}"
+        self._attr_device_info = entry.runtime_data.device
         self.entity_id = entity_id
         self._last: Any = None
 
@@ -228,6 +229,7 @@ class SteamCurrentGameSensor(SensorEntity, RestoreEntity):
 
     def __init__(self, entry: ConfigEntry, agent: AgentEntities, owned: SteamOwned) -> None:
         self._attr_unique_id = f"{entry.entry_id}_current_game"
+        self._attr_device_info = entry.runtime_data.device
         self.entity_id = ENTITY_CURRENT_GAME
         self._agent = agent
         self._owned = owned

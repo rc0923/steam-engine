@@ -18,10 +18,12 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse, callback
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.start import async_at_started
 
 from .agent_entities import resolve_agent_entities
 from .const import DOMAIN, merged_options
+from .device import steam_engine_device
 from .own_entities import OwnEntities
 from .pc_power import PcPower
 from .plugin_busy import PluginBusy
@@ -76,6 +78,7 @@ class SteamEngineData:
     owned: SteamOwned
     progress: SteamProgress
     plugin_busy: PluginBusy
+    device: DeviceInfo
 
 
 type SteamEngineConfigEntry = ConfigEntry[SteamEngineData]
@@ -93,7 +96,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: SteamEngineConfigEntry) 
     notify = SteamNotify(hass, options, progress, jobs, updates, agent, own)
     owned = SteamOwned(hass, options, agent, own)
     plugin_busy = PluginBusy(hass)
-    entry.runtime_data = SteamEngineData(power, updates, jobs, notify, owned, progress, plugin_busy)
+    entry.runtime_data = SteamEngineData(
+        power, updates, jobs, notify, owned, progress, plugin_busy, steam_engine_device(hass, entry)
+    )
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
     # Start only when HA is running, so the watched entities have their states.

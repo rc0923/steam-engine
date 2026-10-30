@@ -9,6 +9,20 @@
 - Free-to-play games you have played once now count as owned, so they show up among the games that
   are not installed and can be installed from Home Assistant. The first check after the update takes
   them in quietly (no "new purchase" push). Free games never played still need "Play" in Steam once.
+- The entities of the integration belong to a device "Steam Engine" now, shown as connected through
+  the agent's device "Steam PC". Entity IDs stay the same. The device name now comes first in an
+  entity's name (e.g. "Steam Engine Current game"), so three names lost their "Steam": "Updates",
+  "Last answer", "Query". Needs Home Assistant 2026.8 or newer.
+
+  Before you update:
+  - Entity names. Up to Home Assistant 2026.10, an entity with a name of your own keeps it. To keep
+    the old name of any other entity, set it under the entity's settings first. From Home Assistant
+    2026.11 on, the device name also comes first in names of your own (e.g. "Steam Engine My PC");
+    Home Assistant keeps the old names only for entities that already belong to a device when it
+    updates to 2026.11. So update Steam Engine first and Home Assistant afterwards.
+  - Matterbridge. matterbridge-hass skips entities of a service device like "Steam Engine". If you
+    share the PC switch with Google Home, Alexa or Apple Home through it, add the switch to
+    `splitEntities` in the plugin's settings. It then keeps its name and serial number.
 
 ## 0.3.0 – 2026-10-28
 

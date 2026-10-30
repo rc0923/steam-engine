@@ -44,6 +44,7 @@ class SafeToShutDownSensor(BinarySensorEntity):
     def __init__(self, entry: ConfigEntry, power: PcPower) -> None:
         self._power = power
         self._attr_unique_id = f"{entry.entry_id}_safe_to_shut_down"
+        self._attr_device_info = entry.runtime_data.device
         self.entity_id = SAFE_SENSOR_ENTITY_ID
         self._last: tuple[Any, ...] | None = None
 
@@ -85,6 +86,7 @@ class SteamBusySensor(BinarySensorEntity, RestoreEntity):
     def __init__(self, entry: ConfigEntry, progress: SteamProgress) -> None:
         self._progress = progress
         self._attr_unique_id = f"{entry.entry_id}_steam_busy"
+        self._attr_device_info = entry.runtime_data.device
         self.entity_id = ENTITY_STEAM_BUSY
         self._last: tuple[Any, ...] | None = None
 
@@ -126,6 +128,7 @@ class PluginBusySensor(BinarySensorEntity):
     def __init__(self, entry: ConfigEntry, plugin_busy: PluginBusy) -> None:
         self._plugin_busy = plugin_busy
         self._attr_unique_id = f"{entry.entry_id}_plugin_busy"
+        self._attr_device_info = entry.runtime_data.device
         self.entity_id = ENTITY_PLUGIN_BUSY
 
     async def async_added_to_hass(self) -> None:
