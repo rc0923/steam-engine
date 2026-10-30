@@ -57,7 +57,10 @@ build.
 With HACS: *HACS → ⋮ → Custom repositories*, add this repository as type *Integration*, then
 install **Steam Engine** and restart Home Assistant.
 
-Manually: copy `custom_components/steam_engine` to `/config/custom_components/` and restart.
+Manually: download `steam_engine-<version>.zip` from the release, unzip it into
+`/config/custom_components/` (e.g. with the Samba share or the File editor app; you get
+`/config/custom_components/steam_engine/`) and restart. To update, replace that folder with the one
+of the new release and restart.
 
 Then add it under *Settings → Devices & services → Add integration → Steam Engine* and fill in the
 settings page (see below).

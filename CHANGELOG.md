@@ -1,28 +1,34 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 – unreleased
 
-- Firmware and build guide for a Wake-on-LAN box (`hardware/wol-box/`): a WT32-ETH01 with ESPHome
-  that switches on a PC on Wi-Fi through a cable into its LAN port.
-- Fixed: the push "Steam Engine is not reporting" came right after waking the PC when it had been
-  off for more than about 10 minutes. The 10 minutes now count from the PC switching on.
-- Free-to-play games you have played once now count as owned, so they show up among the games that
-  are not installed and can be installed from Home Assistant. The first check after the update takes
-  them in quietly (no "new purchase" push). Free games never played still need "Play" in Steam once.
+Easier to start with: the integration's entities have a device of their own, games can be
+installed and uninstalled from the device page without scripts, and the PC setup sets up Windows
+autologon itself. Needs Home Assistant 2026.8 or newer.
+
+### Upgrading from 0.3.0
+
+1. Before the update, if needed:
+   - Entity names. Up to Home Assistant 2026.10, an entity with a name of your own keeps it when it
+     gets the device. To keep the old name of any other entity, set it under the entity's settings
+     first. From Home Assistant 2026.11 on, the device name also comes first in names of your own
+     (e.g. "Steam Engine My PC"); Home Assistant keeps the old names only for entities that already
+     belong to a device when it updates to 2026.11. So update Steam Engine first and Home Assistant
+     afterwards.
+   - Matterbridge. matterbridge-hass skips entities of a service device like "Steam Engine". If you
+     share the PC switch with Google Home, Alexa or Apple Home through it, add the switch to
+     `splitEntities` in the plugin's settings. It then keeps its name and serial number.
+2. Update the integration and restart Home Assistant.
+3. The PC side only changed in the setup (autologon). Agent and job scripts are the same as in 0.3.0,
+   so updating the PC is optional; to let the setup set up autologon, run `Install.cmd -Autologon on`
+   from the 0.4.0 package.
+
+### Changes
+
 - The entities of the integration belong to a device "Steam Engine" now, shown as connected through
   the agent's device "Steam PC". Entity IDs stay the same. The device name now comes first in an
   entity's name (e.g. "Steam Engine Current game"), so three names lost their "Steam": "Updates",
-  "Last answer", "Query". Needs Home Assistant 2026.8 or newer.
-
-  Before you update:
-  - Entity names. Up to Home Assistant 2026.10, an entity with a name of your own keeps it. To keep
-    the old name of any other entity, set it under the entity's settings first. From Home Assistant
-    2026.11 on, the device name also comes first in names of your own (e.g. "Steam Engine My PC");
-    Home Assistant keeps the old names only for entities that already belong to a device when it
-    updates to 2026.11. So update Steam Engine first and Home Assistant afterwards.
-  - Matterbridge. matterbridge-hass skips entities of a service device like "Steam Engine". If you
-    share the PC switch with Google Home, Alexa or Apple Home through it, add the switch to
-    `splitEntities` in the plugin's settings. It then keeps its name and serial number.
+  "Last answer", "Query".
 - Install and uninstall games without your own scripts: pick a game in "Game to install" or
   "Installed game" and press "Install game" or "Uninstall game" (four new entities on the device
   "Steam Engine"). A pick lasts 10 minutes, so a forgotten one is not acted on later. Picking a game
@@ -34,7 +40,16 @@
   in plain text; only this part asks for administrator rights. Microsoft accounts work too (e-mail
   address and account password), and the setup offers to turn off "only allow Windows Hello
   sign-in". `off` also deletes the stored password. `pc\setup\Set-Autologon.ps1 -State on -DryRun`
-  only checks the password.
+  only checks the password. Not yet tried with a Microsoft account on a real PC.
+- Free-to-play games you have played once now count as owned, so they show up among the games that
+  are not installed and can be installed from Home Assistant. The first check after the update takes
+  them in quietly (no "new purchase" push). Free games never played still need "Play" in Steam once.
+- Fixed: the push "Steam Engine is not reporting" came right after waking the PC when it had been
+  off for more than about 10 minutes. The 10 minutes now count from the PC switching on.
+- Firmware and build guide for a Wake-on-LAN box (`hardware/wol-box/`): a WT32-ETH01 with ESPHome
+  that switches on a PC on Wi-Fi through a cable into its LAN port.
+- Each release also has `steam_engine-<version>.zip` with the integration, for installing it without
+  HACS.
 
 ## 0.3.0 – 2026-10-28
 

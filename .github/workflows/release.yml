@@ -1,5 +1,7 @@
-# Packs the PC side as SteamEngine-PC-<version>.zip and attaches it to a published release.
-# Run by hand (Actions > Release package > Run workflow) it only builds the zip as a workflow artifact.
+# Packs the PC side as SteamEngine-PC-<version>.zip and the integration as steam_engine-<version>.zip
+# (for installing without HACS: unzip into /config/custom_components) and attaches both to a
+# published release. Run by hand (Actions > Release package > Run workflow) it only builds the zips
+# as a workflow artifact.
 name: Release package
 
 on:
@@ -29,7 +31,7 @@ jobs:
           fi
           echo "version=$manifest" >> "$GITHUB_OUTPUT"
 
-      - name: Build the zip
+      - name: Build the zips
         run: |
           name="SteamEngine-PC-${{ steps.version.outputs.version }}"
           mkdir -p "build/$name"
@@ -40,17 +42,23 @@ jobs:
             grep -qU $'\r$' "$f" || { echo "::error::$f has no CRLF line endings"; exit 1; }
           done
           (cd build && zip -r -X "$name.zip" "$name")
-          echo "ZIP=build/$name.zip" >> "$GITHUB_ENV"
+          # The integration: the folder steam_engine at the top, so it unzips into custom_components
+          ha="steam_engine-${{ steps.version.outputs.version }}"
+          (cd custom_components && zip -r -X "../build/$ha.zip" steam_engine -x '*/__pycache__/*')
+          echo "ZIP_PC=build/$name.zip" >> "$GITHUB_ENV"
+          echo "ZIP_HA=build/$ha.zip" >> "$GITHUB_ENV"
 
       - name: Attach to the release
         if: github.event_name == 'release'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ github.event.release.tag_name }}" "$ZIP" --clobber
+        run: gh release upload "${{ github.event.release.tag_name }}" "$ZIP_PC" "$ZIP_HA" --clobber
 
       - name: Keep as workflow artifact
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v7
         with:
-          name: steam-engine-pc
-          path: ${{ env.ZIP }}
+          name: steam-engine-packages
+          path: |
+            ${{ env.ZIP_PC }}
+            ${{ env.ZIP_HA }}
