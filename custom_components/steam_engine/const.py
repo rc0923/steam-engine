@@ -27,6 +27,7 @@ ENTITY_GAME_TO_INSTALL = "select.steam_engine_game_to_install"
 ENTITY_INSTALLED_GAME = "select.steam_engine_installed_game"
 ENTITY_INSTALL_GAME = "button.steam_engine_install_game"
 ENTITY_UNINSTALL_GAME = "button.steam_engine_uninstall_game"
+ENTITY_AUTO_UPDATE_PICKED = "switch.steam_engine_auto_update_picked_game"
 # The agent's MQTT device "Steam PC" (identifiers in steam-agent.ps1), parent of the device "Steam Engine"
 AGENT_DEVICE = ("mqtt", "steam_pc")
 

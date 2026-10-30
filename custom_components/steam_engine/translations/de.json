@@ -260,6 +260,9 @@
       },
       "auto_install_purchases": {
         "name": "Neukäufe automatisch installieren"
+      },
+      "auto_update_picked_game": {
+        "name": "Auto-Update für ausgewähltes Spiel"
       }
     },
     "binary_sensor": {

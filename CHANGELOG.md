@@ -30,8 +30,9 @@ autologon itself. Needs Home Assistant 2026.8 or newer.
   entity's name (e.g. "Steam Engine Current game"), so three names lost their "Steam": "Updates",
   "Last answer", "Query".
 - Install and uninstall games without your own scripts: pick a game in "Game to install" or
-  "Installed game" and press "Install game" or "Uninstall game" (four new entities on the device
-  "Steam Engine"). A pick lasts 10 minutes, so a forgotten one is not acted on later. Picking a game
+  "Installed game" and press "Install game" or "Uninstall game"; "Auto-update picked game" switches
+  automatic updates of the installed game picked (five new entities on the device "Steam Engine").
+  A pick lasts 10 minutes, so a forgotten one is not acted on later. Picking a game
   to install needs the Steam Web API key and SteamID64. The README has a dashboard example with
   built-in cards only.
 - The PC setup sets up Windows autologon itself (`Install.cmd -Autologon on|off`; a new setup asks

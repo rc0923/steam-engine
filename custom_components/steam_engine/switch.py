@@ -1,4 +1,4 @@
-"""Switches: the PC, auto off, wake flag and new purchases."""
+"""Switches: the PC, auto off, wake flag, new purchases and auto update of the picked game."""
 
 from __future__ import annotations
 
@@ -8,16 +8,21 @@ from homeassistant.components.switch import SwitchEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import STATE_ON
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.restore_state import RestoreEntity
 
 from .const import (
+    DOMAIN,
     ENTITY_AUTO_INSTALL_PURCHASES,
     ENTITY_AUTO_OFF_ENABLED,
+    ENTITY_AUTO_UPDATE_PICKED,
     ENTITY_PC,
     ENTITY_WOKEN_BY_AUTOMATION,
 )
+from .game_choice import PICK_UNINSTALL, GameChoice
 from .pc_power import PcPower
+from .steam_jobs import SteamJobs
 
 
 async def async_setup_entry(
@@ -29,6 +34,7 @@ async def async_setup_entry(
             StoredSwitch(entry, "auto_off_enabled", ENTITY_AUTO_OFF_ENABLED, "mdi:power-sleep"),
             StoredSwitch(entry, "woken_by_automation", ENTITY_WOKEN_BY_AUTOMATION, "mdi:alarm"),
             StoredSwitch(entry, "auto_install_purchases", ENTITY_AUTO_INSTALL_PURCHASES, "mdi:cart-arrow-down"),
+            AutoUpdatePickedSwitch(entry, entry.runtime_data.choice, entry.runtime_data.jobs),
         ]
     )
 
@@ -97,3 +103,48 @@ class StoredSwitch(SwitchEntity, RestoreEntity):
     async def async_turn_off(self, **kwargs: Any) -> None:
         self._attr_is_on = False
         self.async_write_ha_state()
+
+
+class AutoUpdatePickedSwitch(SwitchEntity):
+    """Automatic updates of the game picked in installed_game (select.py): on while that game is
+    in the auto update list of steam_jobs.py, off when none is picked. Switching it changes the
+    list, as the action steam_engine.set_auto_update does, and starts the pick's time again."""
+
+    _attr_should_poll = False
+    _attr_has_entity_name = True
+    _attr_translation_key = "auto_update_picked_game"
+    _attr_icon = "mdi:update"
+
+    def __init__(self, entry: ConfigEntry, choice: GameChoice, jobs: SteamJobs) -> None:
+        self._choice = choice
+        self._jobs = jobs
+        self._attr_unique_id = f"{entry.entry_id}_auto_update_picked_game"
+        self._attr_device_info = entry.runtime_data.device
+        self.entity_id = ENTITY_AUTO_UPDATE_PICKED
+        self._attr_is_on = False
+
+    async def async_added_to_hass(self) -> None:
+        self.async_on_remove(self._choice.async_add_listener(self._on_update))
+        self.async_on_remove(self._jobs.async_add_listener(self._on_update))
+        self._on_update()
+
+    @callback
+    def _on_update(self) -> None:
+        picked = self._choice.get(PICK_UNINSTALL)
+        is_on = picked is not None and picked in self._jobs.auto_update
+        if is_on != self._attr_is_on:
+            self._attr_is_on = is_on
+            self.async_write_ha_state()
+
+    async def _set(self, enabled: bool) -> None:
+        picked = self._choice.get(PICK_UNINSTALL)
+        if picked is None:
+            raise ServiceValidationError(translation_domain=DOMAIN, translation_key="no_game_picked")
+        self._choice.set(PICK_UNINSTALL, picked)
+        await self._jobs.async_set_auto_update(picked, enabled)
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self._set(True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self._set(False)

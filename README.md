@@ -204,10 +204,12 @@ From the integration:
 | `button.steam_engine_install_game` | Install the game picked in `select.steam_engine_game_to_install` |
 | `select.steam_engine_installed_game` | Pick an installed game |
 | `button.steam_engine_uninstall_game` | Uninstall the game picked in `select.steam_engine_installed_game` |
+| `switch.steam_engine_auto_update_picked_game` | Automatic updates of the game picked in `select.steam_engine_installed_game` (off while none is picked) |
 
-A pick lasts 10 minutes. It also ends when its button starts the job, when the game leaves the list,
-and when Home Assistant restarts or the integration reloads (e.g. after changing its options), so a
-pick made and forgotten is not acted on later. The device page of "Steam Engine" (*Settings →
+A pick lasts 10 minutes; switching auto update starts that time again. It also ends when its button
+starts the job, when the game leaves the list, and when Home Assistant restarts or the integration
+reloads (e.g. after changing its options), so a pick made and forgotten is not acted on later. The
+pick in "Installed game" is the same for auto update and uninstall. The device page of "Steam Engine" (*Settings →
 Devices & services → Devices → Steam Engine*) shows all of them, so you can install a game there
 without any dashboard; its Press button does not ask before it uninstalls, the dashboard example
 below does.
@@ -315,6 +317,16 @@ views:
               - type: select-options
             grid_options:
               columns: full
+          - type: tile
+            entity: switch.steam_engine_auto_update_picked_game
+            grid_options:
+              columns: full
+          - type: markdown
+            content: |
+              {% set auto = state_attr('sensor.steam_engine_updates', 'auto_update') or [] -%}
+              {% set names = (state_attr('sensor.steam_pc_library', 'games') or [])
+                 | selectattr('appid', 'in', auto) | map(attribute='name') | sort | list -%}
+              Auto-update: {{ names | join(', ') if names else 'none' }}
           - type: tile
             entity: button.steam_engine_uninstall_game
             tap_action:
