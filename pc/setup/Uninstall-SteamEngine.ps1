@@ -8,7 +8,8 @@ What it does (with -Yes):
   1. Cleans up Home Assistant: clears the retained MQTT discovery of the agent (the entities disappear)
      and the retained states (steam/agent/..., steam/job, steam/library, steam/depots, steam/history).
   2. Stops the Steam agent and removes the scheduled tasks "Steam Engine Agent" and "Steam Engine Lock"
-     (and "Steam Engine Library" of 0.2 if still there). Windows autologon itself stays as it is.
+     (and "Steam Engine Library" of 0.2 if still there). Windows autologon itself stays as it is
+     (to turn it off: Set-Autologon.ps1 -State off, or Install.cmd -Autologon off before uninstalling).
   3. Deletes %LOCALAPPDATA%\SteamEngine (with the credentials).
   4. With -SteamCmd also the SteamCMD folder. Games and the Steam client stay untouched.
 Plugins (e.g. a backup script) have their own parts and are not removed here.

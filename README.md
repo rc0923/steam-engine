@@ -109,16 +109,25 @@ again. There is no automatic switch between the two methods.
 After the agent's first start the device **Steam PC** appears in Home Assistant. Reload the Steam
 Engine integration once so it finds the agent's entities.
 
-For waking to be useful the PC has to start without anyone logging in: Windows autologon, best with
-[Sysinternals Autologon](https://learn.microsoft.com/sysinternals/downloads/autologon), which stores
-the password encrypted. If Settings → Accounts → Sign-in options has "only allow Windows Hello
-sign-in" on, turn it off first, or autologon cannot sign in with the password. A Microsoft account
-works too (its e-mail address and account password, not the PIN). The setup offers to lock the screen
-right after each logon at the PC itself while autologon is set up, so a woken PC does not stand open
-(Steam and the agent keep running; a remote desktop session is not locked; without autologon the lock
-does nothing, so it can be set up first). To turn it on or off later (`off` removes it):
+For waking to be useful the PC has to start without anyone logging in: Windows autologon. The setup
+offers to set it up while it is off. It works like
+[Sysinternals Autologon](https://learn.microsoft.com/sysinternals/downloads/autologon): the password
+is checked with a real logon first and then stored encrypted by Windows (as the LSA secret
+`DefaultPassword`), never in plain text. Windows asks for administrator rights for this part, and the
+password is typed into that window. A Microsoft account works too: it signs in with its e-mail
+address and account password (not the PIN; a passwordless Microsoft account needs a password first),
+and the setup offers to turn off "only allow Windows Hello sign-in", which would hide the password
+sign-in. Domain and work or school accounts are not supported. After changing the Windows password,
+run it again. To try it without changing anything, run
+`powershell -ExecutionPolicy Bypass -File pc\setup\Set-Autologon.ps1 -State on -DryRun`.
+
+The setup also offers to lock the screen right after each logon at the PC itself while autologon is
+set up, so a woken PC does not stand open (Steam and the agent keep running; a remote desktop session
+is not locked; without autologon the lock does nothing, so it can be set up first). To turn either
+on or off later (`off` turns autologon off and deletes the stored password, or removes the lock):
 
 ```powershell
+powershell -ExecutionPolicy Bypass -File pc\setup\Install-SteamEngine.ps1 -Update -Autologon on
 powershell -ExecutionPolicy Bypass -File pc\setup\Install-SteamEngine.ps1 -Update -LockAtLogon on
 ```
 

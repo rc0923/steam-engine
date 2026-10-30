@@ -28,6 +28,13 @@
   "Steam Engine"). A pick lasts 10 minutes, so a forgotten one is not acted on later. Picking a game
   to install needs the Steam Web API key and SteamID64. The README has a dashboard example with
   built-in cards only.
+- The PC setup sets up Windows autologon itself (`Install.cmd -Autologon on|off`; a new setup asks
+  while autologon is off), so Sysinternals Autologon is not needed any more. Like that tool it checks
+  the password with a real logon and stores it encrypted as the LSA secret `DefaultPassword`, never
+  in plain text; only this part asks for administrator rights. Microsoft accounts work too (e-mail
+  address and account password), and the setup offers to turn off "only allow Windows Hello
+  sign-in". `off` also deletes the stored password. `pc\setup\Set-Autologon.ps1 -State on -DryRun`
+  only checks the password.
 
 ## 0.3.0 – 2026-10-28
 

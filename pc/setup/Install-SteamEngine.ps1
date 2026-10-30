@@ -4,6 +4,8 @@ Sets up the PC side of Steam Engine or updates it.
   Set up (new PC):       powershell -ExecutionPolicy Bypass -File Install-SteamEngine.ps1
   Update scripts only:   powershell -ExecutionPolicy Bypass -File Install-SteamEngine.ps1 -Update
   New MQTT login:        powershell -ExecutionPolicy Bypass -File Install-SteamEngine.ps1 -Update -MqttLogin
+  Autologon:             powershell -ExecutionPolicy Bypass -File Install-SteamEngine.ps1 -Update -Autologon on
+                         (-Autologon off turns it off; see Set-Autologon.ps1)
   Lock after autologon:  powershell -ExecutionPolicy Bypass -File Install-SteamEngine.ps1 -Update -LockAtLogon on
                          (-LockAtLogon off removes it again)
 
@@ -29,19 +31,23 @@ What it does:
      'client' lets the Steam client install the games and needs neither.
   5. Creates the scheduled task "Steam Engine Agent" (at logon, without a window) if it is missing or
      on a new setup, and removes the task "Steam Engine Library" of 0.2 (the agent starts the library
-     report itself now). With -LockAtLogon on the task "Steam Engine Lock": it locks the screen right
+     report itself now). With -Autologon on|off it turns Windows autologon on or off with
+     Set-Autologon.ps1 (password checked first and stored encrypted, asked for in a window with
+     administrator rights); a setup without -Update asks for it while autologon is off.
+     With -LockAtLogon on the task "Steam Engine Lock": it locks the screen right
      after an autologon at the PC itself (Steam and the agent keep running), so a woken PC does not
      stand open; -LockAtLogon off removes it. A setup without -Update asks for it if the task is
      missing and -LockAtLogon is not given.
   6. Restarts the agent, checks that it runs and says what is left to do in Home Assistant.
 Plugins (e.g. a backup script) bring their own parts; their entries in agent\plugins.psd1 stay.
-For the PC to start without anyone logging in after a wake-up, it needs autologon (see the note at the end).
+For the PC to start without anyone logging in after a wake-up, it needs autologon (step 5).
 ASCII only in this file (Windows PowerShell 5.1 reads .ps1 without BOM as ANSI).
 #>
 param(
     [switch]$Update,
     [switch]$New,
     [switch]$MqttLogin,
+    [ValidateSet('on', 'off')][string]$Autologon,
     [ValidateSet('on', 'off')][string]$LockAtLogon,
     [string]$MqttHost,
     [string]$InstallLibrary,
@@ -455,6 +461,21 @@ if (Get-ScheduledTask -TaskName $taskLibrary -ErrorAction SilentlyContinue) {
     Unregister-ScheduledTask -TaskName $taskLibrary -Confirm:$false
     Info "Task $taskLibrary removed, the agent starts the library report now (definition saved in agent\task_backup)."
 }
+# Autologon: a setup without -Update asks while it is off. Set-Autologon.ps1 asks for the password
+# in a window with administrator rights; this script keeps running without them.
+$winlogon = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' -ErrorAction SilentlyContinue
+$autologonAsked = $false
+if (-not $Update -and -not $Autologon -and $winlogon.AutoAdminLogon -ne '1') {
+    Step 'Autologon'
+    $autologonAsked = $true
+    Info 'When Home Assistant wakes this PC, Windows has to sign in by itself (autologon), or Steam cannot work.'
+    Info 'The password is checked first and stored encrypted by Windows, as Sysinternals Autologon does.'
+    if (Read-YesNo 'Set up autologon now?' $true) { $Autologon = 'on' } else { Info 'Not set up (later: Install.cmd -Autologon on).' }
+}
+if ($Autologon) {
+    if (-not $autologonAsked) { Step 'Autologon' }
+    & (Join-Path $PSScriptRoot 'Set-Autologon.ps1') -State $Autologon
+}
 # A setup without -Update asks once (the task does nothing while autologon is off, so it can come first)
 $lockAsked = $false
 if (-not $Update -and -not $LockAtLogon -and -not (Get-ScheduledTask -TaskName $taskLock -ErrorAction SilentlyContinue)) {
@@ -513,17 +534,10 @@ if ($firstSetup) {
 } else {
     Info 'Home Assistant needs the Steam Engine integration of the same version as these scripts.'
 }
-if (-not $Update) {
+if (-not $Update -or $Autologon) {
     $w = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' -ErrorAction SilentlyContinue
     if ($w.AutoAdminLogon -ne '1') {
         Warn 'Autologon is off. For Home Assistant to wake the PC and let Steam work without anyone logging in,'
-        Warn 'set up autologon, best with "Autologon" from Sysinternals (stores the password encrypted):'
-        Warn 'https://learn.microsoft.com/sysinternals/downloads/autologon'
-        # "Only allow Windows Hello sign-in" hides the password sign-in that autologon needs
-        $pl = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\PasswordLess\Device' -ErrorAction SilentlyContinue
-        if ($pl -and $pl.DevicePasswordLessBuildVersion -eq 2) {
-            Warn 'First turn off "For improved security, only allow Windows Hello sign-in" (Settings > Accounts >'
-            Warn 'Sign-in options), otherwise autologon cannot sign in with the password.'
-        }
+        Warn 'set it up with: Install.cmd -Autologon on'
     }
 }
