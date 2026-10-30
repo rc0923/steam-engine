@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.0 – unreleased
+## 0.4.0 – 2026-10-30
 
 Easier to start with: the integration's entities have a device of their own, games can be
 installed, uninstalled and started from the device page without scripts, the settings check the
