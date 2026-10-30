@@ -246,6 +246,16 @@
       "name": "Check owned games",
       "description": "Compares the owned games (Steam Web API) with the installed ones and reports new purchases. Response: games (not installed), new, skipped."
     },
+    "launch": {
+      "name": "Launch game",
+      "description": "Starts an installed game on the PC through the Steam agent, waking the PC if needed; Steam starts first if it does not run. Not while a game runs. Response: sent, reason.",
+      "fields": {
+        "appid": {
+          "name": "App ID",
+          "description": "Steam app ID."
+        }
+      }
+    },
     "set_auto_update": {
       "name": "Automatic updates for a game",
       "description": "Switches automatic updates for one game on or off. Without enabled it toggles. Response: appid, auto_update.",
@@ -296,6 +306,9 @@
       },
       "uninstall_game": {
         "name": "Uninstall game"
+      },
+      "launch_game": {
+        "name": "Launch game"
       }
     },
     "select": {
@@ -337,6 +350,9 @@
   "exceptions": {
     "no_game_picked": {
       "message": "Pick a game first."
+    },
+    "game_running": {
+      "message": "A game is already running on the PC."
     }
   },
   "issues": {

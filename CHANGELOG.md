@@ -3,8 +3,9 @@
 ## 0.4.0 – unreleased
 
 Easier to start with: the integration's entities have a device of their own, games can be
-installed and uninstalled from the device page without scripts, and the PC setup sets up Windows
-autologon itself. Needs Home Assistant 2026.8 or newer.
+installed, uninstalled and started from the device page without scripts, the settings check the
+Steam account, Settings → Repairs says what is wrong, and the PC setup sets up Windows autologon
+itself. Needs Home Assistant 2026.8 or newer.
 
 ### Upgrading from 0.3.0
 
@@ -19,9 +20,10 @@ autologon itself. Needs Home Assistant 2026.8 or newer.
      share the PC switch with Google Home, Alexa or Apple Home through it, add the switch to
      `splitEntities` in the plugin's settings. It then keeps its name and serial number.
 2. Update the integration and restart Home Assistant.
-3. The PC side only changed in the setup (autologon). Agent and job scripts are the same as in 0.3.0,
-   so updating the PC is optional; to let the setup set up autologon, run `Install.cmd -Autologon on`
-   from the 0.4.0 package.
+3. Update the PC with the 0.4.0 package (`Install.cmd`, or
+   `powershell -ExecutionPolicy Bypass -File pc\setup\Install-SteamEngine.ps1 -Update`). The agent
+   learned to start games; an agent of 0.3 ignores that command, everything else works as before.
+   To let the setup set up autologon, add `-Autologon on`.
 
 ### Changes
 
@@ -35,6 +37,10 @@ autologon itself. Needs Home Assistant 2026.8 or newer.
   A pick lasts 10 minutes, so a forgotten one is not acted on later. Picking a game
   to install needs the Steam Web API key and SteamID64. The README has a dashboard example with
   built-in cards only.
+- Start a game from Home Assistant: the action `steam_engine.launch` and the button "Launch game"
+  (for the game picked in "Installed game") wake the PC if needed and start the game through the
+  agent (`launch:<appid>`, `steam://rungameid`); Steam starts first if it does not run. Not while a
+  game runs. Handy with Steam Remote Play or Steam Link on another screen.
 - The PC setup sets up Windows autologon itself (`Install.cmd -Autologon on|off`; a new setup asks
   while autologon is off), so Sysinternals Autologon is not needed any more. Like that tool it checks
   the password with a real logon and stores it encrypted as the LSA secret `DefaultPassword`, never

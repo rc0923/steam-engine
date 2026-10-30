@@ -1,6 +1,6 @@
 # Steam agent: reports the state of the Steam client and the PC to Home Assistant over MQTT and takes
-# commands from it (see PROTOCOL.md): install:<appids>, uninstall:<appid>, library, shutdown, restart,
-# lock, ping and run:<plugin>[:<arg>].
+# commands from it (see PROTOCOL.md): install:<appids>, uninstall:<appid>, launch:<appid>, library,
+# shutdown, restart, lock, ping and run:<plugin>[:<arg>].
 # Runs in the background, started by the scheduled task "Steam Engine Agent" at logon. Also starts the
 # library report (library\report.ps1) regularly.
 # Lives in %LOCALAPPDATA%\SteamEngine\agent (see pc/setup/Install-SteamEngine.ps1).
@@ -380,6 +380,14 @@ function Invoke-AgentCommand([string]$command) {
         $appId = $matches[1]
         Write-Log "Command uninstall: uninstall.ps1 started for appid=$appId."
         Start-Script $uninstallScript (' -AppId ' + $appId) | Out-Null
+        return
+    }
+    if ($command -match '^launch:(\d+)$') {
+        # Steam starts the game, and itself first if it does not run; HA sends this only while no
+        # game runs. A locked screen stays locked (the game runs behind it, e.g. for Steam Remote Play).
+        $appId = $matches[1]
+        Write-Log "Command launch: steam://rungameid/$appId."
+        Start-Process ('steam://rungameid/' + $appId)
         return
     }
     switch ($command) {

@@ -46,6 +46,7 @@ SERVICE_CHECK_OWNED = "check_owned"
 SERVICE_INSTALL = "install"
 SERVICE_UNINSTALL = "uninstall"
 SERVICE_SET_AUTO_UPDATE = "set_auto_update"
+SERVICE_LAUNCH = "launch"
 SERVICES = (
     SERVICE_PC_WAKE,
     SERVICE_PC_SHUTDOWN_WHEN_IDLE,
@@ -54,6 +55,7 @@ SERVICES = (
     SERVICE_INSTALL,
     SERVICE_UNINSTALL,
     SERVICE_SET_AUTO_UPDATE,
+    SERVICE_LAUNCH,
 )
 
 PC_WAKE_SCHEMA = vol.Schema(
@@ -65,6 +67,7 @@ PC_WAKE_SCHEMA = vol.Schema(
 )
 APPID_SCHEMA = vol.Schema({vol.Required("appid"): vol.Any(cv.string, [vol.Coerce(str)])})
 AUTO_UPDATE_SCHEMA = vol.Schema({vol.Required("appid"): vol.Coerce(str), vol.Optional("enabled"): cv.boolean})
+LAUNCH_SCHEMA = vol.Schema({vol.Required("appid"): vol.Coerce(str)})
 PC_SHUTDOWN_SCHEMA = vol.Schema(
     {
         vol.Optional("max_wait_hours", default=6): vol.All(vol.Coerce(int), vol.Range(min=1, max=24)),
@@ -197,6 +200,17 @@ def _register_services(hass: HomeAssistant, entry: SteamEngineConfigEntry, data:
             return await jobs.async_uninstall(appid)
         entry.async_create_background_task(hass, jobs.async_uninstall(appid), "steam_engine uninstall")
         return None
+
+    async def launch(call: ServiceCall) -> ServiceResponse:
+        appid = call.data["appid"]
+        if call.return_response:
+            return await jobs.async_launch(appid)
+        entry.async_create_background_task(hass, jobs.async_launch(appid), "steam_engine launch")
+        return None
+
+    hass.services.async_register(
+        DOMAIN, SERVICE_LAUNCH, launch, schema=LAUNCH_SCHEMA, supports_response=SupportsResponse.OPTIONAL
+    )
 
     for name, handler in ((SERVICE_CHECK_UPDATES, check_updates), (SERVICE_CHECK_OWNED, check_owned)):
         hass.services.async_register(DOMAIN, name, handler, supports_response=SupportsResponse.OPTIONAL)

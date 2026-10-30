@@ -138,7 +138,7 @@ class SteamJobs:
             return True
         return state.state in (protocol.SKIPPED, protocol.ERROR) and state.attributes.get("position") is not None
 
-    def _game_running(self) -> bool:
+    def game_running(self) -> bool:
         state = self.hass.states.get(self.agent.game_running)
         return state is not None and state.state == "on"
 
@@ -206,7 +206,7 @@ class SteamJobs:
     async def _job_done(self, game_running: list[str]) -> None:
         await self._set_list(JOB, [])
         if game_running:
-            if self._game_running():
+            if self.game_running():
                 _LOGGER.info("Not started because a game runs, waiting for it to close: %s", game_running)
                 await self._set_list(WAITING, self._list(WAITING) + game_running)
             else:
@@ -339,4 +339,36 @@ class SteamJobs:
             )
             return {"sent": False, "reason": "agent_offline"}
         await self._publish(f"uninstall:{appid}")
+        return {"sent": True}
+
+    # --- launch ----------------------------------------------------------------------------
+
+    async def async_launch(self, appid: str) -> dict[str, Any]:
+        """Start a game on the PC (steam://rungameid through the agent), waking the PC first. Steam
+        starts itself if it does not run yet. Not while a game runs."""
+        appid = str(appid).strip()
+        if not appid.isdigit():
+            return {"sent": False, "reason": "invalid_appid"}
+        if self.game_running():
+            return {"sent": False, "reason": "game_running"}
+        await self.power.async_wake(self.agent.agent_online, "on", WAKE_TIMEOUT)
+        agent = self.hass.states.get(self.agent.agent_online)
+        if agent is None or agent.state != "on":
+            send_push(
+                self.hass,
+                self.notify_service,
+                {
+                    "title": self.tx("launch_failed_title"),
+                    "message": self.tx("agent_unreachable"),
+                    "data": {
+                        "clickAction": self.link,
+                        "tag": "steam_engine_launch",
+                        "channel": self.tx("channel_steam"),
+                        "notification_icon": "mdi:gamepad-variant-outline",
+                    },
+                },
+            )
+            return {"sent": False, "reason": "agent_offline"}
+        await self._publish(f"launch:{appid}")
+        _LOGGER.info("Game %s started on the PC", appid)
         return {"sent": True}

@@ -43,6 +43,13 @@ uninstall:
       example: "440"
       selector:
         text:
+launch:
+  fields:
+    appid:
+      required: true
+      example: "440"
+      selector:
+        text:
 set_auto_update:
   fields:
     appid:

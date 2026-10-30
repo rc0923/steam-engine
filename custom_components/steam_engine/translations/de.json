@@ -246,6 +246,16 @@
       "name": "Gekaufte Spiele abgleichen",
       "description": "Vergleicht die gekauften Spiele (Steam-Web-API) mit den installierten und meldet Neukäufe. Antwort: games (nicht installiert), new, skipped."
     },
+    "launch": {
+      "name": "Spiel starten",
+      "description": "Startet ein installiertes Spiel auf dem PC über den Steam-Agenten und weckt den PC bei Bedarf; läuft Steam noch nicht, startet es zuerst. Nicht, solange ein Spiel läuft. Antwort: sent, reason.",
+      "fields": {
+        "appid": {
+          "name": "App-ID",
+          "description": "Steam-App-ID."
+        }
+      }
+    },
     "set_auto_update": {
       "name": "Automatische Updates für ein Spiel",
       "description": "Schaltet automatische Updates für ein Spiel an oder aus. Ohne „An“ wird umgeschaltet. Antwort: appid, auto_update.",
@@ -296,6 +306,9 @@
       },
       "uninstall_game": {
         "name": "Spiel deinstallieren"
+      },
+      "launch_game": {
+        "name": "Spiel starten"
       }
     },
     "select": {
@@ -337,6 +350,9 @@
   "exceptions": {
     "no_game_picked": {
       "message": "Erst ein Spiel auswählen."
+    },
+    "game_running": {
+      "message": "Auf dem PC läuft schon ein Spiel."
     }
   },
   "issues": {

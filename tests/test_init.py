@@ -20,12 +20,14 @@ from custom_components.steam_engine.const import (
     ENTITY_GAME_TO_INSTALL,
     ENTITY_INSTALLED_GAME,
     ENTITY_INSTALL_GAME,
+    ENTITY_LAUNCH_GAME,
     ENTITY_UNINSTALL_GAME,
     merged_options,
 )
 
-# Default entity ID of the agent's library sensor (used while the agent has not reported)
+# Default entity IDs of the agent (used while the agent has not reported)
 LIBRARY = "sensor.steam_pc_library"
+GAME_RUNNING = "binary_sensor.steam_pc_game_running"
 GAMES = [
     {"appid": "10", "name": "Beta"},
     {"appid": "20", "name": "Alpha"},
@@ -53,7 +55,14 @@ async def _pick(hass: HomeAssistant, entity_id: str, option: str) -> None:
 
 
 async def test_entities_on_the_device(hass: HomeAssistant, entry: MockConfigEntry) -> None:
-    for entity_id in (ENTITY_GAME_TO_INSTALL, ENTITY_INSTALLED_GAME, ENTITY_INSTALL_GAME, ENTITY_UNINSTALL_GAME):
+    for entity_id in (
+        ENTITY_GAME_TO_INSTALL,
+        ENTITY_INSTALLED_GAME,
+        ENTITY_INSTALL_GAME,
+        ENTITY_UNINSTALL_GAME,
+        ENTITY_LAUNCH_GAME,
+        ENTITY_AUTO_UPDATE_PICKED,
+    ):
         assert hass.states.get(entity_id) is not None, entity_id
 
 
@@ -65,9 +74,23 @@ async def test_installed_game_options(hass: HomeAssistant, entry: MockConfigEntr
 
 
 async def test_buttons_need_a_pick(hass: HomeAssistant, entry: MockConfigEntry) -> None:
-    for entity_id in (ENTITY_INSTALL_GAME, ENTITY_UNINSTALL_GAME):
+    for entity_id in (ENTITY_INSTALL_GAME, ENTITY_UNINSTALL_GAME, ENTITY_LAUNCH_GAME):
         with pytest.raises(ServiceValidationError):
             await hass.services.async_call("button", "press", {ATTR_ENTITY_ID: entity_id}, blocking=True)
+
+
+async def test_launch_refused_while_a_game_runs(hass: HomeAssistant, entry: MockConfigEntry) -> None:
+    hass.states.async_set(GAME_RUNNING, "on", {"appid": "20"})
+    await _pick(hass, ENTITY_INSTALLED_GAME, "Beta")
+    with pytest.raises(ServiceValidationError) as err:
+        await hass.services.async_call("button", "press", {ATTR_ENTITY_ID: ENTITY_LAUNCH_GAME}, blocking=True)
+    assert err.value.translation_key == "game_running"
+    # The pick stays, so it can be started once the other game ends
+    assert hass.states.get(ENTITY_INSTALLED_GAME).state == "Beta"
+    response = await hass.services.async_call(
+        DOMAIN, "launch", {"appid": "10"}, blocking=True, return_response=True
+    )
+    assert response == {"sent": False, "reason": "game_running"}
 
 
 async def test_auto_update_of_the_picked_game(hass: HomeAssistant, entry: MockConfigEntry) -> None:

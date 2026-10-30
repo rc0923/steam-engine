@@ -26,6 +26,7 @@ Retained topics keep their last message, so Home Assistant has the state again a
 | `install:<appid>,<appid>` | install or update these games (Steam client, or SteamCMD with `InstallMethod = 'steamcmd'`) |
 | `library` | send the library again |
 | `uninstall:<appid>` | uninstall a game |
+| `launch:<appid>` | (since 0.4) start a game with `steam://rungameid/<appid>`; Steam starts first if it does not run. Older agents ignore it |
 | `shutdown` | shut the PC down |
 | `restart` | restart the PC |
 | `lock` | lock the PC |

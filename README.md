@@ -217,6 +217,7 @@ From the integration:
 | `select.steam_engine_installed_game` | Pick an installed game |
 | `button.steam_engine_uninstall_game` | Uninstall the game picked in `select.steam_engine_installed_game` |
 | `switch.steam_engine_auto_update_picked_game` | Automatic updates of the game picked in `select.steam_engine_installed_game` (off while none is picked) |
+| `button.steam_engine_launch_game` | Start the game picked in `select.steam_engine_installed_game` on the PC (wakes it; not while a game runs) |
 
 A pick lasts 10 minutes; switching auto update starts that time again. It also ends when its button
 starts the job, when the game leaves the list, and when Home Assistant restarts or the integration
@@ -333,6 +334,20 @@ views:
             entity: switch.steam_engine_auto_update_picked_game
             grid_options:
               columns: full
+          - type: tile
+            entity: button.steam_engine_launch_game
+            tap_action:
+              action: perform-action
+              perform_action: button.press
+              target:
+                entity_id: button.steam_engine_launch_game
+            icon_tap_action:
+              action: perform-action
+              perform_action: button.press
+              target:
+                entity_id: button.steam_engine_launch_game
+            grid_options:
+              columns: full
           - type: markdown
             content: |
               {% set auto = state_attr('sensor.steam_engine_updates', 'auto_update') or [] -%}
@@ -369,6 +384,7 @@ views:
 | `steam_engine.check_updates` | Check for updates now |
 | `steam_engine.check_owned` | Check for new purchases now |
 | `steam_engine.set_auto_update` | Switch automatic updates for one game on or off |
+| `steam_engine.launch` | Start an installed game on the PC (`appid`), waking it first; Steam starts first if it does not run. Not while a game runs. A locked screen stays locked, the game runs behind it (e.g. for Steam Remote Play) |
 | `steam_engine.pc_wake` | Wake the PC and wait until it is ready (for your own automations) |
 | `steam_engine.pc_shutdown_when_idle` | Shut down a woken PC once nothing needs it any more |
 
@@ -407,6 +423,18 @@ Everything lives in `%LOCALAPPDATA%\SteamEngine`:
 | `library\` | `report.ps1`, `history.jsonl` (update history), `history_state.json`, `library_cache.json` (last known data of games on a drive that is not there), `report.log` |
 
 The logs are the first place to look when something does not work.
+
+## Development
+
+Every push runs the workflow *Validate*: hassfest, the HACS validation (once the repository is
+public) and the tests in `tests/`. To run the tests yourself (Python 3.14):
+
+```
+pip install -r requirements_test.txt
+pytest
+```
+
+`requirements_test.txt` pins the Home Assistant version the tests run against.
 
 ## License
 

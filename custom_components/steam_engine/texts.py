@@ -37,6 +37,7 @@ TEXTS: dict[str, dict[str, str]] = {
         # Steam jobs
         "game_fallback": "Game {appid}",
         "uninstall_failed_title": "Steam: uninstall failed",
+        "launch_failed_title": "Steam: game not started",
         "agent_unreachable": "The Steam agent on the PC cannot be reached.",
         "started_update_one": "Update starting",
         "started_update_other": "{count} updates starting",
@@ -138,6 +139,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "Zum Erzwingen den Herunterfahren-Knopf des PCs benutzen.",
         "game_fallback": "Spiel {appid}",
         "uninstall_failed_title": "Steam: Deinstallation fehlgeschlagen",
+        "launch_failed_title": "Steam: Spiel nicht gestartet",
         "agent_unreachable": "Der Steam-Agent auf dem PC ist nicht erreichbar.",
         "started_update_one": "Update startet",
         "started_update_other": "{count} Updates starten",
