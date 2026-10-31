@@ -4,7 +4,8 @@ once its cause is gone.
 - agent_missing: the agent's entities are not there (PC side not set up yet); the integration
   reloads by itself once the agent creates them
 - api_key_invalid, profile_private: the owned games check (steam_owned.py) gets no games
-- steam_not_logged_on: a job failed because the Steam client did not sign in; gone after a job ends well
+- steam_not_logged_on: a game of a job failed because the Steam client did not sign in; gone after a
+  game is installed or a job ends well
 - agent_not_running: the PC is reachable, but the agent has not reported for AGENT_DOWN_AFTER
 """
 
@@ -14,12 +15,14 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
 from homeassistant.const import STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
-from homeassistant.core import CALLBACK_TYPE, Event, EventStateChangedData, HomeAssistant, callback
+from homeassistant.core import Event, EventStateChangedData, HomeAssistant, callback
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.event import async_track_state_change_event, async_track_time_interval
 from homeassistant.util import dt as dt_util
 
+from . import protocol
 from .const import CONF_REACHABLE_ENTITY, DOMAIN, SECTION_PC
+from .parts import Part
 
 if TYPE_CHECKING:
     from .agent_entities import AgentEntities
@@ -32,10 +35,10 @@ ISSUE_AGENT_DOWN = "agent_not_running"
 ISSUES = (ISSUE_AGENT_MISSING, ISSUE_API_KEY, ISSUE_PRIVATE, ISSUE_STEAM_LOGON, ISSUE_AGENT_DOWN)
 
 AGENT_DOWN_AFTER = timedelta(minutes=30)
-# Reason of install.ps1 when the Steam client did not sign in (PROTOCOL.md, install status)
+# Reason text of install.ps1 when the Steam client did not sign in: the PC side before 0.5 sends no
+# reason_code (protocol.CODE_NOT_LOGGED_ON). Remove in 0.6.
 REASON_NOT_LOGGED_ON = "did not log on"
-JOB_OK = ("done", "installed")
-JOB_FAILED = ("error", "done_with_errors")
+JOB_OK = (protocol.DONE, protocol.INSTALLED)
 
 
 @callback
@@ -62,14 +65,13 @@ def delete_all(hass: HomeAssistant) -> None:
         ir.async_delete_issue(hass, DOMAIN, issue_id)
 
 
-class SteamEngineIssues:
+class SteamEngineIssues(Part):
     """Watches the job results and whether the agent runs while the PC is reachable."""
 
     def __init__(self, hass: HomeAssistant, options: dict[str, dict], agent: AgentEntities) -> None:
-        self.hass = hass
+        super().__init__(hass)
         self.agent = agent
         self.reachable: str = options[SECTION_PC].get(CONF_REACHABLE_ENTITY) or ""
-        self._unsubs: list[CALLBACK_TYPE] = []
 
     @callback
     def async_start(self) -> None:
@@ -81,19 +83,16 @@ class SteamEngineIssues:
             set_issue(self.hass, ISSUE_AGENT_DOWN, False)
 
     @callback
-    def async_stop(self) -> None:
-        for unsub in self._unsubs:
-            unsub()
-        self._unsubs.clear()
-
-    @callback
     def _on_job(self, event: Event[EventStateChangedData]) -> None:
         new = event.data["new_state"]
         if new is None:
             return
         if new.state in JOB_OK:
             set_issue(self.hass, ISSUE_STEAM_LOGON, False)
-        elif new.state in JOB_FAILED and REASON_NOT_LOGGED_ON in str(new.attributes.get("reason") or ""):
+        elif new.state == protocol.ERROR and (
+            new.attributes.get("reason_code") == protocol.CODE_NOT_LOGGED_ON
+            or REASON_NOT_LOGGED_ON in str(new.attributes.get("reason") or "")
+        ):
             set_issue(self.hass, ISSUE_STEAM_LOGON, True)
 
     @callback

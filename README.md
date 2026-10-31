@@ -45,7 +45,7 @@ build.
   from sleep, not from off; for a PC on Wi-Fi see the [Wake-on-LAN box](hardware/wol-box/README.md)),
   a smart plug with "power on after AC loss" in the BIOS, or a small device that presses the power
   button. Optional: a binary sensor that shows whether the PC is
-  reachable (e.g. Ping).
+  reachable (e.g. Ping); without one, the agent's reports tell whether the PC is on.
 - The Home Assistant Companion App for push notifications.
 - Optional: a Steam Web API key (steamcommunity.com/dev/apikey) and your Steam profile to notice new
   purchases and to pick games to install (without them the list of games that are not installed
@@ -214,12 +214,12 @@ From the integration:
 
 | Entity | Meaning |
 |---|---|
-| `switch.steam_engine_pc` | The PC. Off shuts it down unless Steam or a plugin keeps it busy |
+| `switch.steam_engine_pc` | The PC: on while it is reachable or the agent reports. On wakes it (nothing while it is on), off shuts it down unless Steam or a plugin keeps it busy (then an error with the reason, and a push) |
 | `switch.steam_engine_auto_off` | Main switch for auto off and the idle prompt |
-| `switch.steam_engine_woken_by_automation` | Set when the integration woke the PC; only then auto off applies |
+| `switch.steam_engine_woken_by_automation` | Set when the integration woke the PC; only then auto off applies. Reset when the PC is off for two minutes or someone uses it |
 | `switch.steam_engine_install_new_purchases` | Install new purchases at once |
 | `binary_sensor.steam_engine_safe_to_shut_down` | PC is idle and nothing needs it (attributes `safe_since`, `off_at`: planned shutdown) |
-| `binary_sensor.steam_engine_steam_busy` | Steam downloads or installs |
+| `binary_sensor.steam_engine_steam_busy` | Steam downloads or installs: a job of the integration runs (also between two of its games) or is being handed over, or the Steam client downloads by itself |
 | `binary_sensor.steam_engine_busy_by_plugin` | A plugin keeps the PC busy (attribute `busy_by`) |
 | `sensor.steam_engine_updates` | Number of pending updates (attributes `games`, `check_running`, `auto_update`: games updated automatically) |
 | `sensor.steam_engine_not_installed` | Owned games that are not installed (attributes `games`, `owned`, `new`) |
@@ -393,11 +393,11 @@ views:
 
 | Service | Purpose |
 |---|---|
-| `steam_engine.install` | Install or update games (`appid`, several allowed); queued if a job runs |
-| `steam_engine.uninstall` | Uninstall a game |
+| `steam_engine.install` | Install or update games (`appid`, several allowed); queued if a job runs, a game the job or the queue has already is not added again |
+| `steam_engine.uninstall` | Uninstall a game (`appid`, one) |
 | `steam_engine.check_updates` | Check for updates now |
 | `steam_engine.check_owned` | Check for new purchases now |
-| `steam_engine.set_auto_update` | Switch automatic updates for one game on or off |
+| `steam_engine.set_auto_update` | Switch automatic updates for one game on or off (`appid`, `enabled`; without `enabled` it toggles) |
 | `steam_engine.launch` | Start an installed game on the PC (`appid`), waking it first; Steam starts first if it does not run. Not while a game runs. A locked screen stays locked, the game runs behind it (e.g. for Steam Remote Play) |
 | `steam_engine.pc_wake` | Wake the PC and wait until it is ready (for your own automations) |
 | `steam_engine.pc_shutdown_when_idle` | Shut down a woken PC once nothing needs it any more |

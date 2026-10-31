@@ -353,6 +353,12 @@
     },
     "game_running": {
       "message": "Auf dem PC läuft schon ein Spiel."
+    },
+    "no_wake_entity": {
+      "message": "Kein Gerät zum Einschalten des PCs gewählt (Steam Engine > Konfigurieren > PC)."
+    },
+    "pc_stays_on": {
+      "message": "Der PC bleibt an: {reason}."
     }
   },
   "issues": {

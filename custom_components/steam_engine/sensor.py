@@ -14,7 +14,7 @@ from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.util import dt as dt_util
 
-from .agent_entities import AgentEntities
+from .agent_entities import AgentEntities, library_games
 from .const import (
     ENTITY_CURRENT_GAME,
     ENTITY_DOWNLOAD_PROGRESS,
@@ -41,7 +41,7 @@ async def async_setup_entry(
             SteamQuerySensor(entry, updates),
             SteamNotInstalledSensor(entry, entry.runtime_data.owned),
             SteamDownloadProgressSensor(entry, entry.runtime_data.progress, entry.runtime_data.jobs),
-            SteamCurrentGameSensor(entry, entry.runtime_data.power.agent, entry.runtime_data.owned),
+            SteamCurrentGameSensor(entry, entry.runtime_data.agent, entry.runtime_data.owned),
         ]
     )
 
@@ -267,10 +267,8 @@ class SteamCurrentGameSensor(SensorEntity, RestoreEntity):
         return "" if appid in ("", "0") else appid
 
     def _name(self, appid: str) -> str:
-        library = self.hass.states.get(self._agent.library)
-        games = list(library.attributes.get("games") or []) if library is not None else []
-        for game in games + self._owned.missing:
-            if isinstance(game, dict) and str(game.get("appid")) == appid and game.get("name"):
+        for game in (library_games(self.hass, self._agent) or []) + self._owned.missing:
+            if str(game.get("appid")) == appid and game.get("name"):
                 return str(game["name"])
         return Texts(self.hass)("game_fallback", appid=appid)
 

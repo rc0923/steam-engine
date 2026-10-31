@@ -1,10 +1,11 @@
 """Entities of this integration, looked up by unique ID.
 
-The logic reads the state of some of its own entities (the PC switch, the auto off switches, the
-busy sensors). Their entity IDs can differ from setup to setup (renamed by the user, or generated
-for a new one), so they are looked up in the entity registry on every use.
-That is a dictionary lookup, and it follows renames. Before the entity exists (first start) the
-entity ID it is created with is used.
+The logic reads or switches some of its own entities (the auto off switches, the wake flag, new
+purchases). Their entity IDs can differ from setup to setup (renamed by the user, or generated for
+a new one), so they are looked up in the entity registry on every use; a rename reloads the
+integration, so the state subscriptions follow too (agent_entities.async_reload_on_rename). Before
+the entity exists (first start) the entity ID it is created with is used. The busy sensors and the
+PC switch are not read through their states: the parts behind them are passed directly.
 """
 
 from __future__ import annotations
@@ -12,16 +13,7 @@ from __future__ import annotations
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 
-from .const import (
-    DOMAIN,
-    ENTITY_AUTO_INSTALL_PURCHASES,
-    ENTITY_AUTO_OFF_ENABLED,
-    ENTITY_PC,
-    ENTITY_PLUGIN_BUSY,
-    ENTITY_STEAM_BUSY,
-    ENTITY_WOKEN_BY_AUTOMATION,
-    NOT_INSTALLED_SENSOR_ENTITY_ID,
-)
+from .const import DOMAIN, ENTITY_AUTO_INSTALL_PURCHASES, ENTITY_AUTO_OFF_ENABLED, ENTITY_WOKEN_BY_AUTOMATION
 
 
 class OwnEntities:
@@ -36,10 +28,6 @@ class OwnEntities:
         return found or fallback
 
     @property
-    def pc(self) -> str:
-        return self._find("switch", "pc", ENTITY_PC)
-
-    @property
     def auto_off_enabled(self) -> str:
         return self._find("switch", "auto_off_enabled", ENTITY_AUTO_OFF_ENABLED)
 
@@ -50,15 +38,3 @@ class OwnEntities:
     @property
     def auto_install_purchases(self) -> str:
         return self._find("switch", "auto_install_purchases", ENTITY_AUTO_INSTALL_PURCHASES)
-
-    @property
-    def steam_busy(self) -> str:
-        return self._find("binary_sensor", "steam_busy", ENTITY_STEAM_BUSY)
-
-    @property
-    def plugin_busy(self) -> str:
-        return self._find("binary_sensor", "plugin_busy", ENTITY_PLUGIN_BUSY)
-
-    @property
-    def not_installed(self) -> str:
-        return self._find("sensor", "not_installed", NOT_INSTALLED_SENSOR_ENTITY_ID)

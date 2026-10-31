@@ -1,4 +1,5 @@
-"""The games picked in the two selects (select.py), read by the two buttons (button.py).
+"""The games picked in the two selects (select.py), read by the buttons (button.py) and the auto
+update switch of the picked game (switch.py).
 
 A pick lives in memory only and ends after PICK_TIMEOUT, when a button starts its job, when the game
 leaves its list, and on a restart of HA or a reload of the integration. So a pick made and

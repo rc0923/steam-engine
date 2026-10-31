@@ -9,6 +9,19 @@ from homeassistant.core import HomeAssistant
 
 _LOGGER = logging.getLogger(__name__)
 
+# Tags of the pushes: a push replaces the one with the same tag on the phone. Fixed, as automations
+# may clear a push by its tag.
+TAG_PC_IDLE = "steam_engine_pc_idle"
+TAG_AUTO_OFF_REMINDER = "steam_engine_auto_off_reminder"
+TAG_PC_LOCK = "steam_engine_pc_lock"
+TAG_PROGRESS = "steam_engine_progress"  # start, progress and result of a job, and new updates
+TAG_STALLED = "steam_engine_stalled"  # shared by the stalled and the aborted push
+TAG_AGENT = "steam_engine_agent"
+TAG_UNINSTALL = "steam_engine_uninstall"
+TAG_UNINSTALL_ASK = "steam_engine_uninstall_ask"
+TAG_LAUNCH = "steam_engine_launch"
+TAG_PURCHASE = "steam_engine_new_purchase"
+
 
 def _without_empty_links(data: dict[str, Any]) -> dict[str, Any]:
     """The links on the settings page are optional: drop an empty click target and "open" buttons without one."""

@@ -8,7 +8,7 @@ from homeassistant.components.switch import SwitchEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import STATE_ON
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.restore_state import RestoreEntity
 
@@ -40,8 +40,9 @@ async def async_setup_entry(
 
 
 class PcSwitch(SwitchEntity):
-    """The PC: on while reachable or the agent reports. On wakes it (without the wake flag),
-    off shuts it down unless Steam downloads or a plugin keeps it busy (then a push)."""
+    """The PC: on while reachable or the agent reports (presence.py). On wakes it (without the wake
+    flag; nothing while it is on), off shuts it down unless Steam works or a plugin keeps it busy
+    (then a push, and an error that names the reason)."""
 
     _attr_should_poll = False
     _attr_has_entity_name = True
@@ -66,10 +67,15 @@ class PcSwitch(SwitchEntity):
             self.async_write_ha_state()
 
     async def async_turn_on(self, **kwargs: Any) -> None:
-        await self._power.async_pc_turn_on()
+        if not await self._power.async_pc_turn_on():
+            raise ServiceValidationError(translation_domain=DOMAIN, translation_key="no_wake_entity")
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        await self._power.async_pc_turn_off()
+        reason = await self._power.async_pc_turn_off()
+        if reason is not None:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="pc_stays_on", translation_placeholders={"reason": reason}
+            )
 
 
 class StoredSwitch(SwitchEntity, RestoreEntity):

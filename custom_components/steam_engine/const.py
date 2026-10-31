@@ -37,8 +37,6 @@ LABEL_PC_BUSY = "pc_busy"
 # Buttons of the PC pushes (mobile_app_notification_action)
 ACTION_PC_SHUTDOWN = "STEAM_ENGINE_PC_SHUTDOWN"
 ACTION_AUTO_OFF_ON = "STEAM_ENGINE_AUTO_OFF_ON"
-# The PC counts as on while the agent reported network traffic this recently (or the PC is reachable)
-AGENT_SEEN_WITHIN = timedelta(minutes=3)
 
 # Steam jobs and the integration's store
 STORAGE_KEY = "steam_engine.lists"

@@ -4,7 +4,9 @@
 
 A sturdier PC side: SteamCMD is gone, every job ends for Home Assistant even after an unexpected
 error, the agent no longer stops or reconnects in a loop because of a locked log or a typo in
-`plugins.psd1`, and a paused download in Steam no longer keeps the PC on for good.
+`plugins.psd1`, and a paused download in Steam no longer keeps the PC on for good. And a sturdier
+integration: no shutdown between two games of a job, no update sent twice, no queue held up by a
+job the PC never finished, and a wake flag that is reset without the optional "PC reachable" sensor.
 
 ### Upgrading from 0.4.0
 
@@ -30,6 +32,78 @@ error, the agent no longer stops or reconnects in a loop because of a locked log
      its end. `mqtt_publish.ps1` has new shared functions (all with `Steam` or `Mqtt` in the name,
      plus `Get-AcfValue`, `Read-FileTail` and `Read-SharedTextFile`, see the README); a plugin must not
      define functions of the same names before it dot-sources it.
+3. Changes in Home Assistant that your own automations may notice:
+   - `steam_engine.uninstall`, `steam_engine.launch` and `steam_engine.set_auto_update` take exactly
+     one app ID (a list or `440,550` is refused with an error; before, it ended as `invalid_appid`
+     unseen). `steam_engine.launch` without a response fails with "A game is already running on the
+     PC" while a game runs. `steam_engine.check_updates` and `steam_engine.check_owned` take no
+     fields.
+   - The PC switch says why it does nothing: switching it on without a wake entity is an error, and
+     switching it off while Steam works or a plugin keeps the PC busy is an error that names the
+     reason (the push still comes). Switching it on while the PC is on does nothing (before, it
+     pressed the wake entity again).
+   - The push about new updates has its own tag `steam_engine_updates` (before `steam_engine_progress`),
+     so a running job's progress no longer replaces it; it goes away once those updates are done.
+   - `steam_engine.install` answers `reason: already_queued` for games the running job or the queue
+     has already.
+   - Removing the integration also deletes its lists (`.storage/steam_engine.lists`).
+
+### Changes (integration)
+
+- Steam busy stays on between two games of a job (the result of one game, then app info, space
+  check and the library report before the next state), so `steam_engine.pc_shutdown_when_idle`
+  (e.g. after a backup) and the PC switch no longer shut the PC down in the middle of a job. It is
+  also on while a job is being handed to the agent. One definition of a running job is used by the
+  busy sensor, the queue and the pushes.
+- The wake flag is reset when the PC is off for two minutes, also without the optional "PC
+  reachable" sensor (then the agent's reports tell). Before, the flag stayed on after the first
+  automatic wake, so every later manual start was shut down by auto off without asking. A wake
+  within those two minutes keeps it, and a wake right after a shutdown wakes the PC once it is off.
+- An automatic update is no longer sent again while its own job runs (it was queued and then
+  validated a second time); `steam_engine.install`, "Install all" and new purchases leave out games
+  a job or the queue has. The decision about automatic updates moved from the pushes to the jobs,
+  and the limit of two tries per public state of a game survives a restart; a game that used them
+  up is listed in the update push again, and the log says so once.
+- A job that the PC never finished (switched off, crashed) no longer holds up later installs:
+  while the PC is off or the agent offline, new games are sent instead of queued. `aborted` moves the
+  queue on, and its push names the open games instead of app IDs.
+- The end state read again after a restart of Home Assistant or an MQTT reconnect is compared with
+  the job by its result lists: games it names leave the job list, the queue moves on, and the rest
+  is sent again once the agent is online (the PC leaves out games of a job that still runs). Before,
+  an old `done` could drop the queue or keep finished games that the next install validated again.
+  A job is accepted only when the PC reports a state of its games.
+- A job that could not be handed over (agent unreachable) gets a push and is sent once the agent is
+  online; a job interrupted by a reload of the integration goes out again too.
+- An update check asked for while one runs follows right after it, so a game updated just now is
+  no longer left as outdated (and updated again automatically).
+- The stall push no longer claims that the reporting script sends nothing while it runs; it shows the
+  phase and how long the PC stays on. After a restart of Home Assistant the 6 h limit of a stuck job
+  continues from the PC's time of the last progress instead of starting over. The stall push goes
+  away when the job goes on or ends.
+- The result push names the reason of each failed game (from `reason_code` since 0.5, e.g. "the
+  Steam client did not sign in"), and says "already running in the Steam client" instead of "Update
+  done" when nothing was done. The progress push keeps install or update as known at the start.
+- The Repairs hint "Steam client not signed in" uses `reason_code`; the old text match stays for a
+  PC side of 0.4. The uninstall result knows `unexpected_error`.
+- The silent agent push no longer comes while Home Assistant's MQTT connection is down.
+- Jobs started without waiting (services without a response, buttons, pushes, the queue, checks)
+  belong to the integration's entry: a reload stops them instead of leaving them running next to the
+  new instance, and their errors and the stop are logged.
+- A renamed agent entity or entity of the integration reloads the integration, so auto off, the
+  queue and the pushes follow the new entity ID.
+- The owned games are compared also when no game is installed yet (the list of games to install was
+  empty for a new user), only when the set of installed games changes, and without a warning every
+  hour when no Steam Web API key is set. A game without a name gets the translated "Game <id>".
+- The update check runs when its interval has passed since the last check (before, at hours divisible
+  by the interval, so 5 h gave a gap of 4 h at midnight), and "query" no longer shows `stale` between
+  two checks of a long interval.
+- The safe-to-shut-down sensor shows no `off_at` while something other than the idle time keeps the
+  PC on, the idle prompt is not sent again after a restart or options change, and the network limit
+  also works when the network sensor shows another unit than B/s.
+- Disabling the busy sensors or the PC switch no longer stops auto off or the shutdown lock: the
+  logic reads them directly instead of through their states. Newly labelled "PC busy" entities count
+  at once (no 30 s poll).
+- The games of a job keep the order in which they were asked for (before, sorted by app ID).
 
 ### Changes (PC side)
 

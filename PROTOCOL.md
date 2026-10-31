@@ -80,6 +80,13 @@ cannot send its end state for about a minute (MQTT down), it keeps it in `jobs\i
 the next `report.ps1` or job sends it (retained) instead of `aborted`. A game the Steam client only
 holds paused or queued is not skipped: the job starts it with `steam://validate/<appid>`.
 
+While a game downloads, `downloading` is sent every 10 seconds, also unchanged: only end states are
+retained, so after a restart of Home Assistant or an MQTT reconnect a running job shows again within
+seconds. The integration counts a job as running from `started` to its end, also while it reports
+`installed`, `skipped` or `error` (with `position`) between two games; it compares the result lists
+of an end state with the games it sent, so an end read again after a restart is not taken for the
+end of a newer job.
+
 Attributes:
 
 | Field | Content |

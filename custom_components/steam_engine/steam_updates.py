@@ -1,23 +1,23 @@
 """Steam update check: compares the installed build IDs with the public ones.
 
 The PC stays off: api.steamcmd.net answers for every app without a login. Runs on the settings
-page's interval and after each Steam download (then with a fresh library from the agent).
+page's interval and after Steam finished something (then with a fresh library from the agent).
+The games with automatic updates are started by steam_jobs.py after each check.
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
 from datetime import datetime, timedelta
+import json
 import logging
 from typing import Any
-
-import json
 
 import aiohttp
 
 from homeassistant.components import mqtt
-from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import (
     async_call_later,
@@ -27,14 +27,11 @@ from homeassistant.helpers.event import (
 )
 from homeassistant.util import dt as dt_util
 
-from .agent_entities import AgentEntities
-from .own_entities import OwnEntities
-from .const import (
-    AGENT_COMMAND_TOPIC,
-    CONF_CHECK_EVERY_HOURS,
-    DEPOTS_TOPIC,
-    SECTION_STEAM,
-)
+from . import protocol
+from .agent_entities import AgentEntities, async_send_agent_command, library_games
+from .const import CONF_CHECK_EVERY_HOURS, DEPOTS_TOPIC, SECTION_STEAM
+from .parts import Part, start_task
+from .steam_progress import SteamProgress
 from .texts import Texts
 
 _LOGGER = logging.getLogger(__name__)
@@ -44,9 +41,11 @@ REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=20)
 REQUEST_PAUSE = 1  # seconds between two apps, keeps api.steamcmd.net friendly
 LIBRARY_WAIT = 60  # seconds to wait for a fresh library after a Steam download
 DEPOTS_WAIT = 10  # seconds after subscribing until a missing depot list counts as none
-STALE_AFTER = timedelta(hours=3)  # no answer this long = query disturbed
+STALE_AFTER = timedelta(hours=3)  # no answer this long (at least the interval + 1 h) = query disturbed
 QUERY_TICK = timedelta(minutes=5)
-EVENT_CHECK_DONE = "steam_engine_check_done"  # steam_notify.py reports new updates on it
+DUE_MARGIN = timedelta(minutes=5)  # a check this much short of the interval counts as due
+# Fired after each check: steam_jobs.py starts the automatic updates, steam_notify.py reports new ones
+EVENT_CHECK_DONE = "steam_engine_check_done"
 
 
 def _as_int(value: Any) -> int:
@@ -56,21 +55,28 @@ def _as_int(value: Any) -> int:
         return 0
 
 
-class SteamUpdates:
+class SteamUpdates(Part):
     """Finds installed games with a newer public build, or with a newer manifest for one of their
     installed depots (an update of a single depot can keep the build ID)."""
 
     def __init__(
-        self, hass: HomeAssistant, options: dict[str, dict], agent: AgentEntities, own: OwnEntities
+        self,
+        hass: HomeAssistant,
+        entry: ConfigEntry,
+        options: dict[str, dict],
+        agent: AgentEntities,
+        progress: SteamProgress,
     ) -> None:
-        self.hass = hass
+        super().__init__(hass)
+        self._entry = entry
         self.tx = Texts(hass)
         self.agent = agent
-        self.own = own
+        self.progress = progress
         self.every_hours: int = options[SECTION_STEAM][CONF_CHECK_EVERY_HOURS]
-        self._unsubs: list[CALLBACK_TYPE] = []
-        self._listeners: list[Callable[[], None]] = []
         self._lock = asyncio.Lock()
+        self._again = False  # a check asked for while one runs follows right after it
+        self._last_check: datetime | None = None
+        self._was_busy = False
         # Public state for the sensors
         self.outdated: list[dict[str, Any]] = []
         self.last_answer: datetime | None = None
@@ -80,7 +86,7 @@ class SteamUpdates:
         self._depots: dict[str, dict[str, str]] = {}
         # Set once the retained depot list had its chance to arrive (or there is none)
         self._depots_ready = asyncio.Event()
-        # Public state per outdated game (build and manifests of its installed depots); steam_notify
+        # Public state per outdated game (build and manifests of its installed depots); steam_jobs
         # limits automatic updates per state, so a mismatch Steam does not clear cannot loop
         self.fingerprints: dict[str, str] = {}
         self._stopped = False
@@ -90,16 +96,15 @@ class SteamUpdates:
     @callback
     def async_start(self) -> None:
         self._unsubs.append(async_track_time_change(self.hass, self._on_full_hour, minute=0, second=0))
-        self._unsubs.append(async_track_state_change_event(self.hass, [self.own.steam_busy], self._on_steam_busy))
+        self._unsubs.append(self.progress.async_add_listener(self._on_progress))
         self._unsubs.append(async_track_time_interval(self.hass, self._on_query_tick, QUERY_TICK))
-        self.hass.async_create_background_task(self._subscribe_depots(), "steam_engine depots subscribe")
+        self._was_busy = self.progress.busy
+        start_task(self.hass, self._entry, self._subscribe_depots(), "depots subscribe")
 
     @callback
     def async_stop(self) -> None:
         self._stopped = True
-        for unsub in self._unsubs:
-            unsub()
-        self._unsubs.clear()
+        super().async_stop()
 
     async def _subscribe_depots(self) -> None:
         if not await mqtt.async_wait_for_mqtt_client(self.hass):
@@ -138,55 +143,47 @@ class SteamUpdates:
         }
 
     @callback
-    def async_add_listener(self, listener: Callable[[], None]) -> CALLBACK_TYPE:
-        self._listeners.append(listener)
-
-        @callback
-        def remove() -> None:
-            self._listeners.remove(listener)
-
-        return remove
-
-    @callback
-    def _changed(self) -> None:
-        for listener in list(self._listeners):
-            listener()
-
-    @callback
     def restore(self, outdated: list[dict[str, Any]] | None, last_answer: datetime | None) -> None:
         """Take over the last known result after a restart (from the sensors' restore state)."""
         if outdated is not None and not self.outdated:
             self.outdated = outdated
         if last_answer is not None and self.last_answer is None:
             self.last_answer = last_answer
-        self._changed()
+        self._notify_listeners()
 
     @property
     def query_state(self) -> str:
         if self.last_answer is None:
             return "never"
-        return "ok" if dt_util.utcnow() - self.last_answer < STALE_AFTER else "stale"
+        stale_after = max(STALE_AFTER, timedelta(hours=self.every_hours + 1))
+        return "ok" if dt_util.utcnow() - self.last_answer < stale_after else "stale"
 
     # --- triggers --------------------------------------------------------------------------
 
-    def _library(self) -> list[dict[str, Any]]:
-        state = self.hass.states.get(self.agent.library)
-        games = state.attributes.get("games") if state is not None else None
-        return list(games) if isinstance(games, list) else []
-
     @callback
     def _on_full_hour(self, now: datetime) -> None:
-        if dt_util.as_local(now).hour % self.every_hours or self.running or not self._library():
+        """Check when the interval has passed since the last check (also one after a download)."""
+        last = self._last_check or self.last_answer
+        if last is not None and now - last < timedelta(hours=self.every_hours) - DUE_MARGIN:
             return
-        self.hass.async_create_background_task(self.async_check(), "steam_engine update check")
+        if self.running or not library_games(self.hass, self.agent):
+            return
+        start_task(self.hass, self._entry, self.async_check(), "update check")
 
     @callback
-    def _on_steam_busy(self, event: Event) -> None:
-        """Steam finished something (our job or its own updater): reload the library, then check."""
-        old, new = event.data["old_state"], event.data["new_state"]
-        if old is None or new is None or old.state != "on" or new.state != "off":
+    def _on_progress(self) -> None:
+        """Steam finished something (our job or its own updater): reload the library, then check.
+        Not when the PC went off, a job only got stuck for 6 h, or the agent is offline."""
+        was_busy, self._was_busy = self._was_busy, self.progress.busy
+        if not was_busy or self.progress.busy:
             return
-        self.hass.async_create_background_task(self._after_steam_activity(), "steam_engine after download")
+        agent = self.hass.states.get(self.agent.agent_online)
+        status = self.hass.states.get(self.agent.install_status)
+        if agent is None or agent.state != "on":
+            return
+        if status is not None and protocol.job_active(status.state, status.attributes):
+            return
+        start_task(self.hass, self._entry, self._after_steam_activity(), "check after download")
 
     async def _after_steam_activity(self) -> None:
         library_changed = asyncio.Event()
@@ -197,9 +194,7 @@ class SteamUpdates:
 
         unsub = async_track_state_change_event(self.hass, [self.agent.library], _on_library)
         try:
-            await self.hass.services.async_call(
-                "mqtt", "publish", {"topic": AGENT_COMMAND_TOPIC, "payload": "library"}, blocking=True
-            )
+            await async_send_agent_command(self.hass, "library")
             try:
                 await asyncio.wait_for(library_changed.wait(), LIBRARY_WAIT)
             except TimeoutError:
@@ -212,45 +207,58 @@ class SteamUpdates:
 
     @callback
     def _on_query_tick(self, _now: datetime) -> None:
-        self._changed()  # the query sensor turns "stale" by time alone
+        self._notify_listeners()  # the query sensor turns "stale" by time alone
 
     # --- the check -------------------------------------------------------------------------
 
     async def async_check(self) -> dict[str, Any]:
-        """Check all installed games. Returns the outdated games (also for the service response)."""
+        """Check all installed games. Returns the outdated games (also for the service response).
+        A check asked for while one runs follows right after it: the running one may have read the
+        library before a download ended."""
         if self._lock.locked():
-            _LOGGER.info("Update check already running, skipped")
+            self._again = True
+            _LOGGER.info("Update check already running, another one follows")
             return {"games": self.outdated, "skipped": True}
         async with self._lock:
-            library = self._library()
-            if not library:
-                return {"games": self.outdated, "skipped": True}
-            self.running = True
-            self._changed()
-            # Right after a start the retained depot list may not be there yet
-            try:
-                await asyncio.wait_for(self._depots_ready.wait(), DEPOTS_WAIT + 20)
-            except TimeoutError:
-                pass
-            try:
-                # A game on a library whose drive is not there (unavailable) cannot be updated now
-                outdated = await self._check_games([g for g in library if not g.get("unavailable")])
-            finally:
-                self.running = False
-            self.outdated = outdated
-            self._changed()
+            result = await self._check()
+            while self._again:
+                self._again = False
+                result = await self._check()
+        if not result["skipped"]:
             self.hass.bus.async_fire(EVENT_CHECK_DONE)
-            return {"games": outdated, "skipped": False}
+        return result
 
-    async def _check_games(self, library: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    async def _check(self) -> dict[str, Any]:
+        library = library_games(self.hass, self.agent)
+        if not library:
+            return {"games": self.outdated, "skipped": True}
+        self.running = True
+        self._notify_listeners()
+        # Right after a start the retained depot list may not be there yet
+        try:
+            await asyncio.wait_for(self._depots_ready.wait(), DEPOTS_WAIT + 20)
+        except TimeoutError:
+            pass
+        try:
+            # A game on a library whose drive is not there (unavailable) cannot be updated now
+            outdated, fingerprints = await self._check_games([g for g in library if not g.get("unavailable")])
+        finally:
+            self.running = False
+        self.outdated, self.fingerprints = outdated, fingerprints
+        self._last_check = dt_util.utcnow()
+        self._notify_listeners()
+        return {"games": outdated, "skipped": False}
+
+    async def _check_games(self, library: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, str]]:
+        """The outdated games, and the public state of each (the last known one for a game without
+        an answer)."""
         session = async_get_clientsession(self.hass)
         previous = {game["appid"] for game in self.outdated}
         outdated: list[dict[str, Any]] = []
+        fingerprints: dict[str, str] = {}
         answered = 0
         for index, game in enumerate(library):
             appid = str(game.get("appid", ""))
-            if not appid.isdigit():
-                continue
             if index:
                 await asyncio.sleep(REQUEST_PAUSE)
             public = await self._public_info(session, appid)
@@ -258,6 +266,7 @@ class SteamUpdates:
             if public is None:
                 # No answer: keep what the last check knew instead of dropping the update
                 is_outdated = appid in previous
+                fingerprint = self.fingerprints.get(appid)
             else:
                 answered += 1
                 self.last_answer = dt_util.utcnow()
@@ -269,13 +278,10 @@ class SteamUpdates:
                 if changed:
                     _LOGGER.info("Update check: %s has new depot manifests %s", appid, changed)
                 is_outdated = (build > 0 and installed > 0 and build != installed) or bool(changed)
+                fingerprint = f"{build}|" + ",".join(sorted(f"{d}:{manifests[d]}" for d in depots if d in manifests))
             if is_outdated:
-                if public is not None:
-                    build, manifests = public
-                    depots = self._depots.get(appid, {})
-                    self.fingerprints[appid] = f"{build}|" + ",".join(
-                        sorted(f"{d}:{manifests[d]}" for d in depots if d in manifests)
-                    )
+                if fingerprint is not None:
+                    fingerprints[appid] = fingerprint
                 outdated.append(
                     {
                         "appid": appid,
@@ -284,7 +290,7 @@ class SteamUpdates:
                     }
                 )
         _LOGGER.info("Update check: %s of %s answered, %s outdated", answered, len(library), len(outdated))
-        return sorted(outdated, key=lambda g: g["name"])
+        return sorted(outdated, key=lambda g: g["name"]), fingerprints
 
     async def _public_info(
         self, session: aiohttp.ClientSession, appid: str

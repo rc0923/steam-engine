@@ -353,6 +353,12 @@
     },
     "game_running": {
       "message": "A game is already running on the PC."
+    },
+    "no_wake_entity": {
+      "message": "No entity to switch the PC on is chosen (Steam Engine > Configure > PC)."
+    },
+    "pc_stays_on": {
+      "message": "The PC stays on: {reason}."
     }
   },
   "issues": {

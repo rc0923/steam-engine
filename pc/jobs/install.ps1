@@ -731,8 +731,9 @@ function Invoke-ClientInstall($appId, $appName, $installDir, $manifestPath, [boo
         }
         $attrs['updated'] = Format-SteamEngineUtc $lastActivityUtc
         $attrs['percent'] = $maxPct
-        # Sent every round, also unchanged: the integration's stall check reads the time of the last
-        # state (changed in a later step together with the integration)
+        # Sent every round, also unchanged (Home Assistant ignores a state that did not change): only
+        # end states are retained, so after a restart of Home Assistant or an MQTT reconnect the running
+        # job shows again within seconds. Progress is judged by phase, percent and 'updated'.
         [void](Send-JobState 'downloading' $attrs)
     }
 }

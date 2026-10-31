@@ -8,7 +8,7 @@ from homeassistant.components.binary_sensor import BinarySensorDeviceClass, Bina
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
-from homeassistant.helpers.restore_state import RestoreEntity
+from homeassistant.helpers.restore_state import RestoredExtraData, RestoreEntity
 from homeassistant.util import dt as dt_util
 
 from .const import ENTITY_PLUGIN_BUSY, ENTITY_STEAM_BUSY, SAFE_SENSOR_ENTITY_ID
@@ -30,10 +30,11 @@ async def async_setup_entry(
     )
 
 
-class SafeToShutDownSensor(BinarySensorEntity):
+class SafeToShutDownSensor(BinarySensorEntity, RestoreEntity):
     """On when the PC is idle long enough and nothing keeps it busy.
 
     Attributes safe_since, and off_at: when an automatically woken PC will shut down (for a countdown).
+    Keeps over a restart which idle time the idle prompt was sent for (not shown).
     """
 
     _attr_should_poll = False
@@ -49,12 +50,20 @@ class SafeToShutDownSensor(BinarySensorEntity):
         self._last: tuple[Any, ...] | None = None
 
     async def async_added_to_hass(self) -> None:
+        extra = await self.async_get_last_extra_data()
+        if extra is not None:
+            self._power.restore_prompted_input(extra.as_dict().get("idle_prompt_for"))
         self.async_on_remove(self._power.async_add_listener(self._on_update))
         self._on_update()
 
     @property
     def is_on(self) -> bool:
         return self._power.safe
+
+    @property
+    def extra_restore_state_data(self) -> RestoredExtraData:
+        prompted = self._power.prompted_input
+        return RestoredExtraData({"idle_prompt_for": prompted.isoformat() if prompted else None})
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -72,8 +81,9 @@ class SafeToShutDownSensor(BinarySensorEntity):
 
 
 class SteamBusySensor(BinarySensorEntity, RestoreEntity):
-    """On while the PC is on and Steam downloads or installs with progress in the last 6 h
-    (our job), or the Steam client itself downloads (agent). Keeps the PC from shutting down.
+    """On while the PC is on and our job runs with progress in the last 6 h (also between two
+    of its games, protocol.job_active), while a job is handed to the agent, or while the Steam
+    client itself downloads (agent). Keeps the PC from shutting down.
 
     Attribute last_progress: last real progress of our job in any phase.
     """

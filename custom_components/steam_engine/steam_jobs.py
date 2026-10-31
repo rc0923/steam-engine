@@ -1,25 +1,39 @@
-"""Steam jobs: install/update and uninstall through the Steam agent, with a queue.
+"""Steam jobs: install/update, uninstall and launch through the Steam agent, with a queue, and the
+automatic updates.
 
-The job list, the queue, the updates already reported and the games with automatic updates live in
-the integration's store (.storage/steam_engine.lists).
+The lists live in the integration's store (.storage/steam_engine.lists): job (games handed to the
+PC whose end was not seen yet), queue (games waiting for the running job), after_game (games not
+started because a game was running, sent once it is closed), reported (updates already announced
+by push, steam_notify.py), auto_update (games whose updates start without asking) and auto_tries
+(automatic jobs per game and public state).
+
+A job ends with done or done_with_errors, whose result lists name its games, or with aborted. The
+job list keeps every game handed to the PC until an end names it; what is open goes out again (with
+the queue) once no job runs and the agent is online. So an interrupted job (aborted, or a PC that
+went off in the middle) goes on the next time the PC is on, as Steam itself goes on with a download
+it did not finish, and a hand-over a reload stopped goes out again. Only end states are retained:
+an end read again after a restart of HA or an MQTT reconnect (steam_progress.py tells) only takes
+the games it names off the job list, without pushes. The PC side leaves out games of a job that runs
+or just ended, so a command sent again does no harm.
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from datetime import datetime, timedelta
 import logging
 from typing import Any
 
-from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
-from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, State, callback
 from homeassistant.helpers.event import async_call_later, async_track_state_change_event
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
+from . import protocol
+from .agent_entities import AgentEntities, async_send_agent_command
 from .const import (
-    AGENT_COMMAND_TOPIC,
     CONF_NOTIFY_SERVICE,
     CONF_STEAM_LINK,
     SECTION_NOTIFY,
@@ -28,26 +42,28 @@ from .const import (
     STORAGE_VERSION,
     UNINSTALL_GUARD,
 )
+from .parts import Part, start_task, wait_until
 from .pc_power import PcPower
-from .agent_entities import AgentEntities
-from . import protocol
-from .push import send_push
+from .push import TAG_LAUNCH, TAG_PROGRESS, TAG_UNINSTALL, send_push
+from .steam_progress import SteamProgress
+from .steam_updates import EVENT_CHECK_DONE, SteamUpdates
 from .texts import Texts
 
 _LOGGER = logging.getLogger(__name__)
 
-RUNNING = (protocol.STARTED, protocol.DOWNLOADING, protocol.INSTALLED)
-DONE = protocol.FINISHED
 WAKE_TIMEOUT = timedelta(minutes=6)
 SEND_TRIES = 3
-SEND_WAIT = timedelta(seconds=60)  # per try: the agent must report the job as started
-QUEUE_DELAY = 20  # seconds the status must stay done before the queue moves on
+SEND_WAIT = timedelta(seconds=60)  # per try: the agent must report a state of the job
+QUEUE_DELAY = 20  # seconds after the end of a job before the queue moves on (unless a job starts)
+AUTO_TRIES = 2  # automatic jobs per game and public state (a second try after a failed one)
 # Lists in the store
-JOB = "job"  # games of the running job (stays after an abort, so the push can name them)
-QUEUE = "queue"  # games waiting for the next job
-REPORTED = "reported"  # updates already announced by push (steam_notify.py)
-AUTO_UPDATE = "auto_update"  # games whose updates start without asking
-WAITING = "after_game"  # games not started because a game was running; sent again when it is closed
+JOB = "job"
+QUEUE = "queue"
+REPORTED = "reported"
+AUTO_UPDATE = "auto_update"
+WAITING = "after_game"
+AUTO_TRIES_KEY = "auto_tries"  # {appid: [public state, jobs sent]}
+SORTED_LISTS = (REPORTED, AUTO_UPDATE)  # the others keep the order of the requests
 
 
 def parse_appids(value: Any) -> list[str]:
@@ -56,23 +72,35 @@ def parse_appids(value: Any) -> list[str]:
     return [item for item in (str(i).strip() for i in items) if item.isdigit()]
 
 
-class SteamJobs:
-    """Hands install and uninstall jobs to the Steam agent, waking the PC when needed."""
+class SteamJobs(Part):
+    """Hands install, uninstall and launch jobs to the Steam agent, waking the PC when needed."""
 
-    def __init__(self, hass: HomeAssistant, options: dict[str, dict], power: PcPower, agent: AgentEntities) -> None:
-        self.hass = hass
-        self._uninstall_sent: dict[str, datetime] = {}
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        entry: ConfigEntry,
+        options: dict[str, dict],
+        power: PcPower,
+        progress: SteamProgress,
+        updates: SteamUpdates,
+        agent: AgentEntities,
+    ) -> None:
+        super().__init__(hass)
+        self._entry = entry
         self.tx = Texts(hass)
         self.agent = agent
         self.power = power
+        self.progress = progress
+        self.updates = updates
         self.notify_service: str = options[SECTION_NOTIFY][CONF_NOTIFY_SERVICE]
         self.link: str = options[SECTION_STEAM][CONF_STEAM_LINK]
         self._lock = asyncio.Lock()  # one job hand-over at a time; later calls wait their turn
-        self._unsubs: list[CALLBACK_TYPE] = []
         self._queue_timer: CALLBACK_TYPE | None = None
-        self._store: Store[dict[str, list[str]]] = Store(hass, STORAGE_VERSION, STORAGE_KEY)
+        self._was_running = False
+        self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, STORAGE_KEY)
         self._lists: dict[str, list[str]] = {JOB: [], QUEUE: [], REPORTED: [], AUTO_UPDATE: [], WAITING: []}
-        self._listeners: list[Callable[[], None]] = []
+        self._auto_tries: dict[str, tuple[str, int]] = {}
+        self._uninstall_sent: dict[str, datetime] = {}
 
     # --- lifecycle -------------------------------------------------------------------------
 
@@ -82,16 +110,36 @@ class SteamJobs:
         for key in self._lists:
             items = data.get(key)
             self._lists[key] = [str(i) for i in items] if isinstance(items, list) else []
+        tries = data.get(AUTO_TRIES_KEY)
+        if isinstance(tries, dict):
+            for appid, value in tries.items():
+                if isinstance(value, list) and len(value) == 2 and isinstance(value[1], int):
+                    self._auto_tries[str(appid)] = (str(value[0]), value[1])
 
     @callback
-    def async_add_listener(self, listener: Callable[[], None]) -> CALLBACK_TYPE:
-        self._listeners.append(listener)
+    def async_start(self) -> None:
+        self._unsubs.append(self.progress.async_add_job_listener(self._on_job_state))
+        self._unsubs.append(self.progress.async_add_listener(self._on_progress))
+        self._unsubs.append(
+            async_track_state_change_event(
+                self.hass, [self.agent.game_running, self.agent.agent_online], self._on_agent_or_game
+            )
+        )
+        self._unsubs.append(self.hass.bus.async_listen(EVENT_CHECK_DONE, self._on_check_done))
+        self._unsubs.append(self._cancel_queue_timer)
+        self._was_running = self.progress.job_running
+        # The job state as found after a restart or reload: settle the lists like after an end
+        # read again (a running job ends later with a state change)
+        status = self.hass.states.get(self.agent.install_status)
+        if status is not None and status.state in protocol.ENDED:
+            start_task(self.hass, self._entry, self._job_ended(status.state, dict(status.attributes), False), "job end")
+        # What is open goes out once no job runs (also a hand-over a reload stopped)
+        if self._lists[JOB] or self._lists[QUEUE]:
+            self._schedule_queue()
+        # Games that waited for a game before a restart
+        self._drain_waiting()
 
-        @callback
-        def remove() -> None:
-            self._listeners.remove(listener)
-
-        return remove
+    # --- helpers ---------------------------------------------------------------------------
 
     @property
     def job(self) -> list[str]:
@@ -101,69 +149,56 @@ class SteamJobs:
     def queue(self) -> list[str]:
         return list(self._lists[QUEUE])
 
-    @callback
-    def async_start(self) -> None:
-        self._unsubs.append(async_track_state_change_event(self.hass, [self.agent.install_status], self._on_status))
-        self._unsubs.append(
-            async_track_state_change_event(
-                self.hass, [self.agent.game_running, self.agent.agent_online], self._on_game_running
-            )
-        )
-        # Games that waited for a game before a restart
-        self._drain_waiting()
-        # A queue left over from before a restart moves on like after a finished job
-        if self._status() in DONE and self._list(QUEUE):
-            self._schedule_queue()
-
-    @callback
-    def async_stop(self) -> None:
-        self._cancel_queue_timer()
-        for unsub in self._unsubs:
-            unsub()
-        self._unsubs.clear()
-
-    # --- helpers ---------------------------------------------------------------------------
-
-    def _status(self) -> str | None:
-        state = self.hass.states.get(self.agent.install_status)
-        return state.state if state is not None else None
-
-    def _job_in_progress(self) -> bool:
-        """A job runs. Between two games install.ps1 reports skipped/error with a position; the
-        next game or the end of the job follows, so new games must wait in the queue then too."""
-        state = self.hass.states.get(self.agent.install_status)
-        if state is None:
-            return False
-        if state.state in RUNNING:
-            return True
-        return state.state in (protocol.SKIPPED, protocol.ERROR) and state.attributes.get("position") is not None
-
-    def game_running(self) -> bool:
-        state = self.hass.states.get(self.agent.game_running)
-        return state is not None and state.state == "on"
-
-    def _list(self, key: str) -> list[str]:
-        return list(self._lists[key])
-
-    async def _set_list(self, key: str, items: Iterable[str], keep_order: bool = False) -> None:
-        values = list(dict.fromkeys(items)) if keep_order else sorted(set(items))
-        if values == self._lists[key]:
-            return
-        self._lists[key] = values
-        await self._store.async_save(self._lists)
-        for listener in list(self._listeners):
-            listener()
+    @property
+    def waiting(self) -> list[str]:
+        return list(self._lists[WAITING])
 
     @property
     def reported(self) -> list[str]:
         return list(self._lists[REPORTED])
 
-    async def async_set_reported(self, items: Iterable[str]) -> None:
-        await self._set_list(REPORTED, items)
-
     @property
     def auto_update(self) -> list[str]:
         return list(self._lists[AUTO_UPDATE])
+
+    def job_running(self) -> bool:
+        """A job runs on the PC as far as HA can tell: protocol.job_active with progress in the last
+        6 h (steam_progress.py), the PC on and the agent online. New games do not wait for a job
+        interrupted by a power cut or a crash: they go out together with what it left open."""
+        return self.progress.job_running and self._agent_online()
+
+    def _agent_online(self) -> bool:
+        state = self.hass.states.get(self.agent.agent_online)
+        return state is not None and state.state == "on"
+
+    def game_running(self) -> bool:
+        state = self.hass.states.get(self.agent.game_running)
+        return state is not None and state.state == "on"
+
+    def _playing(self) -> str:
+        state = self.hass.states.get(self.agent.game_running)
+        return str(state.attributes.get("appid") or "") if state is not None and state.state == "on" else ""
+
+    def _list(self, key: str) -> list[str]:
+        return list(self._lists[key])
+
+    async def _save(self) -> None:
+        await self._store.async_save(
+            {**self._lists, AUTO_TRIES_KEY: {appid: [state, n] for appid, (state, n) in self._auto_tries.items()}}
+        )
+
+    async def _set_list(self, key: str, items: Iterable[str]) -> None:
+        values = list(dict.fromkeys(str(i) for i in items))
+        if key in SORTED_LISTS:
+            values.sort()
+        if values == self._lists[key]:
+            return
+        self._lists[key] = values
+        await self._save()
+        self._notify_listeners()
+
+    async def async_set_reported(self, items: Iterable[str]) -> None:
+        await self._set_list(REPORTED, items)
 
     async def async_set_auto_update(self, appid: str, enabled: bool | None) -> dict[str, Any]:
         """Switch automatic updates for one game on or off (toggle without enabled)."""
@@ -175,62 +210,115 @@ class SteamJobs:
         await self._set_list(AUTO_UPDATE, [i for i in current if i != appid] + ([appid] if on else []))
         return {"appid": appid, "auto_update": on}
 
-    async def _publish(self, payload: str) -> None:
-        await self.hass.services.async_call(
-            "mqtt", "publish", {"topic": AGENT_COMMAND_TOPIC, "payload": payload}, blocking=True
+    async def _try_publish(self, payload: str) -> bool:
+        try:
+            await async_send_agent_command(self.hass, payload)
+        except Exception:  # noqa: BLE001 - MQTT down must not end the caller with an exception
+            _LOGGER.warning("Could not send %s to the Steam agent", payload, exc_info=True)
+            return False
+        return True
+
+    def _push_unreachable(self, title_key: str, tag: str, icon: str, extra: str = "") -> None:
+        send_push(
+            self.hass,
+            self.notify_service,
+            {
+                "title": self.tx(title_key),
+                "message": self.tx("agent_unreachable") + extra,
+                "data": {
+                    "clickAction": self.link,
+                    "tag": tag,
+                    "channel": self.tx("channel_steam"),
+                    "notification_icon": icon,
+                },
+            },
         )
 
-    async def _wait_until(self, check: Callable[[], bool], timeout: timedelta) -> bool:
-        deadline = dt_util.utcnow() + timeout
-        while not check():
-            if dt_util.utcnow() >= deadline:
-                return False
-            await asyncio.sleep(2)
-        return True
+    async def _agent_ready(self, title_key: str, tag: str, icon: str) -> bool:
+        """Wake the PC if needed and wait for the agent; a push when it does not come."""
+        wake = await self.power.async_wake(self.agent.agent_online, "on", WAKE_TIMEOUT)
+        if wake["ready"]:
+            return True
+        self._push_unreachable(title_key, tag, icon)
+        return False
 
     # --- status changes --------------------------------------------------------------------
 
     @callback
-    def _on_status(self, event: Event) -> None:
-        old, new = event.data["old_state"], event.data["new_state"]
-        self._cancel_queue_timer()
-        if new is None or new.state not in DONE:
+    def _on_job_state(self, _old: State | None, new: State, live: bool) -> None:
+        """A change of the job state (steam_progress.py, before it evaluates busy again)."""
+        if protocol.job_active(new.state, new.attributes):
+            if live:
+                self._cancel_queue_timer()  # a job runs; its end moves the queue
             return
-        # Job done: clear it. Not when HA reads the retained status again after a restart. After
-        # an abort the job stays, so the "aborted" push can name the open games.
-        if old is not None and old.state not in (STATE_UNKNOWN, STATE_UNAVAILABLE):
-            self.hass.async_create_task(self._job_done(parse_appids(new.attributes.get("game_running") or [])))
-        elif self._list(QUEUE):
+        if new.state not in protocol.ENDED:
+            return
+        # Something may follow: Steam stays busy from now until the queue moved on
+        if self._lists[JOB] or self._lists[QUEUE] or (live and new.attributes.get("game_running")):
             self._schedule_queue()
+        # Not eager: the pushes of this change see the lists as they were
+        start_task(
+            self.hass, self._entry, self._job_ended(new.state, dict(new.attributes), live), "job end", eager=False
+        )
 
-    async def _job_done(self, game_running: list[str]) -> None:
-        await self._set_list(JOB, [])
-        if game_running:
-            if self.game_running():
-                _LOGGER.info("Not started because a game runs, waiting for it to close: %s", game_running)
-                await self._set_list(WAITING, self._list(WAITING) + game_running)
-            else:
-                # the game was closed in the meantime: next job
-                await self._set_list(QUEUE, self._list(QUEUE) + game_running)
-        if self._list(QUEUE) and self._queue_timer is None:
+    async def _job_ended(self, state: str, attrs: dict[str, Any], live: bool) -> None:
+        job = self._list(JOB)
+        if state == protocol.ABORTED:
+            # Interrupted (PC off, script stopped): its games stay and go out again with the queue.
+            # An 'aborted' read again may be about an older job; the PC leaves out what runs.
+            remaining = job
+        else:
+            results = protocol.result_appids(attrs)
+            # The games the end names are done with. A live end without result lists ends the job.
+            remaining = [i for i in job if i not in results] if results or not live else []
+        if remaining != job:
+            await self._set_list(JOB, remaining)
+        if live:
+            await self._wait_or_queue(parse_appids(attrs.get("game_running") or []))
+        if self._list(JOB) or self._list(QUEUE):
             self._schedule_queue()
+        else:
+            self._cancel_queue_timer()  # nothing follows: Steam is free
 
     @callback
-    def _on_game_running(self, event: Event) -> None:
-        """The game was closed, or the agent came (back) online: the waiting games may go now.
-        Also after a missed edge (PC shut down right after playing, MQTT or HA restart)."""
+    def _on_progress(self) -> None:
+        """A job HA counted as running stopped without an end (the PC went off, the hold after an
+        old end read again ran out, no progress for 6 h): what is open goes out once the agent is
+        online."""
+        was_running, self._was_running = self._was_running, self.progress.job_running
+        if was_running and not self._was_running and (self._lists[JOB] or self._lists[QUEUE]):
+            self._schedule_queue()
+
+    async def _wait_or_queue(self, game_running: list[str]) -> None:
+        """Games not started because a game was running."""
+        if not game_running:
+            return
+        if self.game_running():
+            _LOGGER.info("Not started because a game runs, waiting for it to close: %s", game_running)
+            await self._set_list(WAITING, self._list(WAITING) + game_running)
+        else:
+            # the game was closed in the meantime: next job
+            await self._set_list(QUEUE, self._list(QUEUE) + game_running)
+
+    @callback
+    def _on_agent_or_game(self, event: Event) -> None:
+        """The game was closed, or the agent came (back) online: the waiting games may go now, and
+        what is left of a job is sent. Also after a missed edge (PC shut down right after playing,
+        MQTT or HA restart)."""
         old, new = event.data["old_state"], event.data["new_state"]
         if new is None or (old is not None and old.state == new.state):
             return
         self._drain_waiting()
+        if event.data["entity_id"] == self.agent.agent_online and new.state == "on":
+            if self._list(JOB) or self._list(QUEUE):
+                self._schedule_queue()
 
     @callback
     def _drain_waiting(self) -> None:
-        agent = self.hass.states.get(self.agent.agent_online)
         game = self.hass.states.get(self.agent.game_running)
-        if not self._list(WAITING) or agent is None or agent.state != "on" or game is None or game.state != "off":
+        if not self._list(WAITING) or not self._agent_online() or game is None or game.state != "off":
             return
-        self.hass.async_create_background_task(self._install_waiting(), "steam_engine after game")
+        start_task(self.hass, self._entry, self._install_waiting(), "after game")
 
     async def _install_waiting(self) -> None:
         appids = self._list(WAITING)
@@ -246,64 +334,167 @@ class SteamJobs:
 
     @callback
     def _schedule_queue(self) -> None:
-        self._queue_timer = async_call_later(self.hass, QUEUE_DELAY, self._on_queue_timer)
+        """Move the queue on in QUEUE_DELAY s, unless a job starts first. Steam counts as busy
+        meanwhile, so nothing shuts the PC down between a job and the next one."""
+        if self._queue_timer is None:
+            self._queue_timer = async_call_later(self.hass, QUEUE_DELAY, self._on_queue_timer)
+            self.progress.set_handover(True)
 
+    @callback
     def _cancel_queue_timer(self) -> None:
         if self._queue_timer is not None:
             self._queue_timer()
             self._queue_timer = None
+            self.progress.set_handover(False)
 
     @callback
     def _on_queue_timer(self, _now: datetime) -> None:
         self._queue_timer = None
-        self.hass.async_create_background_task(self._run_queue(), "steam_engine queue")
+        start_task(self.hass, self._entry, self._run_queue(), "queue")
 
     async def _run_queue(self) -> None:
-        async with self._lock:
-            queue = self._list(QUEUE)
-            if not queue or self._status() not in DONE:
-                return
-            _LOGGER.info("Queue moves on: %s", queue)
-            await self._set_list(JOB, queue, keep_order=True)
-            await self._set_list(QUEUE, [])
-            await self._wake_and_send()
+        """Send what is open (the rest of the job and the queue) as one job, once no job runs.
+        Only to an agent that is online: the PC is not woken for it. Ends the busy hold of
+        _schedule_queue."""
+        try:
+            async with self._lock:
+                if self.job_running() or not (self._list(JOB) or self._list(QUEUE)):
+                    return
+                if not self._agent_online():
+                    _LOGGER.info("Steam job waits for the agent: %s", self._list(JOB) + self._list(QUEUE))
+                    return
+                await self._take_queue([])
+                _LOGGER.info("Queue moves on: %s", self._list(JOB))
+                await self._send()
+        finally:
+            self.progress.set_handover(False)
+
+    async def _take_queue(self, appids: list[str]) -> None:
+        """The queue and these games join the job list. Only the games taken leave the queue: an end
+        seen meanwhile may add some (_job_ended does not wait for the lock)."""
+        taken = self._list(QUEUE)
+        await self._set_list(JOB, self._list(JOB) + taken + appids)
+        await self._set_list(QUEUE, [i for i in self._list(QUEUE) if i not in taken])
 
     # --- install / update ------------------------------------------------------------------
 
     async def async_install(self, appids: list[str]) -> dict[str, Any]:
-        """Install or update games. While a job runs they wait in the queue."""
+        """Install or update games. While a job runs they wait in the queue; a game the job has or
+        that is queued already is not added again."""
+        appids = list(dict.fromkeys(appids))
         if not appids:
             return {"queued": False, "sent": False, "reason": "invalid_appid"}
         async with self._lock:
             # Sent now: no longer waiting for a game (if a game still runs, the result puts it back)
-            if any(i in self._list(WAITING) for i in appids):
-                await self._set_list(WAITING, [i for i in self._list(WAITING) if i not in appids])
-            if self._job_in_progress():
-                await self._set_list(QUEUE, self._list(QUEUE) + appids)
-                _LOGGER.info("Job running, queued: %s", appids)
+            waiting = self._list(WAITING)
+            if any(i in waiting for i in appids):
+                await self._set_list(WAITING, [i for i in waiting if i not in appids])
+            if self.job_running():
+                open_ids = set(self._list(JOB)) | set(self._list(QUEUE))
+                new = [i for i in appids if i not in open_ids]
+                if not new:
+                    _LOGGER.info("Already in the running job or the queue: %s", appids)
+                    return {"queued": False, "sent": False, "reason": "already_queued"}
+                await self._set_list(QUEUE, self._list(QUEUE) + new)
+                _LOGGER.info("Job running, queued: %s", new)
                 return {"queued": True, "sent": False}
-            await self._set_list(JOB, self._list(JOB) + appids)
+            # No job runs: everything open goes out as one job
+            await self._take_queue(appids)
             woken, sent = await self._wake_and_send()
             return {"queued": False, "sent": sent, "woken": woken}
 
     async def _wake_and_send(self) -> tuple[bool, bool]:
         wake = await self.power.async_wake(self.agent.agent_online, "on", WAKE_TIMEOUT)
-        for attempt in range(1, SEND_TRIES + 1):
-            if not self._list(JOB):
-                # cleared by a finished job in the meantime: nothing left to send
-                return wake["woken"], True
-            job = ",".join(self._list(JOB)) + ","
-            try:
-                await self._publish(f"install:{job}")
-            except Exception:  # noqa: BLE001 - a failed publish must not stop the job, the next try follows
-                _LOGGER.warning("Could not publish the Steam job", exc_info=True)
-            # Accepted when it runs, or when it already ended: a job skipped at once is over between
-            # two looks, and its end clears the job list (only a real end, not an MQTT reconnect)
-            if await self._wait_until(lambda: self._status() in RUNNING or not self._list(JOB), SEND_WAIT):
-                _LOGGER.info("Steam job %s accepted (try %s)", job, attempt)
-                return wake["woken"], True
-        _LOGGER.warning("Steam agent did not accept the job %s after %s tries", job, SEND_TRIES)
-        return wake["woken"], False
+        if not wake["ready"]:
+            # The job list stays and goes out once the agent is online (_on_agent_or_game)
+            _LOGGER.warning("Steam agent not reachable, the job waits for it: %s", self._list(JOB))
+            self._push_unreachable("install_failed_title", TAG_PROGRESS, "mdi:lan-disconnect", self.tx("install_pending"))
+            return wake["woken"], False
+        return wake["woken"], await self._send()
+
+    async def _send(self) -> bool:
+        """Hand the job list to the agent: up to SEND_TRIES commands, each waiting for a state of
+        the job. Steam counts as busy meanwhile, so nothing shuts the PC down before it starts."""
+        self.progress.set_handover(True)
+        try:
+            for attempt in range(1, SEND_TRIES + 1):
+                job = self._list(JOB)
+                if not job:
+                    return True  # ended meanwhile
+                await self._try_publish("install:" + ",".join(job) + ",")
+                if await wait_until(lambda sent=job: self._accepted(sent), SEND_WAIT):
+                    _LOGGER.info("Steam job %s accepted (try %s)", job, attempt)
+                    return True
+            _LOGGER.warning("Steam agent did not accept the job %s after %s tries", job, SEND_TRIES)
+            return False
+        finally:
+            self.progress.set_handover(False)
+
+    def _accepted(self, sent: list[str]) -> bool:
+        """A running job reports a state about the games sent, or an end took them off the job list.
+        A state about other games (an older end read again after a reconnect, another job that still
+        runs) does not count."""
+        if not set(sent) & set(self._list(JOB)):
+            return True
+        state = self.hass.states.get(self.agent.install_status)
+        if state is None or not protocol.job_active(state.state, state.attributes):
+            return False
+        return bool(protocol.state_appids(state.state, state.attributes) & set(sent))
+
+    # --- automatic updates -----------------------------------------------------------------
+
+    @callback
+    def _on_check_done(self, _event: Event) -> None:
+        start_task(self.hass, self._entry, self.async_auto_update(), "auto update")
+
+    def auto_given_up(self) -> set[str]:
+        """Games whose automatic updates stopped for their current public state (the check after
+        the last allowed try still found them outdated)."""
+        return {
+            appid
+            for appid, (state, tries) in self._auto_tries.items()
+            if tries > AUTO_TRIES and state == self.updates.fingerprints.get(appid, "")
+        }
+
+    async def async_auto_update(self) -> list[str]:
+        """After an update check: start the updates of games with automatic updates. Not for games
+        a job has or that wait already; the game being played waits until it is closed. At most
+        AUTO_TRIES jobs per public state of a game: if Steam reports a game as fine while the check
+        still sees it outdated (e.g. a beta branch), it is not sent again and again; a new public
+        build or manifest allows new tries. Returns the app IDs handed to a job."""
+        outdated = [str(g.get("appid")) for g in self.updates.outdated]
+        auto = set(self._lists[AUTO_UPDATE])
+        open_ids = set(self._list(JOB)) | set(self._list(QUEUE)) | set(self._list(WAITING))
+        candidates = [i for i in outdated if i in auto and i not in open_ids]
+        playing = self._playing()
+        if playing and playing in candidates:
+            candidates.remove(playing)
+            _LOGGER.info("Auto update of %s waits until the game is closed", playing)
+            await self.async_wait_for_game([playing])
+        before = dict(self._auto_tries)
+        allowed: list[str] = []
+        for appid in candidates:
+            state = self.updates.fingerprints.get(appid, "")
+            last_state, tries = self._auto_tries.get(appid, ("", 0))
+            tries = tries if last_state == state else 0
+            if tries >= AUTO_TRIES:
+                if tries == AUTO_TRIES:
+                    _LOGGER.warning("Auto update of %s stops: tried %s times for this public state", appid, tries)
+                    self._auto_tries[appid] = (state, tries + 1)  # said once
+                else:
+                    _LOGGER.debug("Auto update of %s skipped: tried for this public state", appid)
+                continue
+            self._auto_tries[appid] = (state, tries + 1)
+            allowed.append(appid)
+        # A game that is up to date starts from zero next time
+        for appid in [a for a in self._auto_tries if a not in outdated]:
+            del self._auto_tries[appid]
+        if self._auto_tries != before:
+            await self._save()
+        if allowed:
+            _LOGGER.info("Auto update: %s", allowed)
+            await self.async_install(allowed)
+        return allowed
 
     # --- uninstall -------------------------------------------------------------------------
 
@@ -320,25 +511,12 @@ class SteamJobs:
         self._uninstall_sent[appid] = now
         if appid in self._list(WAITING):
             await self._set_list(WAITING, [i for i in self._list(WAITING) if i != appid])
-        await self.power.async_wake(self.agent.agent_online, "on", WAKE_TIMEOUT)
-        agent = self.hass.states.get(self.agent.agent_online)
-        if agent is None or agent.state != "on":
-            send_push(
-                self.hass,
-                self.notify_service,
-                {
-                    "title": self.tx("uninstall_failed_title"),
-                    "message": self.tx("agent_unreachable"),
-                    "data": {
-                        "clickAction": self.link,
-                        "tag": "steam_engine_uninstall",
-                        "channel": self.tx("channel_steam"),
-                        "notification_icon": "mdi:delete-alert-outline",
-                    },
-                },
-            )
+        if not await self._agent_ready("uninstall_failed_title", TAG_UNINSTALL, "mdi:delete-alert-outline"):
+            self._uninstall_sent.pop(appid, None)  # a retry once the PC is on goes through
             return {"sent": False, "reason": "agent_offline"}
-        await self._publish(f"uninstall:{appid}")
+        if not await self._try_publish(f"uninstall:{appid}"):
+            self._uninstall_sent.pop(appid, None)
+            return {"sent": False, "reason": "publish_failed"}
         return {"sent": True}
 
     # --- launch ----------------------------------------------------------------------------
@@ -351,24 +529,9 @@ class SteamJobs:
             return {"sent": False, "reason": "invalid_appid"}
         if self.game_running():
             return {"sent": False, "reason": "game_running"}
-        await self.power.async_wake(self.agent.agent_online, "on", WAKE_TIMEOUT)
-        agent = self.hass.states.get(self.agent.agent_online)
-        if agent is None or agent.state != "on":
-            send_push(
-                self.hass,
-                self.notify_service,
-                {
-                    "title": self.tx("launch_failed_title"),
-                    "message": self.tx("agent_unreachable"),
-                    "data": {
-                        "clickAction": self.link,
-                        "tag": "steam_engine_launch",
-                        "channel": self.tx("channel_steam"),
-                        "notification_icon": "mdi:gamepad-variant-outline",
-                    },
-                },
-            )
+        if not await self._agent_ready("launch_failed_title", TAG_LAUNCH, "mdi:gamepad-variant-outline"):
             return {"sent": False, "reason": "agent_offline"}
-        await self._publish(f"launch:{appid}")
+        if not await self._try_publish(f"launch:{appid}"):
+            return {"sent": False, "reason": "publish_failed"}
         _LOGGER.info("Game %s started on the PC", appid)
         return {"sent": True}

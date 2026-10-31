@@ -1,7 +1,8 @@
 """Buttons that install, uninstall or start the game picked in the matching select (select.py).
 
 They start the same jobs as the actions steam_engine.install, steam_engine.uninstall and
-steam_engine.launch, without waiting for the PC to wake (up to 6 min), and clear the pick.
+steam_engine.launch, without waiting for the PC to wake (up to 6 min), and clear the pick. The job
+belongs to the config entry: a reload cancels it, and its errors are logged (parts.start_task).
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import DOMAIN, ENTITY_INSTALL_GAME, ENTITY_LAUNCH_GAME, ENTITY_UNINSTALL_GAME
 from .game_choice import PICK_INSTALL, PICK_UNINSTALL
+from .parts import start_task
 from .steam_jobs import SteamJobs
 
 if TYPE_CHECKING:
@@ -77,4 +79,4 @@ class GameButton(ButtonEntity):
         if self._key == "launch_game" and self._jobs.game_running():
             raise ServiceValidationError(translation_domain=DOMAIN, translation_key="game_running")
         self._choice.set(self._pick, None)
-        self._entry.async_create_background_task(self.hass, self._action(self._jobs, appid), f"steam_engine {self._key}")
+        start_task(self.hass, self._entry, self._action(self._jobs, appid), self._key)

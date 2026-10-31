@@ -13,11 +13,13 @@ from __future__ import annotations
 from dataclasses import dataclass, fields
 from datetime import datetime, timedelta
 import logging
+from typing import Any
 
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_call_later
 
+from .const import AGENT_COMMAND_TOPIC
 from .issues import ISSUE_AGENT_MISSING, set_issue
 
 _LOGGER = logging.getLogger(__name__)
@@ -50,7 +52,8 @@ UNIQUE_IDS: dict[str, tuple[str, str]] = {
 
 @dataclass(frozen=True)
 class AgentEntities:
-    """Entity IDs of the PC side, resolved once at setup."""
+    """Entity IDs of the PC side, resolved at setup (a rename reloads the integration, see
+    async_reload_on_rename)."""
 
     library: str
     install_status: str
@@ -127,3 +130,40 @@ def async_reload_when_agent_appears(hass: HomeAssistant, entry_id: str) -> CALLB
             cancel_timer()
 
     return stop
+
+
+@callback
+def async_reload_on_rename(hass: HomeAssistant, entry_id: str) -> CALLBACK_TYPE:
+    """Reload the integration when an entity it watches gets a new entity ID: one of the agent's
+    (UNIQUE_IDS) or one of its own. The state subscriptions are made with the entity IDs at start."""
+    registry = er.async_get(hass)
+    unique_ids = {unique_id for unique_id, _ in UNIQUE_IDS.values()}
+
+    @callback
+    def on_registry(event: Event[er.EventEntityRegistryUpdatedData]) -> None:
+        data = event.data
+        if data["action"] != "update" or "entity_id" not in data["changes"]:
+            return
+        changed = registry.async_get(data["entity_id"])
+        if changed is None:
+            return
+        if changed.config_entry_id == entry_id or (changed.platform == PLATFORM and changed.unique_id in unique_ids):
+            _LOGGER.info("%s was renamed, Steam Engine reloads", data["entity_id"])
+            hass.config_entries.async_schedule_reload(entry_id)
+
+    return hass.bus.async_listen(er.EVENT_ENTITY_REGISTRY_UPDATED, on_registry)
+
+
+def library_games(hass: HomeAssistant, agent: AgentEntities) -> list[dict[str, Any]] | None:
+    """The installed games from the agent's library sensor: only entries with a numeric app ID.
+    None while the library is not known (no state, or no list), [] for a PC without games."""
+    state = hass.states.get(agent.library)
+    games = state.attributes.get("games") if state is not None else None
+    if not isinstance(games, list):
+        return None
+    return [g for g in games if isinstance(g, dict) and str(g.get("appid") or "").isdigit()]
+
+
+async def async_send_agent_command(hass: HomeAssistant, payload: str) -> None:
+    """Send a command to the agent (PROTOCOL.md, steam/agent/command). Raises when MQTT fails."""
+    await hass.services.async_call("mqtt", "publish", {"topic": AGENT_COMMAND_TOPIC, "payload": payload}, blocking=True)
