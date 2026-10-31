@@ -78,6 +78,14 @@ def _entity(key: str, current: str, domains: list[str]) -> tuple[vol.Optional, E
     return marker, EntitySelector(EntitySelectorConfig(domain=domains))
 
 
+def _text(key: str, current: str, password: bool = False) -> tuple[vol.Optional, TextSelector]:
+    """Optional text field. Shown with its value but without a default: a field the user empties
+    is left out of the form data and saved as empty (a default would put the old value back)."""
+    marker = vol.Optional(key, description={"suggested_value": current}) if current else vol.Optional(key)
+    config = TextSelectorConfig(type=TextSelectorType.PASSWORD) if password else TextSelectorConfig()
+    return marker, TextSelector(config)
+
+
 def _schema(hass: HomeAssistant, opts: dict[str, dict]) -> vol.Schema:
     pc = opts[SECTION_PC]
     notify = opts[SECTION_NOTIFY]
@@ -109,7 +117,7 @@ def _schema(hass: HomeAssistant, opts: dict[str, dict]) -> vol.Schema:
                                 custom_value=True,
                             )
                         ),
-                        vol.Optional(CONF_LINK, default=notify[CONF_LINK]): TextSelector(),
+                        **dict([_text(CONF_LINK, notify[CONF_LINK])]),
                     }
                 ),
                 {"collapsed": False},
@@ -167,11 +175,13 @@ def _schema(hass: HomeAssistant, opts: dict[str, dict]) -> vol.Schema:
                         vol.Required(
                             CONF_STALLED_MINUTES, default=steam[CONF_STALLED_MINUTES]
                         ): _number(5, 180, minutes),
-                        vol.Optional(CONF_STEAM_LINK, default=steam[CONF_STEAM_LINK]): TextSelector(),
-                        vol.Optional(CONF_API_KEY, default=steam[CONF_API_KEY]): TextSelector(
-                            TextSelectorConfig(type=TextSelectorType.PASSWORD)
+                        **dict(
+                            [
+                                _text(CONF_STEAM_LINK, steam[CONF_STEAM_LINK]),
+                                _text(CONF_API_KEY, steam[CONF_API_KEY], password=True),
+                                _text(CONF_STEAM_ID, steam[CONF_STEAM_ID]),
+                            ]
                         ),
-                        vol.Optional(CONF_STEAM_ID, default=steam[CONF_STEAM_ID]): TextSelector(),
                     }
                 ),
                 {"collapsed": False},
@@ -194,6 +204,17 @@ async def _checked(hass: HomeAssistant, user_input: dict[str, Any], before: dict
     """The cleaned options and the form errors. Key and Steam ID are checked with Steam when they
     changed; a profile URL or name is stored as the SteamID64."""
     options = _clean(user_input)
+    # The service name without "notify." (the help text shows it with it, push.py calls notify.<name>);
+    # a changed one must exist, or every push would be dropped
+    notify = options[SECTION_NOTIFY]
+    service = (notify.get(CONF_NOTIFY_SERVICE) or "").strip().removeprefix("notify.")
+    notify[CONF_NOTIFY_SERVICE] = service
+    if (
+        service
+        and service != before[SECTION_NOTIFY].get(CONF_NOTIFY_SERVICE)
+        and not hass.services.has_service("notify", service)
+    ):
+        return options, {"base": "notify_not_found"}
     steam = options[SECTION_STEAM]
     steam[CONF_API_KEY] = (steam.get(CONF_API_KEY) or "").strip()
     steam[CONF_STEAM_ID] = (steam.get(CONF_STEAM_ID) or "").strip()

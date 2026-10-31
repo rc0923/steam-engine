@@ -50,6 +50,12 @@ job the PC never finished, and a wake flag that is reset without the optional "P
 
 ### Changes (integration)
 
+- Settings: emptied text fields (Steam Web API key, Steam ID, the two links) are saved empty; before,
+  the old value came back, so owned games could not be switched off again.
+- Settings: the notify service may be entered with or without "notify." in front; a changed one
+  that does not exist is refused instead of silently dropping every push.
+- The list of owned games is no longer written to the recorder (large accounts went over its
+  attribute limit); the sensor state, the number of games, still is.
 - Steam busy stays on between two games of a job (the result of one game, then app info, space
   check and the library report before the next state), so `steam_engine.pc_shutdown_when_idle`
   (e.g. after a backup) and the PC switch no longer shut the PC down in the middle of a job. It is

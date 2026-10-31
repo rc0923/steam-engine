@@ -158,6 +158,8 @@ class SteamNotInstalledSensor(_UpdatesEntity, RestoreEntity):
     _attr_has_entity_name = True
     _attr_translation_key = "not_installed"
     _attr_icon = "mdi:tray-arrow-down"
+    # Large accounts would go over the recorder's attribute limit; the state (the count) is recorded
+    _unrecorded_attributes = frozenset({"games", "owned", "new", "with_free_games"})
 
     def __init__(self, entry: ConfigEntry, owned: SteamOwned) -> None:
         super().__init__(entry, owned, "not_installed", NOT_INSTALLED_SENSOR_ENTITY_ID)

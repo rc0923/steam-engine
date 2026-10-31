@@ -23,7 +23,7 @@
               "link": "Link beim Antippen"
             },
             "data_description": {
-              "notify_service": "Benachrichtigungsdienst der Companion App (notify.mobile_app_deinhandy).",
+              "notify_service": "Benachrichtigungsdienst der Companion App, z. B. mobile_app_deinhandy (notify. davor ist egal).",
               "link": "Dashboard-Pfad, der beim Antippen der Push geöffnet wird."
             }
           },
@@ -91,7 +91,8 @@
       "invalid_api_key": "Steam lehnt den Steam-Web-API-Schlüssel ab. Kopiere ihn noch einmal von steamcommunity.com/dev/apikey.",
       "steam_id_not_found": "Zu dieser Steam-ID, Adresse oder diesem Namen gibt es kein Steam-Profil.",
       "profile_private": "Steam zeigt für dieses Profil keine Spiele. Stelle in den Steam-Privatsphäre-Einstellungen „Spieldetails“ auf Öffentlich und prüfe die Steam-ID.",
-      "cannot_connect": "Steam hat nicht geantwortet. Versuche es später noch einmal oder trage die SteamID64 ein."
+      "cannot_connect": "Steam hat nicht geantwortet. Versuche es später noch einmal oder trage die SteamID64 ein.",
+      "notify_not_found": "Einen Benachrichtigungsdienst mit diesem Namen gibt es nicht. Wähle einen aus der Liste (der der Companion App heißt mobile_app_ und dann der Name des Handys)."
     }
   },
   "options": {
@@ -118,7 +119,7 @@
               "link": "Link beim Antippen"
             },
             "data_description": {
-              "notify_service": "Benachrichtigungsdienst der Companion App (notify.mobile_app_deinhandy).",
+              "notify_service": "Benachrichtigungsdienst der Companion App, z. B. mobile_app_deinhandy (notify. davor ist egal).",
               "link": "Dashboard-Pfad, der beim Antippen der Push geöffnet wird."
             }
           },
@@ -186,7 +187,8 @@
       "invalid_api_key": "Steam lehnt den Steam-Web-API-Schlüssel ab. Kopiere ihn noch einmal von steamcommunity.com/dev/apikey.",
       "steam_id_not_found": "Zu dieser Steam-ID, Adresse oder diesem Namen gibt es kein Steam-Profil.",
       "profile_private": "Steam zeigt für dieses Profil keine Spiele. Stelle in den Steam-Privatsphäre-Einstellungen „Spieldetails“ auf Öffentlich und prüfe die Steam-ID.",
-      "cannot_connect": "Steam hat nicht geantwortet. Versuche es später noch einmal oder trage die SteamID64 ein."
+      "cannot_connect": "Steam hat nicht geantwortet. Versuche es später noch einmal oder trage die SteamID64 ein.",
+      "notify_not_found": "Einen Benachrichtigungsdienst mit diesem Namen gibt es nicht. Wähle einen aus der Liste (der der Companion App heißt mobile_app_ und dann der Name des Handys)."
     }
   },
   "services": {

@@ -23,7 +23,7 @@
               "link": "Link on tap"
             },
             "data_description": {
-              "notify_service": "Companion app notify service (notify.mobile_app_yourphone).",
+              "notify_service": "Companion app notify service, e.g. mobile_app_yourphone (notify. in front is fine).",
               "link": "Dashboard path opened when the push is tapped."
             }
           },
@@ -91,7 +91,8 @@
       "invalid_api_key": "Steam rejects the Steam Web API key. Copy it again from steamcommunity.com/dev/apikey.",
       "steam_id_not_found": "No Steam profile found for this Steam ID, address or name.",
       "profile_private": "Steam shows no games for this profile. Set \"Game details\" to Public in the Steam privacy settings, and check the Steam ID.",
-      "cannot_connect": "Steam did not answer. Try again later, or enter the SteamID64."
+      "cannot_connect": "Steam did not answer. Try again later, or enter the SteamID64.",
+      "notify_not_found": "There is no notify service with this name. Pick one from the list (the Companion app's is called mobile_app_ and the phone's name)."
     }
   },
   "options": {
@@ -118,7 +119,7 @@
               "link": "Link on tap"
             },
             "data_description": {
-              "notify_service": "Companion app notify service (notify.mobile_app_yourphone).",
+              "notify_service": "Companion app notify service, e.g. mobile_app_yourphone (notify. in front is fine).",
               "link": "Dashboard path opened when the push is tapped."
             }
           },
@@ -186,7 +187,8 @@
       "invalid_api_key": "Steam rejects the Steam Web API key. Copy it again from steamcommunity.com/dev/apikey.",
       "steam_id_not_found": "No Steam profile found for this Steam ID, address or name.",
       "profile_private": "Steam shows no games for this profile. Set \"Game details\" to Public in the Steam privacy settings, and check the Steam ID.",
-      "cannot_connect": "Steam did not answer. Try again later, or enter the SteamID64."
+      "cannot_connect": "Steam did not answer. Try again later, or enter the SteamID64.",
+      "notify_not_found": "There is no notify service with this name. Pick one from the list (the Companion app's is called mobile_app_ and the phone's name)."
     }
   },
   "services": {

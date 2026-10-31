@@ -42,6 +42,7 @@ def _without_empty_links(data: dict[str, Any]) -> dict[str, Any]:
 
 def send_push(hass: HomeAssistant, service: str, data: dict[str, Any]) -> None:
     """Send without waiting. A missing service only logs, it must not stop the caller."""
+    service = (service or "").removeprefix("notify.")  # saved with the prefix before 0.5
     if not service or not hass.services.has_service("notify", service):
         _LOGGER.warning("Notify service notify.%s not found, message dropped: %s", service, data.get("title"))
         return

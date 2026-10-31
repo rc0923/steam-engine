@@ -13,9 +13,11 @@ from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClien
 
 from custom_components.steam_engine.const import (
     CONF_API_KEY,
+    CONF_NOTIFY_SERVICE,
     CONF_STEAM_ID,
     DEFAULT_OPTIONS,
     DOMAIN,
+    SECTION_NOTIFY,
     SECTION_PC,
     SECTION_STEAM,
     merged_options,
@@ -92,3 +94,38 @@ async def test_options_private_profile_is_shown(hass: HomeAssistant, aioclient_m
     result = await hass.config_entries.options.async_configure(result["flow_id"], _form_input("KEY", STEAM_ID))
     assert result["type"] is FlowResultType.FORM
     assert result["errors"] == {"base": "profile_private"}
+
+
+async def test_options_cleared_fields_are_saved_empty(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """The form leaves out a field the user emptied; it must be saved empty, not as before."""
+    stored = merged_options({SECTION_STEAM: {CONF_API_KEY: "KEY", CONF_STEAM_ID: STEAM_ID}})
+    entry = MockConfigEntry(domain=DOMAIN, data={}, options=stored)
+    entry.add_to_hass(hass)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    form = _form_input("", "", stored)
+    del form[SECTION_STEAM][CONF_API_KEY], form[SECTION_STEAM][CONF_STEAM_ID]
+    with patch("custom_components.steam_engine.async_setup_entry", return_value=True):
+        result = await hass.config_entries.options.async_configure(result["flow_id"], form)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"][SECTION_STEAM][CONF_API_KEY] == ""
+    assert result["data"][SECTION_STEAM][CONF_STEAM_ID] == ""
+    assert aioclient_mock.call_count == 0
+
+
+async def test_options_notify_service(hass: HomeAssistant) -> None:
+    """notify. in front is cut off; a changed service that does not exist is refused."""
+    hass.services.async_register("notify", "mobile_app_phone", lambda call: None)
+    entry = MockConfigEntry(domain=DOMAIN, data={}, options=merged_options({}))
+    entry.add_to_hass(hass)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    form = _form_input()
+    form[SECTION_NOTIFY][CONF_NOTIFY_SERVICE] = "notify.mobile_app_nothere"
+    result = await hass.config_entries.options.async_configure(result["flow_id"], form)
+    assert result["errors"] == {"base": "notify_not_found"}
+    form[SECTION_NOTIFY][CONF_NOTIFY_SERVICE] = "notify.mobile_app_phone"
+    with patch("custom_components.steam_engine.async_setup_entry", return_value=True):
+        result = await hass.config_entries.options.async_configure(result["flow_id"], form)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"][SECTION_NOTIFY][CONF_NOTIFY_SERVICE] == "mobile_app_phone"
