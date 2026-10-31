@@ -13,7 +13,7 @@ Retained topics keep their last message, so Home Assistant has the state again a
 | `steam/agent/status` | yes (last will) | agent | `online` / `offline` |
 | `steam/agent/telemetry` | no | agent | last input, network rate |
 | `steam/agent/command` | no | HA | commands, see below |
-| `steam/job` | final states only | `install.ps1`, `report.ps1` | job state |
+| `steam/job` | final states only | `install.ps1`, `report.ps1` (`aborted`, or an end state `install.ps1` could not send) | job state |
 | `steam/library` | yes | `report.ps1` | installed games |
 | `steam/depots` (since 0.3) | yes | `report.ps1` | installed depots per game with their manifest IDs, `{"<appid>": {"<depot>": "<manifest id>"}}`; sent just before `steam/library`. The update check compares them with the public manifests, because an update of a single depot can keep the build ID. Not part of the library sensor (its attributes stay small) |
 | `steam/history` | yes | `report.ps1` | recent installs and updates |
@@ -23,7 +23,7 @@ Retained topics keep their last message, so Home Assistant has the state again a
 
 | Command | Effect |
 |---|---|
-| `install:<appid>,<appid>` | install or update these games (Steam client, or SteamCMD with `InstallMethod = 'steamcmd'`) |
+| `install:<appid>,<appid>` | install or update these games with the Steam client (an app ID given twice counts once). One job at a time: games the running job has, or a job that ended since the command came, are left out (so the same command sent again runs once); the others wait for a running install job, and up to 10 minutes for anything else (an uninstall). Nothing is sent on `steam/job` while they wait |
 | `library` | send the library again |
 | `uninstall:<appid>` | uninstall a game |
 | `launch:<appid>` | (since 0.4) start a game with `steam://rungameid/<appid>`; Steam starts first if it does not run. Older agents ignore it |
@@ -46,13 +46,19 @@ Retained topics keep their last message, so Home Assistant has the state again a
 | `libraries` | list of `{path, drive, free_gb, total_gb}` |
 | `busy` | `{<plugin>: ON/OFF}` |
 
+`steam_downloading` is `ON` while the manifest of a game shows that Steam works on it right now
+(StateFlags: update running, reconfiguring, validating, adding files, preallocating, downloading,
+staging, committing), or while Steam wrote to `steamapps\downloading\<appid>` within the last 3
+minutes (15 minutes for a game whose update is only paused or queued). Since 0.5 a paused or queued
+update alone no longer counts, so it does not block the shutdown for good.
+
 ## Telemetry (`steam/agent/telemetry`)
 
 | Field | Value |
 |---|---|
-| `last_input` | time of the last keyboard or mouse input (UTC) |
-| `network_bytes_s` | bytes per second at the adapter with the default route |
-| `network_adapter` | name of that adapter |
+| `last_input` | time of the last keyboard or mouse input, ISO 8601 in UTC, e.g. `2026-10-31T12:34:56+00:00` (since 0.5 independent of the PC's language settings) |
+| `network_bytes_s` | bytes per second at the adapter with the default route; `null` in the first round and while it cannot be measured |
+| `network_adapter` | name of that adapter; `null` while the rate cannot be measured (since 0.5; before, the last name stayed) |
 
 ## Job state (`steam/job`)
 
@@ -63,11 +69,16 @@ Retained topics keep their last message, so Home Assistant has the state again a
 | `started` | job accepted, attribute `appids` |
 | `downloading` | one game is downloading |
 | `installed` | one game is done |
-| `skipped` | one game was skipped (Steam client busy with it, not enough space, a game is running) |
-| `error` | one game or the whole job failed |
+| `skipped` | one game was skipped (Steam client working on it right now, not enough space, a game is running) |
+| `error` | one game failed (always with `appid` and `position`) |
 | `done` | job finished |
-| `done_with_errors` | job finished; at least one game failed, had not enough space or was not started because a game was running |
-| `aborted` | job was interrupted (PC off, script stopped) |
+| `done_with_errors` | job finished; at least one game failed, had not enough space or was not started because a game was running. Also when the job itself failed: then `failed` holds all games not handled yet, with `reason` and `reason_code` |
+| `aborted` | job was interrupted (PC off, script stopped); sent by `report.ps1` when it finds `install.lock` of a job that no longer runs |
+
+Every job that sent `started` ends with `done`, `done_with_errors` or `aborted`. If `install.ps1`
+cannot send its end state for about a minute (MQTT down), it keeps it in `jobs\install_final.json`;
+the next `report.ps1` or job sends it (retained) instead of `aborted`. A game the Steam client only
+holds paused or queued is not skipped: the job starts it with `steam://validate/<appid>`.
 
 Attributes:
 
@@ -79,13 +90,37 @@ Attributes:
 | `phase` | `download`, `verify`, `commit` or `prepare` |
 | `phase_percent` | progress of the current phase |
 | `downloaded_gb` / `total_gb` | downloaded and total size |
-| `updated` | time of the last progress |
+| `updated` | time of the last progress, ISO 8601 in UTC with `+00:00` (since 0.5; before, local time without offset) |
 | `reason` | English text |
+| `reason_code` | (since 0.5) a code for `reason` on `error` and `skipped`, and on a `done_with_errors` of the whole job, see below |
 | `needed_gb` / `free_gb` | space needed and free for a game skipped for lack of space |
 | `ok`, `failed`, `skipped` | lists of app IDs; `skipped` only holds games the Steam client was already handling, games without space are in `no_space`, games held back by a running game in `game_running` |
 | `no_space` | list of `{appid, needed_gb, free_gb, drive}` |
 | `new` | app IDs installed for the first time |
-| `game_running` | (since 0.3) app IDs not started because a game was running; client method |
+| `game_running` | (since 0.3) app IDs not started because a game was running |
+
+`reason_code` (since 0.5; `reason` stays the English text):
+
+| Code | Meaning |
+|---|---|
+| `drive_unavailable` | the drive of the game's library is not there |
+| `settings_unreadable` | `settings.psd1` cannot be read, so there is no library for a first install |
+| `not_a_library` | `InstallLibrary` is not a library of the Steam client |
+| `steam_busy` | `skipped`: the Steam client works on the game right now |
+| `game_running` | `skipped`: a game is running |
+| `install_folder_unknown` | a first install without app info from api.steamcmd.net |
+| `no_space` | `skipped`: not enough space (with `needed_gb`, `free_gb`, `drive`) |
+| `steam_did_not_exit` | the Steam client did not exit for the restart a first install needs |
+| `manifest_not_written` | the manifest for a first install could not be written |
+| `steam_not_logged_on` | the Steam client did not log on |
+| `not_installed_after` | Steam ended without the game installed |
+| `steam_error` | Steam reported an error it did not get past |
+| `download_not_started` | Steam never started the download |
+| `steam_not_running` | the Steam client is not running |
+| `no_progress` | no progress for the idle time |
+| `unexpected_error` | an unexpected error with this game |
+| `job_failed` | `done_with_errors`: the job stopped unexpectedly |
+| `job_running` | `done_with_errors`: another Steam job (not an install) held the job lock for more than 10 minutes |
 
 ## Library (`steam/library`)
 
@@ -105,7 +140,7 @@ Attributes:
 | `entries` | the newest entries |
 | `entries[].time`, `appid`, `name` | per entry |
 | `entries[].kind` | `installed`, `updated`, `removed` |
-| `entries[].source` | `ha` (installed by a Steam Engine job), `steam` (by the Steam client itself) |
+| `entries[].source` | `ha` (installed, updated or, since 0.5, removed by a Steam Engine job), `steam` (by the Steam client itself) |
 | `entries[].old_build` / `new_build` | build IDs before and after |
 
 ## Uninstall result (`steam/uninstall`)
@@ -114,16 +149,26 @@ Attributes:
 |---|---|
 | `appid`, `name` | the game |
 | `result` | `ok`, `error` |
-| `reason` | a code (`invalid_appid`, `job_running`, `not_installed`, `drive_unavailable` (the game's library is on a drive that is not there), `library_unreadable` (libraryfolders.vdf could not be read), `steam_busy`, `unexpected_folder`, `game_running`, `steam_did_not_exit`, `delete_failed`), shown translated in HA |
+| `reason` | a code (`invalid_appid`, `job_running` (an install job runs, or another uninstall still runs after 3 minutes), `not_installed`, `drive_unavailable` (the game's library is on a drive that is not there), `library_unreadable` (libraryfolders.vdf could not be read), `steam_busy` (Steam works on the game right now; since 0.5 a paused or queued update does not count), `unexpected_folder`, `game_running`, `steam_did_not_exit`, `delete_failed`, `unexpected_error` (since 0.5)), shown translated in HA |
 | `free_gb` | free space on the drive afterwards |
 
-After a successful uninstall, `uninstall.ps1` runs `report.ps1` at once, so the library is up to date
-without waiting for the agent's next round.
+After a successful uninstall the agent notices the removed manifest in its next round (20 s) and runs
+`report.ps1`, so the library is up to date without waiting for the regular report. (Before 0.5
+`uninstall.ps1` also ran it itself, so it ran twice.)
 
 ## Entities by MQTT discovery
 
-The agent announces its entities on `homeassistant/<component>/<unique_id>/config` (retained), all
-on the device `steam_pc` ("Steam PC"). `install.ps1` announces the job sensor too.
+The agent announces its entities on `homeassistant/<component>/<unique_id>/config` (retained) each
+time it connects, all on the device `steam_pc` ("Steam PC"). The configs are defined once in
+`mqtt_publish.ps1` (`Get-SteamEngineDiscovery`), which `Uninstall-SteamEngine.ps1` also uses to clear
+them. Since 0.5 `install.ps1` no longer announces the job sensor.
+
+Plugin names (keys in `plugins.psd1`) may only contain `A-Z`, `a-z`, `0-9` and `_`; they are
+lower-cased in topics, unique IDs and entity IDs. The agent notes the plugin entities it announced in
+`agent\announced_plugins.txt`. When a name is no longer in `plugins.psd1`, it clears that entity's
+config (empty retained message) on its next connect. An entry it leaves out because of a mistake
+(e.g. a busy entry without `Processes`) keeps its entity, and nothing is cleared while `plugins.psd1`
+cannot be read.
 
 The unique IDs are frozen legacy IDs and must never change: Home Assistant knows each entity by its
 unique ID, and a new one orphans the entity together with its history, area and labels. The

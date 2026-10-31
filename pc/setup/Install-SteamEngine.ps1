@@ -4,6 +4,8 @@ Sets up the PC side of Steam Engine or updates it.
   Set up (new PC):       powershell -ExecutionPolicy Bypass -File Install-SteamEngine.ps1
   Update scripts only:   powershell -ExecutionPolicy Bypass -File Install-SteamEngine.ps1 -Update
   New MQTT login:        powershell -ExecutionPolicy Bypass -File Install-SteamEngine.ps1 -Update -MqttLogin
+  Other MQTT broker:     powershell -ExecutionPolicy Bypass -File Install-SteamEngine.ps1 -Update -MqttHost <address>
+  Library for new games: powershell -ExecutionPolicy Bypass -File Install-SteamEngine.ps1 -Update -InstallLibrary <path>
   Autologon:             powershell -ExecutionPolicy Bypass -File Install-SteamEngine.ps1 -Update -Autologon on
                          (-Autologon off turns it off; see Set-Autologon.ps1)
   Lock after autologon:  powershell -ExecutionPolicy Bypass -File Install-SteamEngine.ps1 -Update -LockAtLogon on
@@ -13,34 +15,36 @@ Layout on the PC (%LOCALAPPDATA%\SteamEngine):
   settings.psd1, mqtt_credentials.txt, mqtt_publish.ps1   shared (the MQTT password encrypted)
   agent\    steam-agent.ps1, plugins.psd1                  scheduled task "Steam Engine Agent"
             lock-at-logon.ps1                              scheduled task "Steam Engine Lock" (optional)
-  jobs\     install.ps1, uninstall.ps1, steam_login.txt
+  jobs\     install.ps1, uninstall.ps1
   library\  report.ps1, update history                     started by the agent every 30 minutes
 
 What it does:
   1. Checks for Windows PowerShell 5.1 and the Steam client.
-  2. Copies the scripts from this repository.
-  3. Creates settings.psd1 (MQTT address, library, install method) and mqtt_credentials.txt, only if
-     they are missing or -New is given (the MQTT login also with -MqttLogin). Passwords are asked for
-     hidden and never printed. The MQTT password is stored encrypted with DPAPI, readable only for
-     this Windows user on this PC; a password in plain text (older versions, or written by hand) is
-     encrypted on every run, also with -Update. A new login is tried with the broker before it is
-     saved (three tries; an unreachable broker asks for its address again if that was asked in this
-     run); a kept login is tried too, a failure then only warns.
-  4. Only with -InstallMethod steamcmd (or InstallMethod = 'steamcmd' in settings.psd1): downloads
-     SteamCMD if it is missing and guides through the first login (Steam Guard). The default method
-     'client' lets the Steam client install the games and needs neither.
-  5. Creates the scheduled task "Steam Engine Agent" (at logon, without a window) if it is missing or
+  2. Copies the scripts from this repository. Of every script only the newest old version stays as
+     .bak_<time>. Removes what SteamCMD left in jobs\ in versions before 0.5 (steam_login.txt and
+     its logs); the SteamCMD folder itself stays and can be deleted by hand.
+  3. Creates settings.psd1 (MQTT address, library for new games; all keys in settings.example.psd1)
+     and mqtt_credentials.txt, only if they are missing or -New is given (the MQTT login also with
+     -MqttLogin). -MqttHost and -InstallLibrary also change an existing settings.psd1, with -Update
+     too; the library must be one of the Steam client's libraries. Passwords are asked for hidden and
+     never printed. The MQTT password is stored encrypted with DPAPI, readable only for this Windows
+     user on this PC; a password in plain text (older versions, or written by hand) is encrypted on
+     every run, also with -Update. A new login is tried with the broker before it is saved (three
+     tries; an unreachable broker asks for its address again if that was asked in this run); a kept
+     login is tried too, a failure then only warns.
+  4. Creates the scheduled task "Steam Engine Agent" (at logon, without a window) if it is missing or
      on a new setup, and removes the task "Steam Engine Library" of 0.2 (the agent starts the library
-     report itself now). With -Autologon on|off it turns Windows autologon on or off with
-     Set-Autologon.ps1 (password checked first and stored encrypted, asked for in a window with
-     administrator rights); a setup without -Update asks for it while autologon is off.
+     report itself now). Of the task definitions saved in agent\task_backup the newest three per task
+     stay. With -Autologon on|off it turns Windows autologon on or off with Set-Autologon.ps1
+     (password checked first and stored encrypted, asked for in a window with administrator rights);
+     a setup without -Update asks for it while autologon is off.
      With -LockAtLogon on the task "Steam Engine Lock": it locks the screen right
      after an autologon at the PC itself (Steam and the agent keep running), so a woken PC does not
      stand open; -LockAtLogon off removes it. A setup without -Update asks for it if the task is
      missing and -LockAtLogon is not given.
-  6. Restarts the agent, checks that it runs and says what is left to do in Home Assistant.
+  5. Restarts the agent, checks that it runs and says what is left to do in Home Assistant.
 Plugins (e.g. a backup script) bring their own parts; their entries in agent\plugins.psd1 stay.
-For the PC to start without anyone logging in after a wake-up, it needs autologon (step 5).
+For the PC to start without anyone logging in after a wake-up, it needs autologon (step 4).
 ASCII only in this file (Windows PowerShell 5.1 reads .ps1 without BOM as ANSI).
 #>
 param(
@@ -50,9 +54,7 @@ param(
     [ValidateSet('on', 'off')][string]$Autologon,
     [ValidateSet('on', 'off')][string]$LockAtLogon,
     [string]$MqttHost,
-    [string]$InstallLibrary,
-    [ValidateSet('client', 'steamcmd')][string]$InstallMethod = 'client',
-    [string]$SteamCmdDir = 'C:\SteamCMD'
+    [string]$InstallLibrary
 )
 $ErrorActionPreference = 'Stop'
 
@@ -63,10 +65,13 @@ $dirJobs    = Join-Path $root 'jobs'
 $dirLibrary = Join-Path $root 'library'
 $cfgFile    = Join-Path $root 'settings.psd1'
 $credFile   = Join-Path $root 'mqtt_credentials.txt'
-$loginFile  = Join-Path $dirJobs 'steam_login.txt'
 $taskAgent   = 'Steam Engine Agent'
-$taskLibrary = 'Steam Engine Library'   # until 0.2; removed in step 5, the agent starts the report
+$taskLibrary = 'Steam Engine Library'   # until 0.2; removed in step 4, the agent starts the report
 $taskLock    = 'Steam Engine Lock'
+# What SteamCMD (removed in 0.5) left in jobs\: the account name for its login and its logs
+$steamCmdLeftovers = '^(steam_login\.txt|steamcmd_last_\d+(_stderr)?\.log|appinfo_\d+\.log(\.err)?)$'
+# Written into a new settings.psd1; -New keeps the port of the old one
+$mqttPortSetting = 1883
 
 function Step($text) { Write-Host ''; Write-Host "== $text" -ForegroundColor Cyan }
 function Info($text) { Write-Host "   $text" }
@@ -97,7 +102,7 @@ function Read-YesNo($question, [bool]$default) {
 # 'login' (user or password refused), 'network' (broker not reachable) or 'other'.
 function Test-MqttLogin($hostName, [int]$port, $user, $password) {
     try {
-        Publish-MqttRetained -BrokerHost $hostName -Port $port -ClientId ('steam-engine-setup-' + $env:COMPUTERNAME.ToLower()) `
+        Publish-MqttRetained -BrokerHost $hostName -Port $port -ClientId ('steam-engine-setup-' + $env:COMPUTERNAME.ToLowerInvariant()) `
             -Username $user -Password $password -Topic 'steam/setup/test' -PayloadBytes ([byte[]]@()) -Qos 1 -Retain $true -TimeoutMs 5000
         return $null
     } catch {
@@ -111,42 +116,91 @@ function Test-MqttLogin($hostName, [int]$port, $user, $password) {
     }
 }
 
-# Writes settings.psd1 from $MqttHost, $InstallMethod, $SteamCmdDir and $InstallLibrary
-function Save-Settings {
-    # Single quotes doubled (a path like D:\Bob's Games), also the typographic ones PowerShell takes
-    # as quotes (U+2018..U+201B); UTF-8 with BOM, so a library path with non-ASCII characters
-    # (E:\Jeux Video with an accent) stays intact
+# A value for a single-quoted string in settings.psd1: quotes doubled (a path like D:\Bob's Games),
+# also the typographic ones PowerShell takes as quotes (U+2018..U+201B)
+function ConvertTo-PsdString([string]$value) {
     $quoteChars = "['" + [char]0x2018 + [char]0x2019 + [char]0x201A + [char]0x201B + "]"
-    $q = { param($v) "$v" -replace $quoteChars, '$0$0' }
+    return ($value -replace $quoteChars, '$0$0')
+}
+
+# Writes settings.psd1 from $MqttHost, $mqttPortSetting and $InstallLibrary
+function Save-Settings {
+    # UTF-8 with BOM, so a library path with non-ASCII characters (E:\Jeux Video with an accent)
+    # stays intact
     @(
         '# Local settings of Steam Engine, created by Install-SteamEngine.ps1. Not for the repository.',
+        '# All keys: settings.example.psd1 in the setup folder of Steam Engine.',
         '@{',
-        "    MqttHost       = '$(& $q $MqttHost)'",
-        '    MqttPort       = 1883',
-        "    InstallMethod  = '$InstallMethod'",
-        "    SteamCmdDir    = '$(& $q $SteamCmdDir)'",
-        "    InstallLibrary = '$(& $q $InstallLibrary)'",
+        "    MqttHost       = '$(ConvertTo-PsdString $MqttHost)'",
+        "    MqttPort       = $mqttPortSetting",
+        "    InstallLibrary = '$(ConvertTo-PsdString $InstallLibrary)'",
         '}'
-    ) | Set-Content $cfgFile -Encoding UTF8
-    # Read it back once: a file the scripts cannot read would make them run on defaults silently
+    ) | Set-Content -LiteralPath $cfgFile -Encoding UTF8
+    # Read it back once: a file the scripts cannot read would make them run on defaults
     $check = $null
-    try { $check = Import-PowerShellDataFile $cfgFile } catch { }
+    try { $check = Import-PowerShellDataFile -LiteralPath $cfgFile } catch { }
     if ($null -eq $check -or $check.InstallLibrary -ne $InstallLibrary -or $check.MqttHost -ne $MqttHost) {
         throw "settings.psd1 could not be written readably ($cfgFile). Please check the values and run the setup again."
     }
     Info "settings.psd1 saved (MQTT $MqttHost, library $InstallLibrary)."
 }
 
-function Get-SteamLibraries($steamRoot) {
-    $paths = @($steamRoot)
-    $vdf = Join-Path $steamRoot 'steamapps\libraryfolders.vdf'
-    if (Test-Path $vdf) {
-        # UTF-8 without BOM (PS 5.1 would read ANSI and garble non-ASCII paths)
-        foreach ($m in [regex]::Matches((Get-Content $vdf -Raw -Encoding UTF8), '"path"\s+"([^"]+)"')) { $paths += ($m.Groups[1].Value -replace '\\\\', '\') }
+# Changes one value of the existing settings.psd1 and keeps all else, comments too. The old file stays
+# as .bak_<time>; if the result is not right, it is put back. $true when the value is set.
+function Set-SettingValue([string]$key, [string]$value) {
+    $before = $null
+    try { $before = Import-PowerShellDataFile -LiteralPath $cfgFile } catch { }
+    if ($null -eq $before) {
+        Warn "settings.psd1 cannot be read, $key not changed. Please check the file or use -New."
+        return $false
     }
-    # without a trailing backslash, in the spelling of the file system (Steam keeps its own folder in
-    # lower case, c:\program files (x86)\steam); Sort-Object -Unique ignores case
-    return @($paths | ForEach-Object { Get-ActualPath $_.TrimEnd('\') } | Sort-Object -Unique)
+    if ("$($before[$key])" -ceq $value) { Info "$key is $value already."; return $true }
+    # Write back in the encoding the file came in (UTF-8 with BOM or ANSI), so other values stay
+    $raw = [System.IO.File]::ReadAllBytes($cfgFile)
+    $hasBom = $raw.Length -ge 3 -and $raw[0] -eq 0xEF -and $raw[1] -eq 0xBB -and $raw[2] -eq 0xBF
+    $enc = if ($hasBom) { New-Object System.Text.UTF8Encoding $true } else { [System.Text.Encoding]::Default }
+    $txt = Get-Content -LiteralPath $cfgFile -Raw
+    # '$' would be read as a group reference in the replacement
+    $quoted = ("'" + (ConvertTo-PsdString $value) + "'").Replace('$', '$$')
+    if ($txt -match "(?m)^\s*$key\s*=") {
+        $txt = $txt -replace "(?m)^(\s*$key\s*=\s*)'(?:[^']|'')*'", ('${1}' + $quoted)
+    } elseif ($txt -match '(?m)^\s*MqttPort\s*=') {
+        $txt = $txt -replace '(?m)^(\s*MqttPort\s*=[^\r\n]*)', ("`${1}`r`n    $key = " + $quoted)
+    } else {
+        $txt = $txt -replace '(?m)^@\{', ("@{`r`n    $key = " + $quoted)
+    }
+    $bak = $cfgFile + '.bak_' + (Get-Date -Format 'yyyyMMdd_HHmmss')
+    Copy-Item -LiteralPath $cfgFile -Destination $bak
+    [System.IO.File]::WriteAllText($cfgFile, $txt, $enc)
+    # Check: the new value is there and nothing else changed, otherwise back to the old file
+    $after = $null
+    try { $after = Import-PowerShellDataFile -LiteralPath $cfgFile } catch { }
+    $same = $null -ne $after -and "$($after[$key])" -ceq $value
+    if ($same) {
+        foreach ($k in @($before.Keys) + @($after.Keys)) {
+            if ($k -ne $key -and "$($before[$k])" -ne "$($after[$k])") { $same = $false }
+        }
+    }
+    if (-not $same) {
+        Copy-Item -LiteralPath $bak -Destination $cfgFile -Force
+        Warn "Could not set $key in settings.psd1 (old file restored), please edit it by hand."
+        return $false
+    }
+    Info "$key set to '$value' in settings.psd1 (old file kept as .bak)."
+    Remove-OldBackups $cfgFile
+    return $true
+}
+
+# The Steam libraries (Get-SteamLibraryInfo of mqtt_publish.ps1, main folder first), each with Path
+# in the spelling of the file system (Steam keeps its own folder in lower case) and DriveReady
+function Get-SteamLibraries($steamRoot) {
+    return @(Get-SteamLibraryInfo $steamRoot | ForEach-Object { [pscustomobject]@{ Path = (Get-ActualPath $_.Path); DriveReady = $_.DriveReady } })
+}
+
+# The library of the list that $path names (case and a trailing backslash do not matter), or $null
+function Resolve-SteamLibrary([string]$path, $libs) {
+    $p = $path.Trim().TrimEnd('\')
+    return (@($libs | Where-Object { $_.Path -ieq $p }) | Select-Object -First 1)
 }
 
 # A path as the file system spells it; unchanged if a part of it does not exist
@@ -164,11 +218,34 @@ function Get-ActualPath($path) {
     } catch { return $path }
 }
 
+# Keeps only the newest copy <file>.bak_<yyyyMMdd_HHmmss> this setup made of a file (copies named
+# otherwise, e.g. made by hand, stay)
+function Remove-OldBackups([string]$file) {
+    try {
+        $leaf = [System.IO.Path]::GetFileName($file)
+        $pattern = '^' + [regex]::Escape($leaf) + '\.bak_\d{8}_\d{6}$'
+        $baks = @(Get-ChildItem -LiteralPath ([System.IO.Path]::GetDirectoryName($file)) -File |
+            Where-Object { $_.Name -match $pattern } | Sort-Object Name -Descending)
+        foreach ($b in @($baks | Select-Object -Skip 1)) { Remove-Item -LiteralPath $b.FullName -Force }
+    } catch {
+        Warn "Older backups of $file not removed: $($_.Exception.Message)"
+    }
+}
+
+# Saves the definition of a task before it is replaced or removed; the newest three per task stay
 function Save-TaskDefinition($name) {
     if (-not (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue)) { return $false }
     $backup = Join-Path $dirAgent 'task_backup'
     New-Item -ItemType Directory -Force $backup | Out-Null
-    Export-ScheduledTask -TaskName $name | Set-Content (Join-Path $backup ("{0}_{1}.xml" -f ($name -replace ' ', '_'), (Get-Date -Format 'yyyyMMdd_HHmmss'))) -Encoding Unicode
+    $prefix = ($name -replace ' ', '_') + '_'
+    Export-ScheduledTask -TaskName $name | Set-Content -LiteralPath (Join-Path $backup ("{0}{1}.xml" -f $prefix, (Get-Date -Format 'yyyyMMdd_HHmmss'))) -Encoding Unicode
+    try {
+        $pattern = '^' + [regex]::Escape($prefix) + '\d{8}_\d{6}\.xml$'
+        @(Get-ChildItem -LiteralPath $backup -File | Where-Object { $_.Name -match $pattern } | Sort-Object Name -Descending) |
+            Select-Object -Skip 3 | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force }
+    } catch {
+        Warn "Older task definitions of $name not removed: $($_.Exception.Message)"
+    }
     return $true
 }
 
@@ -197,7 +274,7 @@ function Stop-Agent {
 }
 
 # A first setup on this PC (for the hints at the end)
-$firstSetup = -not (Test-Path $cfgFile)
+$firstSetup = -not (Test-Path -LiteralPath $cfgFile)
 $settingsSaved = $false
 
 # --- 1. Requirements ------------------------------------------------------------------
@@ -225,118 +302,117 @@ foreach ($d in $root, $dirAgent, $dirJobs, $dirLibrary) { New-Item -ItemType Dir
 foreach ($c in $copies) {
     $source = Join-Path $repoPc $c[0]
     $target = Join-Path $c[1] (Split-Path $source -Leaf)
-    if ((Test-Path $target) -and ((Get-FileHash $source).Hash -eq (Get-FileHash $target).Hash)) { Info "$(Split-Path $target -Leaf): unchanged"; continue }
-    if (Test-Path $target) { Copy-Item $target ($target + '.bak_' + (Get-Date -Format 'yyyyMMdd_HHmmss')) }
-    Copy-Item $source $target -Force
-    Info "$(Split-Path $target -Leaf): updated"
-}
-
-# An explicit -InstallMethod also changes an existing settings.psd1 (with -Update too)
-if ((Test-Path $cfgFile) -and -not $New -and $PSBoundParameters.ContainsKey('InstallMethod')) {
-    Step 'Install method'
-    $before = $null
-    try { $before = Import-PowerShellDataFile $cfgFile } catch { }
-    if ($null -eq $before) {
-        Warn 'settings.psd1 cannot be read, InstallMethod not changed. Please check the file or use -New.'
+    if ((Test-Path -LiteralPath $target) -and ((Get-FileHash -LiteralPath $source).Hash -eq (Get-FileHash -LiteralPath $target).Hash)) {
+        Info "$(Split-Path $target -Leaf): unchanged"
     } else {
-        # Write back in the encoding the file came in (UTF-8 with BOM or ANSI), so other values stay
-        $raw = [System.IO.File]::ReadAllBytes($cfgFile)
-        $hasBom = $raw.Length -ge 3 -and $raw[0] -eq 0xEF -and $raw[1] -eq 0xBB -and $raw[2] -eq 0xBF
-        $enc = if ($hasBom) { New-Object System.Text.UTF8Encoding $true } else { [System.Text.Encoding]::Default }
-        $txt = Get-Content $cfgFile -Raw
-        if ($txt -match '(?m)^\s*InstallMethod\s*=') {
-            $txt = $txt -replace "(?m)^(\s*InstallMethod\s*=\s*)'[^']*'", ("`${1}'" + $InstallMethod + "'")
-        } elseif ($txt -match '(?m)^\s*MqttPort\s*=') {
-            $txt = $txt -replace '(?m)^(\s*MqttPort\s*=[^\r\n]*)', ("`${1}`r`n    InstallMethod  = '" + $InstallMethod + "'")
-        } else {
-            $txt = $txt -replace '(?m)^@\{', ("@{`r`n    InstallMethod  = '" + $InstallMethod + "'`r`n")
-        }
-        $bak = $cfgFile + '.bak_' + (Get-Date -Format 'yyyyMMdd_HHmmss')
-        Copy-Item $cfgFile $bak
-        [System.IO.File]::WriteAllText($cfgFile, $txt, $enc)
-        # Check: the new value is there and nothing else changed, otherwise back to the old file
-        $after = $null
-        try { $after = Import-PowerShellDataFile $cfgFile } catch { }
-        $same = $null -ne $after -and $after.InstallMethod -eq $InstallMethod
-        if ($same) {
-            foreach ($k in @($before.Keys) + @($after.Keys)) {
-                if ($k -ne 'InstallMethod' -and "$($before[$k])" -ne "$($after[$k])") { $same = $false }
-            }
-        }
-        if ($same) {
-            Info "InstallMethod set to '$InstallMethod' in settings.psd1 (old file kept as .bak)."
-        } else {
-            Copy-Item $bak $cfgFile -Force
-            Warn "Could not set InstallMethod in settings.psd1 (old file restored), please edit it by hand."
-        }
+        if (Test-Path -LiteralPath $target) { Copy-Item -LiteralPath $target -Destination ($target + '.bak_' + (Get-Date -Format 'yyyyMMdd_HHmmss')) }
+        Copy-Item -LiteralPath $source -Destination $target -Force
+        Info "$(Split-Path $target -Leaf): updated"
     }
-    # A SteamCMD that is set up already (e.g. from 0.2) is used as it is
-    if ($Update -and $InstallMethod -eq 'steamcmd') {
-        $cmdDir = if ($before -and $before.SteamCmdDir) { $before.SteamCmdDir } else { $SteamCmdDir }
-        if (-not (Test-Path (Join-Path $cmdDir 'steamcmd.exe')) -or -not (Test-Path $loginFile)) {
-            Warn 'Run the setup once more without -Update to download SteamCMD and store its login.'
-        }
-    }
+    Remove-OldBackups $target
 }
+# SteamCMD is no longer used (0.5): its login name and logs in jobs\ go, its folder stays
+foreach ($f in @(Get-ChildItem -LiteralPath $dirJobs -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match $steamCmdLeftovers })) {
+    Remove-Item -LiteralPath $f.FullName -Force
+    Info "$($f.Name): removed (SteamCMD is no longer used)."
+}
+# The shared functions (libraries, settings, MQTT login) from the file just copied
+. (Join-Path $root 'mqtt_publish.ps1')
 
-if (-not $Update) {
-    # --- 3. Settings and credentials ----------------------------------------------------
+# --- 3. Settings and credentials --------------------------------------------------------
+if ((Test-Path -LiteralPath $cfgFile) -and -not $New) {
+    $old = $null
+    try { $old = Import-PowerShellDataFile -LiteralPath $cfgFile } catch { }
+    $change = $PSBoundParameters.ContainsKey('MqttHost') -or $PSBoundParameters.ContainsKey('InstallLibrary')
+    $legacy = $old -and ($old.ContainsKey('InstallMethod') -or $old.ContainsKey('SteamCmdDir'))
+    if ($change -or $legacy -or -not $Update) { Step 'Settings' }
+    if ($PSBoundParameters.ContainsKey('MqttHost')) {
+        if ($MqttHost -match '^\S+$') { [void](Set-SettingValue 'MqttHost' $MqttHost) } else { Warn "'$MqttHost' is no MQTT address, MqttHost not changed." }
+    }
+    if ($PSBoundParameters.ContainsKey('InstallLibrary')) {
+        $lib = Resolve-SteamLibrary $InstallLibrary (Get-SteamLibraries $steamRoot)
+        if ($lib) {
+            if (-not $lib.DriveReady) { Warn "The drive of $($lib.Path) is not there right now." }
+            [void](Set-SettingValue 'InstallLibrary' $lib.Path)
+        } else {
+            Warn "'$InstallLibrary' is not a library of the Steam client, InstallLibrary not changed. Add the folder in Steam first (Settings > Storage)."
+        }
+    }
+    if ($legacy) {
+        # Older versions could install with SteamCMD; the keys stay in the file but are not used
+        Info 'settings.psd1 still names InstallMethod or SteamCmdDir: no longer used, the Steam client installs the games.'
+        if ($old.InstallMethod -eq 'steamcmd') { Warn 'The Steam client has to sign in by itself when it starts (account remembered, not in offline mode).' }
+        $cmdDir = if ($old.SteamCmdDir) { "$($old.SteamCmdDir)" } else { 'C:\SteamCMD' }
+        # Path.Combine: Join-Path throws for a drive that is not there
+        $cmdExe = $null
+        try { $cmdExe = [System.IO.Path]::Combine($cmdDir, 'steamcmd.exe') } catch { }
+        if ($cmdExe -and (Test-Path -LiteralPath $cmdExe)) { Info "The SteamCMD folder $cmdDir (with its stored Steam login) can be deleted by hand." }
+    }
+    if (-not $change -and -not $Update) { Info 'settings.psd1 exists, kept (use -New to create it again).' }
+} elseif (-not $Update) {
     Step 'Settings'
-    if ((Test-Path $cfgFile) -and -not $New) {
-        Info "settings.psd1 exists, kept (use -New to create it again)."
+    # -New: the values of the old file are offered
+    $old = $null
+    if (Test-Path -LiteralPath $cfgFile) { try { $old = Import-PowerShellDataFile -LiteralPath $cfgFile } catch { } }
+    $port = 0
+    if ($old -and [int]::TryParse("$($old.MqttPort)", [ref]$port) -and $port -ge 1 -and $port -le 65535) { $mqttPortSetting = $port }
+    $libs = @(Get-SteamLibraries $steamRoot)
+    if ($InstallLibrary) {
+        $lib = Resolve-SteamLibrary $InstallLibrary $libs
+        if (-not $lib) { throw "'$InstallLibrary' is not a library of the Steam client. Add the folder in Steam first (Settings > Storage), or leave -InstallLibrary out to pick one." }
+        $InstallLibrary = $lib.Path
+    } elseif ($libs.Count -eq 1) {
+        $InstallLibrary = $libs[0].Path
+        Info "New games will be installed to the only Steam library: $InstallLibrary"
     } else {
-        # -New: a method and SteamCMD folder chosen before stay unless given again
-        $old = $null
-        if (Test-Path $cfgFile) { try { $old = Import-PowerShellDataFile $cfgFile } catch { } }
-        if ($old) {
-            if (-not $PSBoundParameters.ContainsKey('InstallMethod') -and $old.InstallMethod -in @('client', 'steamcmd')) { $InstallMethod = $old.InstallMethod }
-            if (-not $PSBoundParameters.ContainsKey('SteamCmdDir') -and $old.SteamCmdDir) { $SteamCmdDir = $old.SteamCmdDir }
-        }
-        # @(): with only the main Steam folder the function gives one string, not a list
-        $libs = @(Get-SteamLibraries $steamRoot)
-        if (-not $InstallLibrary) {
-            if ($libs.Count -eq 1) {
-                $InstallLibrary = $libs[0]
-                Info "New games will be installed to the only Steam library: $InstallLibrary"
+        Info 'Your Steam libraries:'
+        $suggest = 1
+        for ($i = 0; $i -lt $libs.Count; $i++) {
+            if ($old -and $old.InstallLibrary -and $libs[$i].Path -ieq "$($old.InstallLibrary)".TrimEnd('\')) { $suggest = $i + 1 }
+            $drive = $null
+            try { $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($libs[$i].Path)) } catch { }
+            if ($drive -and $drive.IsReady) {
+                Info ("  {0} = {1} ({2} GB free)" -f ($i + 1), $libs[$i].Path, [math]::Floor($drive.AvailableFreeSpace / 1GB))
             } else {
-                Info 'Your Steam libraries:'
-                for ($i = 0; $i -lt $libs.Count; $i++) {
-                    $drive = $null
-                    try { $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($libs[$i])) } catch { }
-                    if ($drive -and $drive.IsReady) {
-                        Info ("  {0} = {1} ({2} GB free)" -f ($i + 1), $libs[$i], [math]::Floor($drive.AvailableFreeSpace / 1GB))
-                    } else {
-                        Info ("  {0} = {1} (drive not available)" -f ($i + 1), $libs[$i])
-                    }
-                }
-                for ($try = 1; -not $InstallLibrary; $try++) {
-                    $choice = Read-Value "Which of them should new games be installed to? Type its number (1 to $($libs.Count)) and press Enter, or just Enter for" '1'
-                    $n = 0
-                    if ([int]::TryParse("$choice", [ref]$n) -and $n -ge 1 -and $n -le $libs.Count) {
-                        $InstallLibrary = $libs[$n - 1]
-                    } elseif ($try -ge 3) {
-                        throw "Invalid library number '$choice' (1 to $($libs.Count))."
-                    } else {
-                        Warn "'$choice' is not one of the numbers 1 to $($libs.Count)."
-                    }
-                }
+                Info ("  {0} = {1} (drive not available)" -f ($i + 1), $libs[$i].Path)
             }
         }
-        if (-not $MqttHost) { $MqttHost = Read-Value 'Address of the MQTT broker (Home Assistant)' 'homeassistant.local' }
-        Save-Settings
-        $settingsSaved = $true
+        for ($try = 1; -not $InstallLibrary; $try++) {
+            $choice = Read-Value "Which of them should new games be installed to? Type its number (1 to $($libs.Count)) and press Enter, or just Enter for" "$suggest"
+            $n = 0
+            if ([int]::TryParse("$choice", [ref]$n) -and $n -ge 1 -and $n -le $libs.Count) {
+                $InstallLibrary = $libs[$n - 1].Path
+            } elseif ($try -ge 3) {
+                throw "Invalid library number '$choice' (1 to $($libs.Count))."
+            } else {
+                Warn "'$choice' is not one of the numbers 1 to $($libs.Count)."
+            }
+        }
     }
-
+    if ($MqttHost -and $MqttHost -notmatch '^\S+$') { throw "'$MqttHost' is no MQTT address." }
+    if (-not $MqttHost) {
+        $suggestHost = if ($old -and "$($old.MqttHost)" -match '^\S+$') { "$($old.MqttHost)" } else { 'homeassistant.local' }
+        $MqttHost = Read-Value 'Address of the MQTT broker (Home Assistant)' $suggestHost
+    }
+    if (Test-Path -LiteralPath $cfgFile) {
+        Copy-Item -LiteralPath $cfgFile -Destination ($cfgFile + '.bak_' + (Get-Date -Format 'yyyyMMdd_HHmmss'))
+        Remove-OldBackups $cfgFile
+    }
+    Save-Settings
+    $settingsSaved = $true
+} elseif (-not (Test-Path -LiteralPath $cfgFile)) {
+    Step 'Settings'
+    Warn 'settings.psd1 is missing, the scripts use the defaults. Run the setup without -Update to create it.'
 }
+$cfgNow = Get-SteamEngineConfig
+if ($cfgNow.ConfigProblem) { Warn "$($cfgNow.ConfigProblem)." }
 
 # --- 3b. MQTT login (also with -Update: a password in plain text gets encrypted) ---------------
 Step 'MQTT login'
-# The shared file was copied in step 2; it reads and writes mqtt_credentials.txt
-. (Join-Path $root 'mqtt_publish.ps1')
 $current = Get-MqttCredentials $credFile
 $loginOk = $false
 $loginTested = $false
-if ($New -or $MqttLogin -or (-not $Update -and -not (Test-Path $credFile))) {
+if ($New -or $MqttLogin -or (-not $Update -and -not (Test-Path -LiteralPath $credFile))) {
     Info 'A user of the Mosquitto broker in Home Assistant (Settings > People > Users, or the Mosquitto login).'
     $cfg = Get-SteamEngineConfig
     $u = $current.Username
@@ -397,7 +473,7 @@ if (-not $loginTested) {
         $problem = Test-MqttLogin $cfg.MqttHost $cfg.MqttPort $kept.Username $kept.Password
         if ($problem) {
             Warn $problem.Message
-            if ($problem.Kind -eq 'login') { Warn 'Enter it again with: Install.cmd -MqttLogin' }
+            if ($problem.Kind -eq 'login') { Warn 'Enter it again with: Install.cmd -Update -MqttLogin' }
             Warn 'Until this works the agent cannot reach Home Assistant.'
         } else {
             $loginOk = $true
@@ -407,48 +483,7 @@ if (-not $loginTested) {
     $kept = $null
 }
 
-if (-not $Update) {
-    # --- 4. SteamCMD (only for InstallMethod 'steamcmd') -----------------------------------
-    Step 'SteamCMD'
-    $cfgNow = $null
-    try { $cfgNow = Import-PowerShellDataFile $cfgFile } catch { }
-    $useSteamCmd = ($null -ne $cfgNow -and $cfgNow.InstallMethod -eq 'steamcmd')
-    # install.ps1 takes the SteamCMD folder from settings.psd1, so the setup uses the same one
-    if ($null -ne $cfgNow -and $cfgNow.SteamCmdDir) {
-        if ($PSBoundParameters.ContainsKey('SteamCmdDir') -and $SteamCmdDir -ne $cfgNow.SteamCmdDir) {
-            Warn "settings.psd1 names $($cfgNow.SteamCmdDir) as SteamCMD folder; that one is used (edit the file to change it)."
-        }
-        $SteamCmdDir = $cfgNow.SteamCmdDir
-    }
-    if (-not $useSteamCmd) {
-        Info "Install method 'client': the Steam client installs the games, SteamCMD is not needed."
-    } else {
-        $steamCmdExe = Join-Path $SteamCmdDir 'steamcmd.exe'
-        if (-not (Test-Path $steamCmdExe)) {
-            if ($SteamCmdDir -match '[^\x00-\x7F]') { throw "The SteamCMD folder must not contain non-ASCII characters ($SteamCmdDir)." }
-            New-Item -ItemType Directory -Force $SteamCmdDir | Out-Null
-            $zip = Join-Path $env:TEMP 'steamcmd.zip'
-            Info 'Downloading SteamCMD from Valve ...'
-            Invoke-WebRequest -Uri 'https://steamcdn-a.akamaihd.net/client/installer/steamcmd.zip' -OutFile $zip -UseBasicParsing
-            Expand-Archive $zip -DestinationPath $SteamCmdDir -Force
-            Remove-Item $zip -Force
-            Info "SteamCMD is in $SteamCmdDir."
-        } else {
-            Info "SteamCMD found ($steamCmdExe)."
-        }
-        if ((Test-Path $loginFile) -and -not $New) {
-            Info 'steam_login.txt exists, the SteamCMD login stays.'
-        } else {
-            $steamUser = Read-Value 'Steam account name for SteamCMD (the same as in the Steam client)' ''
-            Info 'SteamCMD opens now: enter the password and the Steam Guard code, then type "quit".'
-            Start-Process -FilePath $steamCmdExe -ArgumentList ('+login ' + $steamUser) -Wait
-            Set-Content $loginFile $steamUser -Encoding ascii
-            Info 'steam_login.txt created.'
-        }
-    }
-}
-
-# --- 5. Scheduled task -------------------------------------------------------------------
+# --- 4. Scheduled task -------------------------------------------------------------------
 if (-not $Update -or -not (Get-ScheduledTask -TaskName $taskAgent -ErrorAction SilentlyContinue)) {
     Step 'Scheduled task'
     Register-Task $taskAgent (Join-Path $dirAgent 'steam-agent.ps1') 'PT1M' 'PT0S'
@@ -470,7 +505,7 @@ if (-not $Update -and -not $Autologon -and $winlogon.AutoAdminLogon -ne '1') {
     $autologonAsked = $true
     Info 'When Home Assistant wakes this PC, Windows has to sign in by itself (autologon), or Steam cannot work.'
     Info 'The password is checked first and stored encrypted by Windows, as Sysinternals Autologon does.'
-    if (Read-YesNo 'Set up autologon now?' $true) { $Autologon = 'on' } else { Info 'Not set up (later: Install.cmd -Autologon on).' }
+    if (Read-YesNo 'Set up autologon now?' $true) { $Autologon = 'on' } else { Info 'Not set up (later: Install.cmd -Update -Autologon on).' }
 }
 if ($Autologon) {
     if (-not $autologonAsked) { Step 'Autologon' }
@@ -483,7 +518,7 @@ if (-not $Update -and -not $LockAtLogon -and -not (Get-ScheduledTask -TaskName $
     $lockAsked = $true
     Info 'When Home Assistant wakes this PC, Windows signs in by itself (autologon) and the PC stands open.'
     Info 'Steam Engine can lock the screen right after such a logon; Steam and the agent keep running.'
-    if (Read-YesNo 'Lock the screen after an automatic logon?' $true) { $LockAtLogon = 'on' } else { Info 'Not set up (later: Install.cmd -LockAtLogon on).' }
+    if (Read-YesNo 'Lock the screen after an automatic logon?' $true) { $LockAtLogon = 'on' } else { Info 'Not set up (later: Install.cmd -Update -LockAtLogon on).' }
 }
 if ($LockAtLogon -eq 'on') {
     if (-not $lockAsked) { Step 'Lock at logon' }
@@ -491,21 +526,24 @@ if ($LockAtLogon -eq 'on') {
     Info 'After an autologon at the PC the screen is locked at once; Steam and the agent keep running.'
 } elseif ($LockAtLogon -eq 'off' -and (Get-ScheduledTask -TaskName $taskLock -ErrorAction SilentlyContinue)) {
     Step 'Lock at logon'
+    [void](Save-TaskDefinition $taskLock)
     Unregister-ScheduledTask -TaskName $taskLock -Confirm:$false
     Info "Task $taskLock removed."
 }
 
-# --- 6. Restart the agent ------------------------------------------------------------------
+# --- 5. Restart the agent ------------------------------------------------------------------
 Step 'Restart the Steam agent'
 Stop-Agent
 Start-Sleep 2
 Start-ScheduledTask -TaskName $taskAgent
 Start-Sleep 10
 $log = Join-Path $dirAgent 'steam-agent.log'
-# The agent's lines since its last start; it stops at once when the MQTT login is not usable
+# The agent's lines since its last start (UTF-8, read shared); it stops at once when the MQTT login is
+# not usable
 $sinceStart = @()
-if (Test-Path $log) {
-    $lines = @(Get-Content $log -Tail 50)
+$tail = Read-FileTail $log 16384
+if ($tail) {
+    $lines = @($tail -split "`r?`n" | Where-Object { $_ })
     $i = -1
     for ($n = 0; $n -lt $lines.Count; $n++) { if ($lines[$n] -match '  Start \(PID ') { $i = $n } }
     if ($i -ge 0) { $sinceStart = @($lines[$i..($lines.Count - 1)]) }
@@ -514,6 +552,12 @@ $stopped = @($sinceStart | Where-Object { $_ -match '  Stopped: ' })
 $agentRuns = [bool](Get-AgentProcess)
 if ($agentRuns -and -not $stopped) {
     Info 'The agent runs; it sends the library in about a minute.'
+    # E.g. an entry of plugins.psd1 it left out, or a problem with settings.psd1
+    $warnings = @($sinceStart | Where-Object { $_ -match '  Warning: ' } | Select-Object -First 5)
+    if ($warnings) {
+        Warn 'The agent reports:'
+        foreach ($l in $warnings) { Warn ($l.Substring(0, [Math]::Min(240, $l.Length))) }
+    }
 } else {
     Warn 'The agent does not run:'
     foreach ($l in @(@($stopped) + @($sinceStart | Select-Object -Last 2) | Select-Object -Unique)) { Warn ($l.Substring(0, [Math]::Min(240, $l.Length))) }
@@ -538,6 +582,6 @@ if (-not $Update -or $Autologon) {
     $w = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' -ErrorAction SilentlyContinue
     if ($w.AutoAdminLogon -ne '1') {
         Warn 'Autologon is off. For Home Assistant to wake the PC and let Steam work without anyone logging in,'
-        Warn 'set it up with: Install.cmd -Autologon on'
+        Warn 'set it up with: Install.cmd -Update -Autologon on'
     }
 }

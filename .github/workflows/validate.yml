@@ -1,6 +1,6 @@
 # Checks every push and pull request: hassfest (Home Assistant's own checks of the integration),
-# the HACS validation and the tests in tests/ (pytest-homeassistant-custom-component, which pins
-# the Home Assistant version in requirements_test.txt).
+# the HACS validation, the tests in tests/ (pytest-homeassistant-custom-component, which pins
+# the Home Assistant version in requirements_test.txt) and the PC side in pc/.
 name: Validate
 
 on:
@@ -38,3 +38,46 @@ jobs:
           cache-dependency-path: requirements_test.txt
       - run: pip install -r requirements_test.txt
       - run: pytest
+
+  pc:
+    # Windows PowerShell 5.1 reads a .ps1 without BOM as ANSI, so pc/ stays ASCII; cmd.exe needs CRLF
+    # in the .cmd files
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: ASCII only
+        run: |
+          if LC_ALL=C grep -rnP '[\x80-\xFF]' pc --include='*.ps1' --include='*.psd1' --include='*.cmd'; then
+            echo "::error::Non-ASCII characters in pc/ (see above)"
+            exit 1
+          fi
+      - name: CRLF in the .cmd files
+        run: |
+          for f in pc/*.cmd; do
+            grep -qU $'\r$' "$f" || { echo "::error file=$f::no CRLF line endings"; exit 1; }
+          done
+
+  pc-syntax:
+    # Every script must parse in Windows PowerShell 5.1, which runs them on the PC. Not pwsh: PowerShell
+    # 7 also accepts syntax that 5.1 refuses (&&, ||, ??, ?., the ternary operator).
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: PowerShell syntax (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          if ($PSVersionTable.PSVersion.Major -ne 5) { Write-Output "::error::not Windows PowerShell 5.1 ($($PSVersionTable.PSVersion))"; exit 1 }
+          $failed = $false
+          $base = (Get-Location).Path.TrimEnd('\') + '\'
+          $files = @(Get-ChildItem pc -Recurse -File -Include *.ps1, *.psd1)
+          foreach ($f in $files) {
+            $tokens = $null; $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$tokens, [ref]$errors)
+            $rel = $f.FullName.Substring($base.Length) -replace '\\', '/'
+            foreach ($e in $errors) {
+              Write-Output "::error file=$rel,line=$($e.Extent.StartLineNumber)::$($e.Message)"
+              $failed = $true
+            }
+          }
+          if ($failed) { exit 1 }
+          Write-Output "$($files.Count) files parse in PowerShell $($PSVersionTable.PSVersion)."

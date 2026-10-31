@@ -16,7 +16,8 @@ at most.
 Local accounts and Microsoft accounts work (a Microsoft account signs in with its e-mail address and
 account password, not the PIN; a passwordless Microsoft account needs a password first). Domain and
 work or school accounts are not supported. For a Microsoft account the script offers to turn off
-"only allow Windows Hello sign-in", which hides the password sign-in that autologon needs.
+"only allow Windows Hello sign-in", which hides the password sign-in that autologon needs (only
+after the password check; if autologon then cannot be set up, it is turned on again).
 Off sets AutoAdminLogon to 0 and deletes the stored password (the Disable button of Sysinternals
 Autologon leaves it behind). It leaves "only allow Windows Hello sign-in" as it is.
 Exit code: 0 done, 1 failed, 2 cancelled or nothing changed.
@@ -345,6 +346,7 @@ if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdenti
     Warn 'This needs administrator rights.'
     Exit-Script 1
 }
+$helloTurnedOff = $false
 try {
     if ($State -eq 'off') {
         $k = Open-Hklm64 $winlogonPath $true
@@ -365,23 +367,26 @@ try {
     }
     Info $(if ($TargetEmail) { "Account: $TargetName (Microsoft account $TargetEmail)" } else { "Account: $TargetName" })
 
+    # The password first (the check works with "only Windows Hello" on, as in -DryRun): a wrong one
+    # must not leave that setting changed
+    $pw = Read-CheckedPassword
+    if (-not $pw) {
+        Warn 'Autologon not changed.'
+        Exit-Script 1
+    }
     # "Only allow Windows Hello sign-in for Microsoft accounts" hides the password sign-in
     if ($TargetEmail -and (Get-RegValue $passwordLessPath 'DevicePasswordLessBuildVersion') -eq 2) {
         Warn '"Only allow Windows Hello sign-in for Microsoft accounts" is on (Settings > Accounts > Sign-in options).'
         Warn 'It hides the password sign-in, so autologon cannot sign in.'
         if (-not (Read-YesNo 'Turn it off?' $true)) {
+            $pw.Dispose()
             Warn 'Autologon not set up.'
             Exit-Script 2
         }
         $k = Open-Hklm64 $passwordLessPath $true
         try { $k.SetValue('DevicePasswordLessBuildVersion', 0, [Microsoft.Win32.RegistryValueKind]::DWord) } finally { $k.Close() }
+        $helloTurnedOff = $true
         Info 'Turned off; Windows Hello (PIN, face, fingerprint) keeps working.'
-    }
-
-    $pw = Read-CheckedPassword
-    if (-not $pw) {
-        Warn 'Autologon not changed.'
-        Exit-Script 1
     }
     try {
         # The secret first: if Windows refuses it, the registry stays as it was (never plain text)
@@ -396,8 +401,9 @@ try {
         foreach ($n in 'DefaultPassword', 'AutoLogonCount') { $k.DeleteValue($n, $false) }
         $k.SetValue('AutoAdminLogon', '1', [Microsoft.Win32.RegistryValueKind]::String)
     } finally { $k.Close() }
+    $helloTurnedOff = $false
     Info "Autologon is on for $($pair[0]); it signs in at the next start of Windows."
-    Info 'If you change the Windows password, run this again (Install.cmd -Autologon on).'
+    Info 'If you change the Windows password, run this again (Install.cmd -Update -Autologon on).'
 
     # Things that stop autologon although it is set up (Microsoft KB 324737)
     $policy = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
@@ -412,5 +418,15 @@ try {
     Exit-Script 0
 } catch {
     Warn ('Failed: ' + $_.Exception.Message)
+    if ($helloTurnedOff) {
+        # Autologon was not set up: "only Windows Hello" goes back on, as it was
+        try {
+            $k = Open-Hklm64 $passwordLessPath $true
+            try { $k.SetValue('DevicePasswordLessBuildVersion', 2, [Microsoft.Win32.RegistryValueKind]::DWord) } finally { $k.Close() }
+            Warn '"Only allow Windows Hello sign-in" is on again, as before.'
+        } catch {
+            Warn '"Only allow Windows Hello sign-in" stays off (Settings > Accounts > Sign-in options).'
+        }
+    }
     Exit-Script 1
 }

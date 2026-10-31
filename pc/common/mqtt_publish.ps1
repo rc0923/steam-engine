@@ -1,5 +1,11 @@
-# Minimal MQTT 3.1.1 publisher (CONNECT + PUBLISH[+PUBACK] + DISCONNECT) over plain TCP.
-# No external MQTT client needed; enough for single retained publishes like the ones needed here.
+# Shared library of Steam Engine on the PC: settings, logging, Steam libraries and manifests, control
+# of the Steam client, the job lock, and a minimal MQTT 3.1.1 publisher (CONNECT + PUBLISH[+PUBACK] +
+# DISCONNECT over plain TCP, no external client needed).
+# Dot-sourced by the agent, the jobs, the library report and the setup. The file keeps its old name
+# because plugins dot-source it by this path (they use Get-SteamEngineConfig, Get-MqttCredentials and
+# Publish-MqttRetained). It defines only functions with Steam or Mqtt in their name plus Get-AcfValue,
+# Read-FileTail and Read-SharedTextFile, and two variables, $SteamAppState and $SteamEngineTopic, so it
+# never replaces a caller's own Write-Log or similar.
 # ASCII only in this file (Windows PowerShell 5.1 reads .ps1 without BOM as ANSI).
 #
 # Security note: CONNECT carries user name and password in plain text (port 1883, unencrypted).
@@ -7,32 +13,158 @@
 # error messages. On connection errors only throw return codes or generic messages, never the
 # CONNECT payload or lines read from the credentials file.
 
+# Bits of StateFlags in an appmanifest (EAppState of the Steam client)
+$SteamAppState = @{
+    UpdateRequired = 2
+    FullyInstalled = 4
+    UpdateRunning  = 256
+    UpdatePaused   = 512
+    UpdateStarted  = 1024
+    Uninstalling   = 2048
+    Reconfiguring  = 65536
+    Validating     = 131072
+    AddingFiles    = 262144
+    Preallocating  = 524288
+    Downloading    = 1048576
+    Staging        = 2097152
+    Committing     = 4194304
+}
+# Steam works on the game right now. Not FullyInstalled (set on every installed game), and not
+# UpdatePaused or UpdateStarted alone: those only mean paused or queued, which can last for weeks.
+$SteamAppState.Active = 256 -bor 65536 -bor 131072 -bor 262144 -bor 524288 -bor 1048576 -bor 2097152 -bor 4194304
+# Paused or queued, nothing happening right now
+$SteamAppState.Queued = 512 -bor 1024
+
 # Shared local settings of Steam Engine. Install-SteamEngine.ps1 creates them:
-# %LOCALAPPDATA%\SteamEngine\settings.psd1, e.g.
-# @{ MqttHost = 'homeassistant.local'; MqttPort = 1883; InstallMethod = 'client'; SteamCmdDir = 'C:\SteamCMD'; InstallLibrary = 'D:\SteamLibrary' }
+# %LOCALAPPDATA%\SteamEngine\settings.psd1, e.g. (all keys: pc/setup/settings.example.psd1)
+# @{ MqttHost = 'homeassistant.local'; MqttPort = 1883; InstallLibrary = 'D:\SteamLibrary' }
 # Without the file or a value the default applies. SteamRoot comes from the registry of the Steam client.
+# ConfigProblem says why the file could not be used (fully or in part); empty when it is fine or
+# missing. When the file exists but cannot be read, InstallLibrary stays empty: first installs must
+# not land in the main Steam folder unnoticed. The settings InstallMethod and SteamCmdDir of older
+# versions are ignored.
 function Get-SteamEngineConfig {
     $cfg = [ordered]@{
         MqttHost       = 'homeassistant.local'
         MqttPort       = 1883
-        InstallMethod  = 'client'
-        SteamCmdDir    = 'C:\SteamCMD'
         InstallLibrary = ''
         SteamRoot      = 'C:\Program Files (x86)\Steam'
+        ConfigProblem  = ''
     }
+    $problems = @()
+    $settingsRead = $true
     $reg = Get-ItemProperty 'HKCU:\Software\Valve\Steam' -ErrorAction SilentlyContinue
     if ($reg -and $reg.SteamPath) { $cfg.SteamRoot = ($reg.SteamPath -replace '/', '\') }
     $f = Join-Path $env:LOCALAPPDATA 'SteamEngine\settings.psd1'
-    if (Test-Path $f) {
+    if (Test-Path -LiteralPath $f) {
         try {
-            $d = Import-PowerShellDataFile $f
-            foreach ($k in @($d.Keys)) { if ($null -ne $d[$k] -and "$($d[$k])" -ne '') { $cfg[$k] = $d[$k] } }
-        } catch { }
+            $d = Import-PowerShellDataFile -LiteralPath $f
+            foreach ($k in @($d.Keys)) {
+                if ($k -in @('InstallMethod', 'SteamCmdDir', 'ConfigProblem')) { continue }
+                if ($null -ne $d[$k] -and "$($d[$k])" -ne '') { $cfg[$k] = $d[$k] }
+            }
+        } catch {
+            $settingsRead = $false
+            $problems += "settings.psd1 not readable, defaults used and no library for first installs ($($_.Exception.Message))"
+        }
     }
-    # Target library for first installs: empty = the main Steam folder
-    if ([string]::IsNullOrWhiteSpace($cfg.InstallLibrary)) { $cfg.InstallLibrary = $cfg.SteamRoot }
-    $cfg.MqttPort = [int]$cfg.MqttPort
+    # Target library for first installs: empty in the file = the main Steam folder
+    if ($settingsRead -and [string]::IsNullOrWhiteSpace($cfg.InstallLibrary)) { $cfg.InstallLibrary = $cfg.SteamRoot }
+    $port = 0
+    if ([int]::TryParse(("$($cfg.MqttPort)").Trim(), [ref]$port) -and $port -ge 1 -and $port -le 65535) {
+        $cfg.MqttPort = $port
+    } else {
+        $problems += "MqttPort '$($cfg.MqttPort)' in settings.psd1 is no port number, 1883 used"
+        $cfg.MqttPort = 1883
+    }
+    $cfg.ConfigProblem = $problems -join '; '
     return $cfg
+}
+
+# Appends a line with the local time to a log file. Never throws: a log that cannot be written (locked
+# by a reader, disk full) must not end a job or the agent. Tries a few times, then drops the line.
+# Moves the file to <file>.old (replacing it) once it is larger than $MaxBytes. UTF-8 without BOM.
+function Write-SteamEngineLog([string]$Path, [string]$Message, [int64]$MaxBytes = 1MB) {
+    try {
+        $stamp = [DateTime]::Now.ToString('yyyy-MM-dd HH:mm:ss', [System.Globalization.CultureInfo]::InvariantCulture)
+        $bytes = (New-Object System.Text.UTF8Encoding($false)).GetBytes($stamp + '  ' + $Message + "`r`n")
+        $length = [int64]0
+        for ($try = 1; $try -le 3; $try++) {
+            try {
+                # FileShare ReadWrite, Delete: other writers, readers and the rotation are not blocked
+                $fs = [System.IO.File]::Open($Path, 'Append', 'Write', 'ReadWrite,Delete')
+                try { $fs.Write($bytes, 0, $bytes.Length); $length = $fs.Length } finally { $fs.Dispose() }
+                break
+            } catch {
+                if ($try -lt 3) { Start-Sleep -Milliseconds 200 }
+            }
+        }
+        if ($length -gt $MaxBytes) {
+            try {
+                $old = $Path + '.old'
+                if ([System.IO.File]::Exists($old)) { [System.IO.File]::Delete($old) }
+                [System.IO.File]::Move($Path, $old)
+            } catch { }
+        }
+    } catch { }
+}
+
+# ISO 8601 time in UTC with the offset written out, e.g. 2026-10-31T12:34:56+00:00. Independent of the
+# culture: in .NET format strings ':' is the culture's time separator ('.' under fi-FI).
+function Format-SteamEngineUtc([datetime]$Time) {
+    return $Time.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss', [System.Globalization.CultureInfo]::InvariantCulture) + '+00:00'
+}
+
+# Reads a whole text file (UTF-8, a BOM decides otherwise) while others may write, rename or delete it
+# (FileShare ReadWrite, Delete): Steam's manifests and logs, and the scripts' own logs. A reader must
+# never block a writer or the log rotation. $null when the file is missing or cannot be read.
+function Read-SharedTextFile([string]$Path) {
+    try {
+        $fs = [System.IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite,Delete')
+        try {
+            $reader = New-Object System.IO.StreamReader($fs, [System.Text.Encoding]::UTF8, $true)
+            return $reader.ReadToEnd()
+        } finally { $fs.Dispose() }
+    } catch {
+        return $null
+    }
+}
+
+# The last $Bytes of a text file (UTF-8), read like Read-SharedTextFile. A line cut off at the start is
+# left out. $null when the file is missing or cannot be read.
+function Read-FileTail([string]$Path, [int]$Bytes = 65536) {
+    try {
+        $fs = [System.IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite,Delete')
+        try {
+            # One byte more before the cut: a line break there means the first line is whole
+            $n = [int][Math]::Min([int64]$Bytes + 1, $fs.Length)
+            $start = $fs.Length - $n
+            [void]$fs.Seek($start, 'Begin')
+            $buf = New-Object byte[] $n
+            $read = 0
+            while ($read -lt $n) {
+                $r = $fs.Read($buf, $read, $n - $read)
+                if ($r -le 0) { break }
+                $read += $r
+            }
+        } finally { $fs.Dispose() }
+    } catch {
+        return $null
+    }
+    if ($start -eq 0) { return [System.Text.Encoding]::UTF8.GetString($buf, 0, $read) }
+    $nl = [Array]::IndexOf($buf, [byte]10, 0, $read)
+    if ($nl -lt 0) { return '' }
+    return [System.Text.Encoding]::UTF8.GetString($buf, $nl + 1, $read - $nl - 1)
+}
+
+# The first value of "<Key>" "<value>" in an appmanifest (.acf) or another vdf file, as a string, or
+# $null. Reads $Path shared; give -Text instead to take several values from one read.
+function Get-AcfValue([string]$Path, [string]$Key, [string]$Text = '') {
+    if (-not $Text) { $Text = Read-SharedTextFile $Path }
+    if (-not $Text) { return $null }
+    $m = [regex]::Match($Text, '"' + [regex]::Escape($Key) + '"\s+"([^"]*)"', 'IgnoreCase')
+    if ($m.Success) { return $m.Groups[1].Value }
+    return $null
 }
 
 # The Steam libraries: the main Steam folder plus every library in libraryfolders.vdf, each as
@@ -72,7 +204,7 @@ function Get-SteamLibraryInfo([string]$SteamRoot) {
         $lastError = $null
         for ($try = 1; $try -le 5 -and $null -eq $text; $try++) {
             try {
-                $fs = [System.IO.File]::Open($vdf, 'Open', 'Read', 'ReadWrite')
+                $fs = [System.IO.File]::Open($vdf, 'Open', 'Read', 'ReadWrite,Delete')
                 try { $text = (New-Object System.IO.StreamReader($fs, [System.Text.Encoding]::UTF8)).ReadToEnd() } finally { $fs.Close() }
                 # A file Steam is just writing can be empty or cut off: braces must match
                 if ($text -notmatch '"libraryfolders"' -or ([regex]::Matches($text, '\{').Count -ne [regex]::Matches($text, '\}').Count)) {
@@ -98,6 +230,133 @@ function Get-SteamLibraryInfo([string]$SteamRoot) {
     }
     return @($libs.ToArray())
 }
+
+# Where a game is installed, from the list of Get-SteamLibraryInfo:
+#   Library, Manifest - the first Ready library with the game's appmanifest, and that manifest
+#   OfflineLibrary    - otherwise a library on a drive that is not there but listed with the game in
+#                       libraryfolders.vdf (USB disk unplugged): the game must not be installed twice
+# All empty: not installed.
+function Find-SteamGameLibrary($LibInfos, [string]$AppId) {
+    foreach ($li in @($LibInfos)) {
+        if (-not $li.Ready) { continue }
+        $p = [System.IO.Path]::Combine($li.Path, 'steamapps', ('appmanifest_{0}.acf' -f $AppId))
+        if (Test-Path -LiteralPath $p) { return [pscustomobject]@{ Library = $li.Path; Manifest = $p; OfflineLibrary = $null } }
+    }
+    $offline = $null
+    foreach ($li in @($LibInfos)) {
+        if (-not $li.DriveReady -and $li.AppIds.Contains([string]$AppId)) { $offline = $li.Path; break }
+    }
+    return [pscustomobject]@{ Library = $null; Manifest = $null; OfflineLibrary = $offline }
+}
+
+# --- Steam client --------------------------------------------------------------------------------
+# Never closed by force: -shutdown asks the client to exit. A job that closed it must start it again,
+# also when it exits only after the wait (Start-SteamClient -WaitExitSec), so it never stays closed.
+
+function Get-SteamClientExe {
+    $reg = Get-ItemProperty 'HKCU:\Software\Valve\Steam' -ErrorAction SilentlyContinue
+    if ($reg -and $reg.SteamExe) { return ($reg.SteamExe -replace '/', '\') }
+    $root = if ($reg -and $reg.SteamPath) { $reg.SteamPath -replace '/', '\' } else { 'C:\Program Files (x86)\Steam' }
+    return [System.IO.Path]::Combine($root, 'steam.exe')
+}
+
+function Test-SteamClientRunning {
+    return [bool](Get-Process -Name steam -ErrorAction SilentlyContinue)
+}
+
+# The app ID of the game Steam runs right now, or 0
+function Get-SteamRunningAppId {
+    $reg = Get-ItemProperty 'HKCU:\Software\Valve\Steam' -ErrorAction SilentlyContinue
+    $id = [int64]0
+    if ($reg -and [int64]::TryParse("$($reg.RunningAppID)", [ref]$id)) { return $id }
+    return [int64]0
+}
+
+# Waits up to $TimeoutSec for the client to exit; $true when it does not run (any more)
+function Wait-SteamClientExit([int]$TimeoutSec) {
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    while ((Test-SteamClientRunning) -and $sw.Elapsed.TotalSeconds -lt $TimeoutSec) { Start-Sleep -Seconds 1 }
+    return -not (Test-SteamClientRunning)
+}
+
+# Asks the client to exit and waits up to $TimeoutSec; $true when it does not run (any more)
+function Stop-SteamClient([int]$TimeoutSec = 90) {
+    if (-not (Test-SteamClientRunning)) { return $true }
+    Start-Process -FilePath (Get-SteamClientExe) -ArgumentList '-shutdown'
+    return (Wait-SteamClientExit $TimeoutSec)
+}
+
+# Starts the client in the background (-silent). -WaitExitSec first waits that long for a client that
+# is still shutting down. $true when started, $false when a client still runs (nothing started).
+# Throws when steam.exe cannot be started.
+function Start-SteamClient([int]$WaitExitSec = 0) {
+    if ($WaitExitSec -gt 0) { [void](Wait-SteamClientExit $WaitExitSec) }
+    if (Test-SteamClientRunning) { return $false }
+    Start-Process -FilePath (Get-SteamClientExe) -ArgumentList '-silent'
+    return $true
+}
+
+# --- Job lock ------------------------------------------------------------------------------------
+# One Steam job at a time: install.ps1 and uninstall.ps1 hold the named mutex Local\SteamEngineJob
+# while they work. Windows frees it when the process ends, also when it is killed. install.ps1 also
+# writes jobs\install.lock (Write-SteamInstallMarker) and removes it at its end: a lock file while the
+# mutex is free means the job was interrupted (report.ps1 then reports 'aborted'), unless the process
+# it names still runs (Read-SteamInstallMarker): an install job of 0.4 writes install.lock but does not
+# take the mutex, so right after an update it counts as a held lock.
+
+# The mutex when this process owns it now, or $null when another process holds it longer than
+# $TimeoutMs. Release it with Exit-SteamEngineJobLock.
+function Enter-SteamEngineJobLock([int]$TimeoutMs = 0) {
+    $m = New-Object System.Threading.Mutex($false, 'Local\SteamEngineJob')
+    $owned = $false
+    try {
+        $owned = $m.WaitOne($TimeoutMs)
+    } catch {
+        # Abandoned: the last owner ended without releasing it; it is ours now
+        $e = $_.Exception
+        if ($e -is [System.Threading.AbandonedMutexException] -or $e.InnerException -is [System.Threading.AbandonedMutexException]) {
+            $owned = $true
+        } else {
+            $m.Dispose()
+            throw
+        }
+    }
+    if ($owned) { return $m }
+    $m.Dispose()
+    return $null
+}
+
+function Exit-SteamEngineJobLock($Mutex) {
+    if ($null -eq $Mutex) { return }
+    try { $Mutex.ReleaseMutex() } catch { }
+    try { $Mutex.Dispose() } catch { }
+}
+
+# install.lock: the PID of the install job and its app IDs (ASCII, one line each)
+function Write-SteamInstallMarker([string]$Path, $AppIds) {
+    [System.IO.File]::WriteAllText($Path, ("{0}`r`n{1}`r`n" -f $PID, (@($AppIds) -join ',')), [System.Text.Encoding]::ASCII)
+}
+
+# The install job named in install.lock: Pid, AppIds, and Running = that process still runs. A PID can
+# be used again after a restart, so the process must be PowerShell and older than the file.
+function Read-SteamInstallMarker([string]$Path) {
+    $r = [pscustomobject]@{ Pid = 0; AppIds = @(); Running = $false }
+    $text = Read-SharedTextFile $Path
+    if (-not $text) { return $r }
+    $lines = @($text -split "`r?`n")
+    if ($lines[0].Trim() -match '^\d+$') { $r.Pid = [int]$lines[0].Trim() }
+    if ($lines.Count -gt 1) { $r.AppIds = @($lines[1] -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^\d+$' }) }
+    if ($r.Pid -gt 0) {
+        try {
+            $p = Get-Process -Id $r.Pid -ErrorAction SilentlyContinue
+            $written = [System.IO.File]::GetLastWriteTime($Path)
+            $r.Running = [bool]($p -and $p.ProcessName -eq 'powershell' -and $p.StartTime -le $written)
+        } catch { }
+    }
+    return $r
+}
+
+# --- MQTT credentials ----------------------------------------------------------------------------
 
 # Secrets on the PC are encrypted with DPAPI for the current Windows user (the scheduled tasks run as
 # the user who ran the setup). Other Windows accounts and copies of the file cannot read them, every
@@ -191,6 +450,8 @@ function Save-MqttCredentials([string]$Path, [string]$Username, [string]$Passwor
     }
 }
 
+# --- MQTT 3.1.1 ----------------------------------------------------------------------------------
+
 function Get-MqttStringBytes([string]$Text) {
     $bytes = [System.Text.Encoding]::UTF8.GetBytes($Text)
     $len = $bytes.Length
@@ -223,6 +484,34 @@ function Read-MqttExactBytes([System.IO.Stream]$Stream, [int]$Count) {
     return $buffer
 }
 
+# Body of a CONNECT packet (clean session; user and password when given). -WillTopic adds a last will
+# (QoS 1, retained), as the agent uses it for 'offline'. Holds the password: never log or show it.
+function New-MqttConnectBody([string]$ClientId, [string]$Username, [string]$Password, [int]$KeepAliveSec = 30, [string]$WillTopic = '', [string]$WillMessage = '') {
+    $hasUser = -not [string]::IsNullOrEmpty($Username)
+    $hasPass = -not [string]::IsNullOrEmpty($Password)
+    $hasWill = -not [string]::IsNullOrEmpty($WillTopic)
+    $body = [System.Collections.Generic.List[byte]]::new()
+    $body.AddRange((Get-MqttStringBytes 'MQTT'))
+    $body.Add(4)   # Protocol Level 4 = MQTT 3.1.1
+    $flags = 0x02   # Clean Session
+    if ($hasWill) { $flags = $flags -bor 0x04 -bor 0x08 -bor 0x20 }   # will, will QoS 1, will retain
+    if ($hasUser) { $flags = $flags -bor 0x80 }
+    if ($hasPass) { $flags = $flags -bor 0x40 }
+    $body.Add([byte]$flags)
+    $body.Add([byte](($KeepAliveSec -shr 8) -band 0xFF))
+    $body.Add([byte]($KeepAliveSec -band 0xFF))
+    $body.AddRange((Get-MqttStringBytes $ClientId))
+    if ($hasWill) {
+        $body.AddRange((Get-MqttStringBytes $WillTopic))
+        $body.AddRange((Get-MqttStringBytes $WillMessage))
+    }
+    if ($hasUser) { $body.AddRange((Get-MqttStringBytes $Username)) }
+    if ($hasPass) { $body.AddRange((Get-MqttStringBytes $Password)) }
+    return ,$body.ToArray()
+}
+
+# One message to the broker: its own connection, retained unless -Retain $false. Throws on errors
+# (with the cause, never with credentials).
 function Publish-MqttRetained {
     param(
         [Parameter(Mandatory)] [string]$BrokerHost,
@@ -240,39 +529,26 @@ function Publish-MqttRetained {
     $client = [System.Net.Sockets.TcpClient]::new()
     try {
         $connectTask = $client.ConnectAsync($BrokerHost, $Port)
-        if (-not $connectTask.Wait($TimeoutMs)) {
+        $connected = $false
+        try {
+            $connected = $connectTask.Wait($TimeoutMs)
+        } catch {
+            # A failed connect arrives wrapped twice; the innermost message names the cause
+            throw "Cannot connect to ${BrokerHost}:${Port}: $($_.Exception.GetBaseException().Message)"
+        }
+        if (-not $connected) {
             throw "Timeout connecting to ${BrokerHost}:${Port}."
         }
         $stream = $client.GetStream()
         $stream.ReadTimeout = $TimeoutMs
         $stream.WriteTimeout = $TimeoutMs
 
-        $hasUser = -not [string]::IsNullOrEmpty($Username)
-        $hasPass = -not [string]::IsNullOrEmpty($Password)
-
         # --- CONNECT ---
-        $varHeader = [System.Collections.Generic.List[byte]]::new()
-        $varHeader.AddRange((Get-MqttStringBytes 'MQTT'))
-        $varHeader.Add(4)   # Protocol Level 4 = MQTT 3.1.1
-        $connectFlags = 0x02   # Clean Session
-        if ($hasUser) { $connectFlags = $connectFlags -bor 0x80 }
-        if ($hasPass) { $connectFlags = $connectFlags -bor 0x40 }
-        $varHeader.Add([byte]$connectFlags)
-        $keepAlive = 30
-        $varHeader.Add([byte](($keepAlive -shr 8) -band 0xFF))
-        $varHeader.Add([byte]($keepAlive -band 0xFF))
-
-        $connPayload = [System.Collections.Generic.List[byte]]::new()
-        $connPayload.AddRange((Get-MqttStringBytes $ClientId))
-        if ($hasUser) { $connPayload.AddRange((Get-MqttStringBytes $Username)) }
-        if ($hasPass) { $connPayload.AddRange((Get-MqttStringBytes $Password)) }
-
-        $remaining = $varHeader.Count + $connPayload.Count
+        $connectBody = New-MqttConnectBody $ClientId $Username $Password 30
         $connectPacket = [System.Collections.Generic.List[byte]]::new()
         $connectPacket.Add(0x10)
-        $connectPacket.AddRange((Get-MqttRemainingLengthBytes $remaining))
-        $connectPacket.AddRange($varHeader)
-        $connectPacket.AddRange($connPayload)
+        $connectPacket.AddRange((Get-MqttRemainingLengthBytes $connectBody.Length))
+        $connectPacket.AddRange($connectBody)
         $bytes = $connectPacket.ToArray()
         $stream.Write($bytes, 0, $bytes.Length)
 
@@ -325,4 +601,231 @@ function Publish-MqttRetained {
     } finally {
         $client.Close()
     }
+}
+
+# --- MQTT topics and discovery -------------------------------------------------------------------
+# Defined once for the agent, which announces the entities, and Uninstall-SteamEngine.ps1, which
+# clears them (see PROTOCOL.md).
+
+$SteamEngineTopic = [ordered]@{
+    AgentState     = 'steam/agent/state'
+    AgentStatus    = 'steam/agent/status'      # online/offline; the broker sets offline by the last will
+    AgentCommand   = 'steam/agent/command'
+    AgentTelemetry = 'steam/agent/telemetry'   # every round: last input, network rate
+    Job            = 'steam/job'               # install.ps1, report.ps1
+    Library        = 'steam/library'           # report.ps1
+    Depots         = 'steam/depots'            # report.ps1
+    History        = 'steam/history'           # report.ps1
+    Uninstall      = 'steam/uninstall'         # uninstall.ps1, not retained
+}
+
+# The retained state topics (cleared by the uninstall)
+function Get-SteamEngineRetainedTopics {
+    $t = $SteamEngineTopic
+    return @($t.AgentState, $t.AgentStatus, $t.Job, $t.Library, $t.Depots, $t.History)
+}
+
+# The discovery of the agent's own entities: a list of Topic (homeassistant/<component>/<unique_id>/
+# config) and Config. The unique IDs, and with them the topics, are frozen legacy IDs and must never
+# change: Home Assistant knows each entity by its unique ID, a new one orphans the entity together with
+# its history, area and labels. The integration finds the entities by these IDs (agent_entities.py).
+# default_entity_id (HA 2025.10 or newer) only names entities new to Home Assistant; existing ones
+# keep their entity ID.
+function Get-SteamEngineDiscovery {
+    $t = $SteamEngineTopic
+    # HA marks the state sensors unavailable when the agent is silent this long (it sends every 5 min);
+    # telemetry comes every round, hence the short time
+    $expireSec = 900
+    $telemetryExpireSec = 90
+    $device = [ordered]@{ identifiers = @('steam_pc'); name = 'Steam PC'; manufacturer = 'Steam Engine' }
+    $list = New-Object System.Collections.ArrayList
+    $add = { param([string]$component, [string]$uid, $cfg) [void]$list.Add([pscustomobject]@{ Topic = "homeassistant/$component/$uid/config"; Config = $cfg }) }
+    # key: the state field, also the end of the default entity ID (binary_sensor.steam_pc_<key>)
+    $sensors = @(
+        @{ uid = 'steam_laedt';  key = 'steam_downloading'; name = 'Steam downloading'; icon = 'mdi:download';        attrs = '{{ {"appids": value_json.downloading_appids} | tojson }}' },
+        @{ uid = 'steam_laeuft'; key = 'steam_running';     name = 'Steam running';     icon = 'mdi:steam';           attrs = $null },
+        @{ uid = 'spiel_laeuft'; key = 'game_running';      name = 'Game running';      icon = 'mdi:gamepad-variant'; attrs = '{{ {"appid": value_json.game_appid} | tojson }}' }
+    )
+    foreach ($s in $sensors) {
+        $cfg = [ordered]@{
+            name              = $s.name
+            unique_id         = 'steam_agent_' + $s.uid
+            default_entity_id = 'binary_sensor.steam_pc_' + $s.key
+            state_topic       = $t.AgentState
+            value_template    = '{{ value_json.' + $s.key + ' }}'
+            payload_on        = 'ON'
+            payload_off       = 'OFF'
+            device_class      = 'running'
+            icon              = $s.icon
+            expire_after      = $expireSec
+            device            = $device
+        }
+        if ($s.attrs) {
+            $cfg['json_attributes_topic'] = $t.AgentState
+            $cfg['json_attributes_template'] = $s.attrs
+        }
+        & $add 'binary_sensor' ('steam_agent_' + $s.uid) $cfg
+    }
+    # Free space: the state is the largest value, the list per library is an attribute
+    & $add 'sensor' 'steam_agent_bibliothek_frei' ([ordered]@{
+        name                     = 'Steam library free space'
+        unique_id                = 'steam_agent_bibliothek_frei'
+        default_entity_id        = 'sensor.steam_pc_library_free'
+        state_topic              = $t.AgentState
+        value_template           = '{{ value_json.free_gb }}'
+        unit_of_measurement      = 'GB'
+        device_class             = 'data_size'
+        state_class              = 'measurement'
+        icon                     = 'mdi:harddisk'
+        json_attributes_topic    = $t.AgentState
+        json_attributes_template = '{{ {"libraries": value_json.libraries} | tojson }}'
+        expire_after             = $expireSec
+        device                   = $device
+    })
+    & $add 'sensor' 'steam_agent_zuletzt_aktiv' ([ordered]@{
+        name              = 'Last input'
+        unique_id         = 'steam_agent_zuletzt_aktiv'
+        default_entity_id = 'sensor.steam_pc_last_input'
+        state_topic       = $t.AgentTelemetry
+        value_template    = '{{ value_json.last_input }}'
+        device_class      = 'timestamp'
+        icon              = 'mdi:clock-time-three-outline'
+        expire_after      = $telemetryExpireSec
+        device            = $device
+    })
+    # A rate that could not be measured shows as 0: the integration takes a known value of this sensor
+    # as a sign of life of the agent (the attribute adapter is then empty)
+    & $add 'sensor' 'steam_agent_netzwerk' ([ordered]@{
+        name                     = 'Network throughput'
+        unique_id                = 'steam_agent_netzwerk'
+        default_entity_id        = 'sensor.steam_pc_network'
+        state_topic              = $t.AgentTelemetry
+        value_template           = '{{ value_json.network_bytes_s if value_json.network_bytes_s is not none else 0 }}'
+        unit_of_measurement      = 'B/s'
+        device_class             = 'data_rate'
+        state_class              = 'measurement'
+        icon                     = 'mdi:lan-connect'
+        json_attributes_topic    = $t.AgentTelemetry
+        json_attributes_template = '{{ {"adapter": value_json.network_adapter} | tojson }}'
+        expire_after             = $telemetryExpireSec
+        device                   = $device
+    })
+    # Library and history from report.ps1 (retained), which only sends the states
+    & $add 'sensor' 'steam_bibliothek' ([ordered]@{
+        name                     = 'Steam library'
+        unique_id                = 'steam_bibliothek'
+        default_entity_id        = 'sensor.steam_pc_library'
+        state_topic              = $t.Library
+        value_template           = '{{ value_json.count }}'
+        unit_of_measurement      = 'games'
+        icon                     = 'mdi:steam'
+        json_attributes_topic    = $t.Library
+        json_attributes_template = '{{ {"count": value_json.count, "games": value_json.games} | tojson }}'
+        device                   = $device
+    })
+    & $add 'sensor' 'steam_verlauf' ([ordered]@{
+        name                     = 'Update history'
+        unique_id                = 'steam_verlauf'
+        default_entity_id        = 'sensor.steam_pc_history'
+        state_topic              = $t.History
+        value_template           = '{{ value_json.latest }}'
+        device_class             = 'timestamp'
+        icon                     = 'mdi:history'
+        json_attributes_topic    = $t.History
+        json_attributes_template = '{{ {"total": value_json.total, "entries": value_json.entries} | tojson }}'
+        device                   = $device
+    })
+    # Job state from install.ps1 and report.ps1
+    & $add 'sensor' 'steam_installation_status' ([ordered]@{
+        name                  = 'Steam job'
+        unique_id             = 'steam_installation_status'
+        default_entity_id     = 'sensor.steam_pc_install_status'
+        state_topic           = $t.Job
+        value_template        = '{{ value_json.state }}'
+        json_attributes_topic = $t.Job
+        icon                  = 'mdi:tray-arrow-down'
+        device                = $device
+    })
+    # PC buttons, available while the agent is online (key: the command, also the end of the default
+    # entity ID button.steam_pc_<key>)
+    foreach ($k in @(
+            @{ uid = 'herunterfahren'; key = 'shutdown'; name = 'Shut down PC'; icon = 'mdi:power' },
+            @{ uid = 'neustarten';     key = 'restart';  name = 'Restart PC';   icon = 'mdi:restart' },
+            @{ uid = 'sperren';        key = 'lock';     name = 'Lock PC';      icon = 'mdi:lock' })) {
+        & $add 'button' ('steam_agent_' + $k.uid) ([ordered]@{
+            name                  = $k.name
+            unique_id             = 'steam_agent_' + $k.uid
+            default_entity_id     = 'button.steam_pc_' + $k.key
+            command_topic         = $t.AgentCommand
+            payload_press         = $k.key
+            availability_topic    = $t.AgentStatus
+            payload_available     = 'online'
+            payload_not_available = 'offline'
+            icon                  = $k.icon
+            device                = $device
+        })
+    }
+    # Agent reachable: online on connect, offline by the last will (PC off, agent crashed)
+    & $add 'binary_sensor' 'steam_agent_online' ([ordered]@{
+        name              = 'Agent online'
+        unique_id         = 'steam_agent_online'
+        default_entity_id = 'binary_sensor.steam_pc_agent_online'
+        state_topic       = $t.AgentStatus
+        payload_on        = 'online'
+        payload_off       = 'offline'
+        device_class      = 'connectivity'
+        icon              = 'mdi:lan-connect'
+        device            = $device
+    })
+    return @($list.ToArray())
+}
+
+# The discovery topic of a plugin entity: Kind 'command' (button "Run <name>") or 'busy' (binary
+# sensor "Busy <name>"). The name in lower case, as the agent announces it.
+function Get-SteamEnginePluginTopic([string]$Kind, [string]$Name) {
+    $n = $Name.ToLowerInvariant()
+    if ($Kind -eq 'command') { return "homeassistant/button/steam_agent_cmd_$n/config" }
+    return "homeassistant/binary_sensor/steam_agent_busy_$n/config"
+}
+
+# The discovery of the plugin entities (Topic and Config, like Get-SteamEngineDiscovery). The names
+# must be checked before (the agent takes only A-Z, a-z, 0-9 and _).
+function Get-SteamEnginePluginDiscovery($CommandNames, $BusyNames) {
+    $t = $SteamEngineTopic
+    $device = [ordered]@{ identifiers = @('steam_pc'); name = 'Steam PC'; manufacturer = 'Steam Engine' }
+    $list = New-Object System.Collections.ArrayList
+    foreach ($name in @($CommandNames)) {
+        if (-not "$name") { continue }
+        $n = "$name".ToLowerInvariant()
+        [void]$list.Add([pscustomobject]@{ Topic = (Get-SteamEnginePluginTopic 'command' $n); Config = [ordered]@{
+                name                  = 'Run ' + $n
+                unique_id             = 'steam_agent_cmd_' + $n
+                default_entity_id     = 'button.steam_pc_run_' + $n
+                command_topic         = $t.AgentCommand
+                payload_press         = 'run:' + $n
+                availability_topic    = $t.AgentStatus
+                payload_available     = 'online'
+                payload_not_available = 'offline'
+                icon                  = 'mdi:play-box-outline'
+                device                = $device
+            } })
+    }
+    foreach ($name in @($BusyNames)) {
+        if (-not "$name") { continue }
+        $n = "$name".ToLowerInvariant()
+        [void]$list.Add([pscustomobject]@{ Topic = (Get-SteamEnginePluginTopic 'busy' $n); Config = [ordered]@{
+                name              = 'Busy ' + $n
+                unique_id         = 'steam_agent_busy_' + $n
+                default_entity_id = 'binary_sensor.steam_pc_busy_' + $n
+                state_topic       = $t.AgentState
+                value_template    = '{{ value_json.busy.' + $n + ' | default("OFF") }}'
+                payload_on        = 'ON'
+                payload_off       = 'OFF'
+                device_class      = 'running'
+                icon              = 'mdi:progress-wrench'
+                expire_after      = 900   # as the state sensors of Get-SteamEngineDiscovery
+                device            = $device
+            } })
+    }
+    return @($list.ToArray())
 }

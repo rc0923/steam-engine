@@ -1,5 +1,97 @@
 # Changelog
 
+## 0.5.0 – unreleased
+
+A sturdier PC side: SteamCMD is gone, every job ends for Home Assistant even after an unexpected
+error, the agent no longer stops or reconnects in a loop because of a locked log or a typo in
+`plugins.psd1`, and a paused download in Steam no longer keeps the PC on for good.
+
+### Upgrading from 0.4.0
+
+1. Update the integration and restart Home Assistant.
+2. Update the PC with the 0.5.0 package (`Install.cmd`, or
+   `powershell -ExecutionPolicy Bypass -File pc\setup\Install-SteamEngine.ps1 -Update`).
+   - SteamCMD is removed, also as an option: the Steam client is the only installer. The setup has
+     no `-InstallMethod` and `-SteamCmdDir` any more, the uninstall no `-SteamCmd`, and
+     `InstallMethod` and `SteamCmdDir` in `settings.psd1` are ignored (the lines may stay). A PC that
+     still used `InstallMethod = 'steamcmd'` now installs with the Steam client, which has to sign in
+     by itself when it starts (account remembered, not in offline mode); otherwise jobs fail with
+     "the Steam client did not log on".
+   - The update deletes `jobs\steam_login.txt` and the SteamCMD logs in `jobs\`. The SteamCMD folder
+     stays: delete `C:\SteamCMD` (or the folder named in `SteamCmdDir`) by hand once you do not need
+     it any more; that also removes the Steam login SteamCMD stored there.
+   - The logs (`install.log`, `uninstall.log`, `report.log`, `steam-agent.log`, `lock-at-logon.log`)
+     are written as UTF-8 now and move to `<name>.log.old` at 1 MB; older lines with non-ASCII
+     characters may look different.
+   - Of the old script versions only the newest `.bak_<time>` per script stays, and in
+     `agent\task_backup` the newest three definitions per task; the update deletes the older ones.
+   - Plugins: names in `plugins.psd1` may only contain letters, digits and `_`, and a busy entry needs
+     `Processes`. The agent leaves out other entries and says why in its log; the setup shows it at
+     its end. `mqtt_publish.ps1` has new shared functions (all with `Steam` or `Mqtt` in the name,
+     plus `Get-AcfValue`, `Read-FileTail` and `Read-SharedTextFile`, see the README); a plugin must not
+     define functions of the same names before it dot-sources it.
+
+### Changes (PC side)
+
+- SteamCMD removed: no install method, no SteamCMD download or login in the setup, no
+  `steam_login.txt`. Install folder, name and size of a game still come from api.steamcmd.net, a
+  public web API.
+- Every job ends for Home Assistant: an unexpected error now ends it with `done_with_errors`
+  (`reason_code` `job_failed`, the games not handled yet in `failed`). Before, Home Assistant could
+  stay at "running" until its restart and queued every later install. If MQTT is down at the end,
+  the end state is kept and sent later instead of "aborted".
+- One Steam job at a time, safely: install and uninstall share a lock (the PID check before could be
+  fooled by a PID used again after a power cut, and dropped the job without a message). An install
+  command for games the running job has, or a job that ended since the command came, is ignored, so
+  a command Home Assistant sends again while an uninstall runs installs the games once. Other games
+  wait for a running install job, and up to 10 minutes for anything else (then `done_with_errors`,
+  `job_running`). An install job of 0.4 still running during the update counts as running.
+- The library report runs once at the end of a job that installed or updated a game (before: after
+  every game), with a time limit of 5 minutes.
+- Updates of installed games also run when api.steamcmd.net does not answer (without the space
+  check); only a first install needs it. The cheap local checks now come before that web call.
+- A paused or queued update in Steam no longer counts as busy: a job starts it instead of skipping
+  it, it can be uninstalled, and it no longer keeps the PC from shutting down for good (the agent
+  counts it only while Steam wrote to its download folder within 15 minutes).
+- Uninstalling a game never leaves the Steam client closed, also when it exits late. The library
+  report after an uninstall runs once (started by the agent) instead of twice.
+- A `settings.psd1` that cannot be read is logged, and first installs are refused (`reason_code`
+  `settings_unreadable`) instead of going to the main Steam folder unnoticed. An `MqttPort` that is no
+  number now means 1883 and a log line instead of a stop of every script.
+- A log that cannot be written (locked by a reader such as `tail -f`, disk full) no longer ends the
+  agent or a job; all logs rotate at 1 MB.
+- Job states carry a `reason_code` on `error` and `skipped` (codes in PROTOCOL.md; the English
+  `reason` stays). `error` is always about one game. `updated` is UTC with offset now.
+- Agent: an error while collecting the state is logged and no longer drops the MQTT connection, a
+  command that fails (e.g. `launch` without a handler for `steam://`) is logged, and only a deliberate
+  exit ends the agent. Connection errors name their cause, a refused login is tried less and less
+  often (up to every 5 minutes), a repeated error is logged once, and errors at its start land in
+  `steam-agent.log`. A subscription the broker refuses is logged.
+- Agent: the last input is written independent of the PC's language settings. With e.g. Finnish
+  settings it was no valid time, so auto off and the idle prompt never acted. The same for the
+  history times.
+- Agent: a busy entry without `Processes` no longer sends the agent into an endless reconnect loop,
+  invalid plugin names are left out with a warning, a plugin command whose script is missing is
+  refused with a log line, and the entities of plugins removed from `plugins.psd1` disappear from
+  Home Assistant.
+- Agent: its time limits run in UTC, so the change to or from summer time no longer causes a
+  reconnect or an hour too much of "busy".
+- Agent: less work every 20 seconds (manifests read only when they changed, the default route looked
+  up every 5 minutes, the Steam registry key read once). A network rate that cannot be measured is
+  logged once, and `network_adapter` is empty meanwhile.
+- Library report: reads only the end of the history and the job logs, counts games removed by an
+  uninstall from Home Assistant as `ha` in the history, sorts by UTC, and logs why it stopped.
+- Setup: `-MqttHost` and `-InstallLibrary` change an existing `settings.psd1`, also with `-Update`;
+  the library must be one of the Steam client's libraries. `-New` offers the old values and keeps
+  the port. The hints name `Install.cmd -Update -...` (without `-Update` the whole setup runs again).
+- Uninstall: stops while a game is being installed or uninstalled, stops the agent before it clears
+  the retained topics (before, the agent's last will put "offline" back), also clears plugin
+  entities, and a broken `plugins.psd1` no longer stops it.
+- Autologon: with a Microsoft account, "only allow Windows Hello sign-in" is turned off only after
+  the password check, and on again if autologon cannot be set up.
+- The workflow *Validate* also checks the PC side: every script parses, `pc/` is ASCII only, the
+  `.cmd` files have CRLF.
+
 ## 0.4.0 – 2026-10-30
 
 Easier to start with: the integration's entities have a device of their own, games can be

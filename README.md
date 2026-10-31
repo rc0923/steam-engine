@@ -78,8 +78,8 @@ this repository; `Install.cmd` is the same as running in Windows PowerShell:
 powershell -ExecutionPolicy Bypass -File pc\setup\Install-SteamEngine.ps1
 ```
 
-Options of the setup (below) can be given to `Install.cmd` too, e.g. `Install.cmd -MqttLogin` in a
-command prompt. The setup asks for the MQTT broker address and login and tries the login with the
+Options of the setup (below) can be given to `Install.cmd` too, e.g. `Install.cmd -Update -MqttLogin`
+in a command prompt (without `-Update` it runs the whole setup again). The setup asks for the MQTT broker address and login and tries the login with the
 broker before it saves it (a wrong password or address is asked for again), lets you pick the Steam
 library for new games, asks whether to lock the screen after an automatic logon (see below) and
 creates the scheduled task "Steam Engine Agent" (the agent also sends the library every 30 minutes;
@@ -94,9 +94,19 @@ the network: use an MQTT user just for Steam Engine. To enter a new MQTT login l
 powershell -ExecutionPolicy Bypass -File pc\setup\Install-SteamEngine.ps1 -Update -MqttLogin
 ```
 
-To change the MQTT address or the library for new games later, edit
-`%LOCALAPPDATA%\SteamEngine\settings.psd1` or run the setup with `-New` (asks for everything again,
-the MQTT login too; `-MqttHost` and `-InstallLibrary` give the values without asking).
+To change the MQTT address or the library for new games later:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File pc\setup\Install-SteamEngine.ps1 -Update -MqttHost 192.168.1.10
+powershell -ExecutionPolicy Bypass -File pc\setup\Install-SteamEngine.ps1 -Update -InstallLibrary D:\SteamLibrary
+```
+
+The library must be one of the Steam client's libraries (add a new one in Steam under *Settings →
+Storage* first). The setup changes only that value in `%LOCALAPPDATA%\SteamEngine\settings.psd1`
+and keeps the old file as `.bak_<time>`. You can also edit the file (all keys are in
+[`pc/setup/settings.example.psd1`](pc/setup/settings.example.psd1)), or run the setup with `-New`,
+which asks for everything again, the MQTT login too. If the file cannot be read, the scripts say so
+in their logs and refuse first installs instead of putting them into the main Steam folder.
 
 Games are installed and updated by the Steam client itself: a first install writes a small
 `appmanifest_<appid>.acf` into the library for new games and restarts the client, an update is
@@ -105,10 +115,9 @@ and no Steam login is stored on the PC. The progress comes from the Steam log an
 client writes. While a game runs, a first install (and an update of that game) waits and starts by
 itself once the game is closed.
 
-SteamCMD is still there as a second method, but only when you choose it: run the setup with
-`-InstallMethod steamcmd` (it writes the setting, downloads SteamCMD and walks you through its first
-login with Steam Guard), or set `InstallMethod = 'steamcmd'` in `settings.psd1` and run the setup
-again. There is no automatic switch between the two methods.
+Install folder, name and size of a game come from api.steamcmd.net (a public web API, no SteamCMD
+on the PC). If it does not answer, an update of an installed game still runs (without the space
+check); only a first install fails. SteamCMD itself is no longer used since 0.5.
 
 After the agent's first start the device **Steam PC** appears in Home Assistant, and the Steam Engine
 integration reloads by itself to pick up the agent's entities. Until then *Settings → Repairs* says
@@ -146,23 +155,28 @@ of the same version: extract the new `SteamEngine-PC-<version>.zip` and double-c
 powershell -ExecutionPolicy Bypass -File pc\setup\Install-SteamEngine.ps1 -Update
 ```
 
-It only replaces changed scripts (the old ones stay as `.bak_<time>`) and restarts the agent. An
+It only replaces changed scripts (the old one stays as `.bak_<time>`, only the newest per script),
+removes what SteamCMD left in `jobs\` in versions before 0.5, and restarts the agent. At the end it
+shows what the agent warns about at its start (e.g. an entry of `plugins.psd1` it left out). An
 MQTT password still stored in plain text (by an older version, or written by hand as
 `password=...`) is encrypted on the way; copies of the old file (backups) still hold it in plain text,
 so give the MQTT user a new password if that matters to you. If the setup stops with an error, fix
 the cause and run the same command again.
 
-Coming from 0.2: the update switches the installer from SteamCMD to the Steam client (a
-`settings.psd1` of 0.2 has no `InstallMethod`) and removes the task "Steam Engine Library". To keep
-SteamCMD, add `-InstallMethod steamcmd`. See *Upgrading from 0.2.0* in [CHANGELOG.md](CHANGELOG.md),
-also for the way back.
+Coming from a version that used SteamCMD (0.2, or 0.3/0.4 with `InstallMethod = 'steamcmd'`): the
+Steam client installs the games now, so it has to sign in by itself when it starts. `InstallMethod`
+and `SteamCmdDir` in `settings.psd1` are ignored. The SteamCMD folder (`C:\SteamCMD` by default,
+with the Steam login SteamCMD stored) stays; delete it by hand. See *Upgrading* in
+[CHANGELOG.md](CHANGELOG.md).
 
 ### Uninstalling
 
 Double-click `Uninstall.cmd`: it shows what it would remove and asks before it does. The same
-without asking is `pc\setup\Uninstall-SteamEngine.ps1 -Yes`. It removes the PC side and the agent's
-entities in Home Assistant (without `-Yes` it only shows what it would do; games, SteamCMD and the
-Steam client stay, with `-SteamCmd` the SteamCMD folder goes too).
+without asking is `pc\setup\Uninstall-SteamEngine.ps1 -Yes`. It removes the scheduled tasks, stops
+the agent, removes the agent's entities (plugin entities too) in Home Assistant and deletes
+`%LOCALAPPDATA%\SteamEngine` (without `-Yes` it only shows what it would do). While a game is being
+installed or uninstalled it stops and asks you to run it again later. Games and the Steam client
+stay; a SteamCMD folder of an older version can be deleted by hand.
 Then remove the integration under *Settings → Devices & services*.
 
 ## Settings
@@ -408,7 +422,18 @@ The agent then offers a button "Run my_backup" (`button.steam_pc_run_my_backup`,
 `run:my_backup`, an optional argument goes to the script as `-Job`; command and argument are
 lower-cased, and the argument may only contain a-z, 0-9 and `_ . , = ; -`, otherwise the command is
 ignored) and a sensor "Busy my_backup" (`binary_sensor.steam_pc_busy_my_backup`) that is on while one
-of the processes runs. Give that sensor the label **PC busy**.
+of the processes runs (and `AfterSec` seconds longer). Give that sensor the label **PC busy**.
+
+Names may only contain letters, digits and `_`. A busy entry needs `Processes` (process names as in
+the Task Manager's details, `.exe` may be left out). The agent leaves out an entry that cannot work
+and says why in `agent\steam-agent.log` (the setup shows it at its end). When you remove a name from
+`plugins.psd1`, the agent removes its entity in Home Assistant at its next start.
+
+A plugin script may dot-source `%LOCALAPPDATA%\SteamEngine\mqtt_publish.ps1` to use the settings
+(`Get-SteamEngineConfig`), the MQTT login (`Get-MqttCredentials`), `Publish-MqttRetained`, a log that
+never throws (`Write-SteamEngineLog <file> <text>`) and the other helpers there. That file defines
+only names with `Steam` or `Mqtt` in them (plus `Get-AcfValue`, `Read-FileTail`,
+`Read-SharedTextFile`), so a plugin should not use such names for its own functions.
 
 ## Files on the PC
 
@@ -416,18 +441,20 @@ Everything lives in `%LOCALAPPDATA%\SteamEngine`:
 
 | Path | Content |
 |---|---|
-| `settings.psd1` | MQTT address, install method, install library, SteamCMD folder |
+| `settings.psd1` | MQTT address and port, library for new games (all keys: `pc/setup/settings.example.psd1`) |
 | `mqtt_credentials.txt` | MQTT user and password, the password encrypted for your Windows user (DPAPI); use an MQTT user just for this |
-| `agent\` | `steam-agent.ps1`, `plugins.psd1`, `steam-agent.log`, `lock-at-logon.ps1` and `lock-at-logon.log` (task "Steam Engine Lock", only with `-LockAtLogon on`), `task_backup\` (definitions of replaced or removed scheduled tasks) |
-| `jobs\` | `install.ps1`, `uninstall.ps1`, `steam_login.txt` (SteamCMD account name, method `steamcmd` only), `install.log`, `uninstall.log`, `pending_manifest_cleanup.txt` (manifests of failed first installs, removed by the next job) |
+| `agent\` | `steam-agent.ps1`, `plugins.psd1`, `announced_plugins.txt` (plugin entities announced to Home Assistant), `steam-agent.log`, `lock-at-logon.ps1` and `lock-at-logon.log` (task "Steam Engine Lock", only with `-LockAtLogon on`), `task_backup\` (definitions of replaced or removed scheduled tasks, the newest three per task) |
+| `jobs\` | `install.ps1`, `uninstall.ps1`, `install.log`, `uninstall.log`, `install.lock` (names the running install job; left behind by an interrupted one), `install_last.txt` (the games of the last job, so a command sent again does not run them twice), `install_final.json` (an end state of a job that could not be sent yet), `pending_manifest_cleanup.txt` (manifests of failed first installs, removed by the next job) |
 | `library\` | `report.ps1`, `history.jsonl` (update history), `history_state.json`, `library_cache.json` (last known data of games on a drive that is not there), `report.log` |
 
-The logs are the first place to look when something does not work.
+The logs are the first place to look when something does not work. They are UTF-8 and move to
+`<name>.log.old` at 1 MB.
 
 ## Development
 
 Every push runs the workflow *Validate*: hassfest, the HACS validation (once the repository is
-public) and the tests in `tests/`. To run the tests yourself (Python 3.14):
+public), the tests in `tests/`, and checks of the PC side (every `.ps1`/`.psd1` parses, `pc/` is
+ASCII only, the `.cmd` files have CRLF line endings). To run the tests yourself (Python 3.14):
 
 ```
 pip install -r requirements_test.txt

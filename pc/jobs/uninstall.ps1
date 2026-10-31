@@ -1,9 +1,10 @@
 param([Parameter(Mandatory = $true)][string]$AppId)
 # Uninstalls a Steam game from the libraries of the Steam client.
-# Without SteamCMD: its app_uninstall does not know the client's libraries ("Not installed").
 # Started by the Steam agent (command uninstall:<appid>). The result goes to Home Assistant over MQTT
-# (topic steam/uninstall, see PROTOCOL.md) with a reason code on errors; afterwards it sends the library at
-# once (report.ps1), so the game disappears from the lists in HA.
+# (topic steam/uninstall, see PROTOCOL.md) with a reason code on errors. The agent notices the removed
+# manifest in its next round and sends the library then (report.ps1).
+# One Steam job at a time: the job lock (mqtt_publish.ps1) is shared with install.ps1. The Steam
+# client is closed for the uninstall and always started again afterwards, also when it exits late.
 # ASCII only in this file (Windows PowerShell 5.1 reads .ps1 without BOM as ANSI).
 $ErrorActionPreference = 'Stop'
 
@@ -13,17 +14,21 @@ $mqttClientId = ($env:COMPUTERNAME.ToLower() + '-steam-uninstall')
 $mqttTopic    = 'steam/uninstall'
 $seRoot = Join-Path $env:LOCALAPPDATA 'SteamEngine'
 $mqttCredFile = Join-Path $seRoot 'mqtt_credentials.txt'
-$reportScript = Join-Path $seRoot 'library\report.ps1'
-. (Join-Path $seRoot 'mqtt_publish.ps1')
+# Waiting for the job lock while another uninstall runs (an install job is answered at once)
+$jobLockWaitSec = 180
+
+try {
+    . (Join-Path $seRoot 'mqtt_publish.ps1')
+} catch {
+    # Without the shared library there is no log helper and no MQTT: one plain line, then stop
+    try { [System.IO.File]::AppendAllText($logFile, ([DateTime]::Now.ToString('yyyy-MM-dd HH:mm:ss', [System.Globalization.CultureInfo]::InvariantCulture) + "  Stopped: mqtt_publish.ps1 not loaded: $($_.Exception.Message)`r`n")) } catch { }
+    exit 1
+}
 $seCfg    = Get-SteamEngineConfig
 $mqttHost = $seCfg.MqttHost
 $mqttPort = $seCfg.MqttPort
-# Only real "active right now" bits (like install.ps1 and steam-agent.ps1)
-$steamBusyBits = 231168
 
-function Write-Log($message) {
-    "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')  $message" | Add-Content -Path $logFile
-}
+function Write-Log([string]$message) { Write-SteamEngineLog $logFile $message }
 
 function Send-Result($result, $name, $reason, $freeGb) {
     try {
@@ -42,109 +47,127 @@ function Send-Result($result, $name, $reason, $freeGb) {
 }
 
 # Reason codes (texts in HA): invalid_appid, job_running, not_installed, drive_unavailable,
-# library_unreadable, steam_busy, unexpected_folder, game_running, steam_did_not_exit, delete_failed
+# library_unreadable, steam_busy, unexpected_folder, game_running, steam_did_not_exit, delete_failed,
+# unexpected_error
 function Stop-With($code, $name, $detail) {
     Write-Log "ERROR: appid=$AppId - $code$(if ($detail) { " ($detail)" })"
     Send-Result 'error' $name $code $null
     exit 1
 }
 
-function Get-SteamRoot {
-    $reg = Get-ItemProperty 'HKCU:\Software\Valve\Steam' -ErrorAction SilentlyContinue
-    if ($reg -and $reg.SteamPath) { return ($reg.SteamPath -replace '/', '\') }
-    return 'C:\Program Files (x86)\Steam'
-}
-
-
 if ($AppId -notmatch '^\d+$') { Stop-With 'invalid_appid' $null }
 Write-Log "Uninstall requested: appid=$AppId"
+if ($seCfg.ConfigProblem) { Write-Log "Warning: $($seCfg.ConfigProblem)." }
 
-if (Test-Path $installLock) {
-    $lockPid = (Get-Content $installLock -Raw -ErrorAction SilentlyContinue).Trim()
-    if ($lockPid -match '^\d+$' -and (Get-Process -Id ([int]$lockPid) -ErrorAction SilentlyContinue)) {
-        Stop-With 'job_running' $null
-    }
+$jobLock = Enter-SteamEngineJobLock 0
+if (-not $jobLock) {
+    $holder = Read-SteamInstallMarker $installLock
+    if ($holder.Running) { Stop-With 'job_running' $null "install job, PID $($holder.Pid)" }
+    Write-Log 'Waiting for another uninstall to end.'
+    $jobLock = Enter-SteamEngineJobLock ($jobLockWaitSec * 1000)
+    if (-not $jobLock) { Stop-With 'job_running' $null "another job still runs after $jobLockWaitSec s" }
+}
+# An install job of 0.4 does not take the job lock, only install.lock (only right after an update)
+$holder = Read-SteamInstallMarker $installLock
+if ($holder.Running) {
+    Exit-SteamEngineJobLock $jobLock
+    Stop-With 'job_running' $null "install job of an older version, PID $($holder.Pid)"
 }
 
-$steamRoot = Get-SteamRoot
-$manifest = $null
-# Get-SteamLibraryInfo (mqtt_publish.ps1): libraries without duplicates, Ready = drive there.
-# Path.Combine and -LiteralPath: Join-Path throws for a missing drive, [ ] would be a wildcard.
-try { $libInfos = @(Get-SteamLibraryInfo $steamRoot) } catch { Stop-With 'library_unreadable' $null $_.Exception.Message }
-foreach ($li in $libInfos) {
-    if (-not $li.Ready) { continue }
-    $p = [System.IO.Path]::Combine($li.Path, 'steamapps', ("appmanifest_{0}.acf" -f $AppId))
-    if (Test-Path -LiteralPath $p) { $manifest = $p; $libRoot = $li.Path; break }
-}
-if (-not $manifest) {
-    $offline = @($libInfos | Where-Object { -not $_.DriveReady -and $_.AppIds.Contains([string]$AppId) })
-    if ($offline.Count -gt 0) { Stop-With 'drive_unavailable' $null $offline[0].Path }
-    Stop-With 'not_installed' $null
-}
-
-# UTF-8: Steam writes the manifest without BOM (name and installdir can have non-ASCII characters)
-$c = Get-Content -LiteralPath $manifest -Raw -Encoding UTF8
-$name       = if ($c -match '"name"\s+"([^"]*)"') { $matches[1] } else { $AppId }
-$installDir = if ($c -match '"installdir"\s+"([^"]*)"') { $matches[1] } else { '' }
-$flags      = if ($c -match '"StateFlags"\s+"(\d+)"') { [int64]$matches[1] } else { 0 }
-$sizeGb     = if ($c -match '"SizeOnDisk"\s+"(\d+)"') { [math]::Round([int64]$matches[1] / 1GB, 1) } else { $null }
-
-if (($flags -band $steamBusyBits) -ne 0) { Stop-With 'steam_busy' $name "StateFlags=$flags" }
-# installdir comes from the manifest; only a plain folder name may be deleted
-if ([string]::IsNullOrWhiteSpace($installDir) -or $installDir -match '[\\/:]' -or $installDir -match '^\.+$') {
-    Stop-With 'unexpected_folder' $name "'$installDir'"
-}
-$apps    = [System.IO.Path]::Combine($libRoot, 'steamapps')
-$gameDir = [System.IO.Path]::Combine($apps, 'common', $installDir)
-
-$reg = Get-ItemProperty 'HKCU:\Software\Valve\Steam' -ErrorAction SilentlyContinue
-if ($reg -and [int]$reg.RunningAppID -ne 0) {
-    Stop-With 'game_running' $name "appid=$($reg.RunningAppID)"
-}
-
-# Stop the Steam client, otherwise it keeps the game as installed in memory. Start it again afterwards.
-$exe = if ($reg -and $reg.SteamExe) { $reg.SteamExe -replace '/', '\' } else { Join-Path $steamRoot 'steam.exe' }
-$steamWasRunning = [bool](Get-Process steam -ErrorAction SilentlyContinue)
-if ($steamWasRunning) {
-    Write-Log 'Stopping the Steam client.'
-    Start-Process -FilePath $exe -ArgumentList '-shutdown'
-    for ($w = 0; $w -lt 60 -and (Get-Process steam -ErrorAction SilentlyContinue); $w++) { Start-Sleep -Seconds 1 }
-    if (Get-Process steam -ErrorAction SilentlyContinue) { Stop-With 'steam_did_not_exit' $name 'within 60 s' }
-    Start-Sleep -Seconds 3
-}
-
-$failure = $null
+$exitCode = 1
+$name = $null
+# Set once this script asked the Steam client to exit: then it is started again at the end
+$steamStopped = $false
 try {
-    # Game files first, then the manifest: if something stays behind, Steam does not see the game as gone
-    # -LiteralPath: with [ ] in the path, Test-Path would miss the folder and only the manifest would go
-    if (Test-Path -LiteralPath $gameDir) { Remove-Item -LiteralPath $gameDir -Recurse -Force }
-    Remove-Item -LiteralPath $manifest -Force
-    foreach ($rest in @(
-            [System.IO.Path]::Combine($apps, 'downloading', $AppId),
-            [System.IO.Path]::Combine($apps, 'shadercache', $AppId),
-            [System.IO.Path]::Combine($apps, 'workshop', 'content', $AppId),
-            [System.IO.Path]::Combine($apps, 'workshop', "appworkshop_$AppId.acf"))) {
-        if (Test-Path -LiteralPath $rest) { Remove-Item -LiteralPath $rest -Recurse -Force -ErrorAction SilentlyContinue }
+    # Get-SteamLibraryInfo (mqtt_publish.ps1): libraries without duplicates, Ready = drive there.
+    $libInfos = $null
+    try { $libInfos = @(Get-SteamLibraryInfo $seCfg.SteamRoot) } catch { Stop-With 'library_unreadable' $null $_.Exception.Message }
+    $where = Find-SteamGameLibrary $libInfos $AppId
+    if (-not $where.Manifest) {
+        if ($where.OfflineLibrary) { Stop-With 'drive_unavailable' $null $where.OfflineLibrary }
+        Stop-With 'not_installed' $null
     }
+    $manifest = $where.Manifest
+    $libRoot = $where.Library
+
+    # UTF-8: Steam writes the manifest without BOM (name and installdir can have non-ASCII characters)
+    $c = Read-SharedTextFile $manifest
+    if (-not $c) { Stop-With 'not_installed' $null 'manifest not readable' }
+    $name       = Get-AcfValue -Key 'name' -Text $c
+    if (-not $name) { $name = $AppId }
+    $installDir = [string](Get-AcfValue -Key 'installdir' -Text $c)
+    $flagsText  = Get-AcfValue -Key 'StateFlags' -Text $c
+    $flags      = if ($flagsText -match '^\d+$') { [int64]$flagsText } else { [int64]0 }
+    $sizeText   = Get-AcfValue -Key 'SizeOnDisk' -Text $c
+    $sizeGb     = if ($sizeText -match '^\d+$') { [math]::Round([int64]$sizeText / 1GB, 1) } else { $null }
+
+    # Steam works on the game right now (download, check, its own uninstall)
+    if (($flags -band ($SteamAppState.Active -bor $SteamAppState.Uninstalling)) -ne 0) { Stop-With 'steam_busy' $name "StateFlags=$flags" }
+    # installdir comes from the manifest; only a plain folder name may be deleted
+    if ([string]::IsNullOrWhiteSpace($installDir) -or $installDir -match '[\\/:]' -or $installDir -match '^\.+$') {
+        Stop-With 'unexpected_folder' $name "'$installDir'"
+    }
+    $apps    = [System.IO.Path]::Combine($libRoot, 'steamapps')
+    $gameDir = [System.IO.Path]::Combine($apps, 'common', $installDir)
+
+    $running = Get-SteamRunningAppId
+    if ($running -ne 0) { Stop-With 'game_running' $name "appid=$running" }
+
+    # Stop the Steam client, otherwise it keeps the game as installed in memory (started again below)
+    if (Test-SteamClientRunning) {
+        Write-Log 'Stopping the Steam client.'
+        $steamStopped = $true
+        if (-not (Stop-SteamClient 90)) {
+            Write-Log 'The Steam client did not exit within 90 s, waiting 60 s more.'
+            if (-not (Wait-SteamClientExit 60)) { Stop-With 'steam_did_not_exit' $name 'within 150 s' }
+        }
+        Start-Sleep -Seconds 3
+    }
+
+    $failure = $null
+    try {
+        # Game files first, then the manifest: if something stays behind, Steam does not see the game as gone
+        # -LiteralPath: with [ ] in the path, Test-Path would miss the folder and only the manifest would go
+        if (Test-Path -LiteralPath $gameDir) { Remove-Item -LiteralPath $gameDir -Recurse -Force }
+        Remove-Item -LiteralPath $manifest -Force
+        foreach ($rest in @(
+                [System.IO.Path]::Combine($apps, 'downloading', $AppId),
+                [System.IO.Path]::Combine($apps, 'shadercache', $AppId),
+                [System.IO.Path]::Combine($apps, 'workshop', 'content', $AppId),
+                [System.IO.Path]::Combine($apps, 'workshop', "appworkshop_$AppId.acf"))) {
+            if (Test-Path -LiteralPath $rest) { Remove-Item -LiteralPath $rest -Recurse -Force -ErrorAction SilentlyContinue }
+        }
+    } catch {
+        $failure = $_.Exception.Message
+    }
+
+    $freeGb = $null
+    try { $freeGb = [math]::Round(([System.IO.DriveInfo]::new([System.IO.Path]::GetPathRoot($libRoot))).AvailableFreeSpace / 1GB, 1) } catch { }
+
+    if ($failure) {
+        Stop-With 'delete_failed' $name $failure
+    }
+    Write-Log "OK: appid=$AppId ($name) uninstalled from $gameDir (about $sizeGb GB), free on the drive: $freeGb GB."
+    Send-Result 'ok' $name $null $freeGb
+    $exitCode = 0
 } catch {
-    $failure = $_.Exception.Message
+    # Not one of the expected errors above: HA still gets an answer
+    $msg = $_.Exception.Message
+    Write-Log "ERROR: appid=$AppId - unexpected_error ($msg)"
+    Send-Result 'error' $name 'unexpected_error' $null
+} finally {
+    if ($steamStopped) {
+        # Also when it exited only late: the Steam client must not stay closed
+        try {
+            if (Start-SteamClient -WaitExitSec 60) {
+                Write-Log 'Steam client started again.'
+            } else {
+                Write-Log 'Warning: the Steam client did not exit, it keeps running.'
+            }
+        } catch {
+            Write-Log "Warning: the Steam client could not be started again: $($_.Exception.Message)"
+        }
+    }
+    Exit-SteamEngineJobLock $jobLock
 }
-
-if ($steamWasRunning) {
-    Start-Process -FilePath $exe -ArgumentList '-silent'
-    Write-Log 'Steam client started again.'
-}
-
-$freeGb = $null
-try { $freeGb = [math]::Round((Get-PSDrive ($libRoot.Substring(0, 1))).Free / 1GB, 1) } catch { }
-
-if ($failure) {
-    Stop-With 'delete_failed' $name $failure
-}
-Write-Log "OK: appid=$AppId ($name) uninstalled from $gameDir (about $sizeGb GB), free on the drive: $freeGb GB."
-Send-Result 'ok' $name $null $freeGb
-# Send the library at once; otherwise the agent notices the missing manifest only in its next round
-if (Test-Path $reportScript) {
-    try { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $reportScript } catch { Write-Log "Warning: library report failed: $_" }
-}
-exit 0
+exit $exitCode

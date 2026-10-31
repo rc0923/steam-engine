@@ -1,17 +1,13 @@
-# Local settings of Steam Engine on the Windows PC.
-# Live: %LOCALAPPDATA%\SteamEngine\settings.psd1 (created by Install-SteamEngine.ps1).
-# A missing value takes the default from Get-SteamEngineConfig (mqtt_publish.ps1).
+# Local settings of Steam Engine on the Windows PC: all keys with their defaults.
+# Live: %LOCALAPPDATA%\SteamEngine\settings.psd1 (created by Install-SteamEngine.ps1; -MqttHost and
+# -InstallLibrary change it, with -Update too). A missing value takes the default from
+# Get-SteamEngineConfig (mqtt_publish.ps1). The keys InstallMethod and SteamCmdDir of versions before
+# 0.5 are ignored (SteamCMD is no longer used).
 @{
     # Address of the MQTT broker (Mosquitto in Home Assistant)
     MqttHost       = 'homeassistant.local'
     MqttPort       = 1883
-    # How games are installed and updated:
-    #   'client'   the Steam client itself (default, no SteamCMD and no stored login needed)
-    #   'steamcmd' SteamCMD with the login in jobs\steam_login.txt (only when chosen: set here, or run
-    #              Install-SteamEngine.ps1 -InstallMethod steamcmd; no automatic switch between the two)
-    InstallMethod  = 'client'
-    # Folder with steamcmd.exe (only for InstallMethod 'steamcmd')
-    SteamCmdDir    = 'C:\SteamCMD'
-    # Steam library for first installs; empty = the main Steam folder
+    # Steam library for first installs (one of the Steam client's libraries); empty = the main Steam
+    # folder. Updates stay in the library a game is in.
     InstallLibrary = ''
 }
