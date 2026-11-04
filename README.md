@@ -241,6 +241,13 @@ Devices & services → Devices → Steam Engine*) shows all of them, so you can 
 without any dashboard; its Press button does not ask before it uninstalls, the dashboard example
 below does.
 
+Entity IDs can be renamed. A custom card or script that needs the current ones gets them from the
+WebSocket command `steam_engine/entities`: `{"entities": {"<key>": "<entity ID>"}, "agent": {...}}`,
+the keys being those of the unique IDs (`pc`, `updates`, `not_installed`, `download_progress`,
+`current_game`, ...) and, for the agent, `library`, `install_status`, `history`, `agent_online`,
+`steam_downloading`, `steam_running`, `game_running`, `last_input`, `network`, `shutdown_button` and
+`library_free`.
+
 From the agent on the PC (device "Steam PC"; these are the entity IDs of a new install, entities
 that already exist keep theirs):
 

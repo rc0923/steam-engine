@@ -8,7 +8,7 @@ queue, automatic updates), steam_owned.py (owned games and new purchases), steam
 (pushes), game_choice.py with select.py, button.py and switch.py (pick a game to install, uninstall,
 start or update automatically) and issues.py (hints under Repairs). parts.py has what they share.
 All settings are on one options page; steam_account.py checks the Steam key and account there,
-with the Steam Web API requests of steam_api.py.
+with the Steam Web API requests of steam_api.py. websocket.py answers the dashboard card.
 """
 
 from __future__ import annotations
@@ -28,6 +28,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.storage import Store
+from homeassistant.helpers.typing import ConfigType
 
 from .agent_entities import (
     AgentEntities,
@@ -49,6 +50,7 @@ from .steam_notify import SteamNotify
 from .steam_owned import SteamOwned
 from .steam_progress import SteamProgress
 from .steam_updates import SteamUpdates
+from .websocket import async_register_websocket
 
 PLATFORMS = [Platform.BINARY_SENSOR, Platform.BUTTON, Platform.SELECT, Platform.SENSOR, Platform.SWITCH]
 
@@ -106,6 +108,13 @@ class SteamEngineData:
 
 
 type SteamEngineConfigEntry = ConfigEntry[SteamEngineData]
+
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    async_register_websocket(hass)
+    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: SteamEngineConfigEntry) -> bool:

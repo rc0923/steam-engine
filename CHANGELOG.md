@@ -117,6 +117,9 @@ job the PC never finished, and a wake flag that is reset without the optional "P
   profile is private (Steam sends that now and then for a public profile too). The check in the
   settings and the owned games use the same request now.
 - The settings page no longer says "You can change them later under Configure" while you are there.
+- New WebSocket command `steam_engine/entities` for dashboard cards: the current entity IDs of the
+  integration's entities (by the key of their unique ID) and of the agent's, so a card keeps working
+  after entities were renamed.
 - The workflow *Release package* runs all checks of *Validate* first and packs only if they pass;
   *Validate* also compares `strings.json` with `translations/en.json` and the keys and placeholders of
   `translations/de.json`.

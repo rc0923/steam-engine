@@ -1,0 +1,54 @@
+"""WebSocket commands for the frontend (the dashboard card).
+
+steam_engine/entities: the current entity IDs of this integration's entities and of the agent's.
+Entity IDs can be renamed by the user, so a card cannot rely on the default ones; this answers
+from the entity registry by unique ID (the same lookup the logic uses). Keys of "entities" are the
+keys of the unique IDs (<entry_id>_<key>, frozen), keys of "agent" the fields of AgentEntities plus
+library_free. The states themselves the card reads from hass.states as usual.
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict
+from typing import Any
+
+import voluptuous as vol
+
+from homeassistant.components import websocket_api
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
+
+from .agent_entities import PLATFORM as AGENT_PLATFORM
+from .const import DOMAIN
+
+# Agent entities the card reads besides those of AgentEntities (the logic does not need them)
+CARD_AGENT_UNIQUE_IDS: dict[str, tuple[str, str]] = {
+    "library_free": ("steam_agent_bibliothek_frei", "sensor.steam_pc_library_free"),
+}
+
+
+@callback
+def async_register_websocket(hass: HomeAssistant) -> None:
+    websocket_api.async_register_command(hass, ws_entities)
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/entities"})
+@callback
+def ws_entities(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    entries = hass.config_entries.async_loaded_entries(DOMAIN)
+    if not entries:
+        connection.send_error(msg["id"], "not_loaded", "Steam Engine is not set up")
+        return
+    entry = entries[0]
+    registry = er.async_get(hass)
+    prefix = f"{entry.entry_id}_"
+    own = {
+        item.unique_id.removeprefix(prefix): item.entity_id
+        for item in er.async_entries_for_config_entry(registry, entry.entry_id)
+        if item.unique_id.startswith(prefix)
+    }
+    agent = asdict(entry.runtime_data.agent)
+    for key, (unique_id, default_entity_id) in CARD_AGENT_UNIQUE_IDS.items():
+        domain = default_entity_id.split(".", 1)[0]
+        agent[key] = registry.async_get_entity_id(domain, AGENT_PLATFORM, unique_id) or default_entity_id
+    connection.send_result(msg["id"], {"entities": own, "agent": agent})

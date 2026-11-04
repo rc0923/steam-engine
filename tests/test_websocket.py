@@ -1,0 +1,57 @@
+"""The WebSocket command steam_engine/entities: the current entity IDs for the dashboard card."""
+
+from __future__ import annotations
+
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
+from homeassistant.setup import async_setup_component
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.typing import WebSocketGenerator
+
+from custom_components.steam_engine.const import (
+    DOMAIN,
+    ENTITY_INSTALLED_GAME,
+    ENTITY_PC,
+    UPDATES_SENSOR_ENTITY_ID,
+    merged_options,
+)
+
+
+async def _entities(hass_ws_client: WebSocketGenerator, hass: HomeAssistant) -> dict:
+    client = await hass_ws_client(hass)
+    await client.send_json_auto_id({"type": "steam_engine/entities"})
+    return await client.receive_json()
+
+
+async def test_entities_by_unique_id(hass: HomeAssistant, hass_ws_client: WebSocketGenerator) -> None:
+    entry = MockConfigEntry(domain=DOMAIN, data={}, options=merged_options({}))
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    msg = await _entities(hass_ws_client, hass)
+    assert msg["success"]
+    own, agent = msg["result"]["entities"], msg["result"]["agent"]
+    assert len(own) == 19
+    assert own["pc"] == ENTITY_PC
+    assert own["updates"] == UPDATES_SENSOR_ENTITY_ID
+    assert own["installed_game"] == ENTITY_INSTALLED_GAME
+    # The agent has not reported: its default entity IDs
+    assert agent["library"] == "sensor.steam_pc_library"
+    assert agent["library_free"] == "sensor.steam_pc_library_free"
+
+    # A renamed entity is answered with its new entity ID
+    er.async_get(hass).async_update_entity(UPDATES_SENSOR_ENTITY_ID, new_entity_id="sensor.my_updates")
+    await hass.async_block_till_done()
+    msg = await _entities(hass_ws_client, hass)
+    assert msg["result"]["entities"]["updates"] == "sensor.my_updates"
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+
+async def test_error_without_entry(hass: HomeAssistant, hass_ws_client: WebSocketGenerator) -> None:
+    assert await async_setup_component(hass, DOMAIN, {})
+    msg = await _entities(hass_ws_client, hass)
+    assert not msg["success"]
+    assert msg["error"]["code"] == "not_loaded"
