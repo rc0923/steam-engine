@@ -99,7 +99,7 @@
     "step": {
       "init": {
         "title": "Steam Engine",
-        "description": "Alle Einstellungen der Steam Engine. Später jederzeit unter Konfigurieren änderbar.",
+        "description": "Alle Einstellungen der Steam Engine. Änderungen gelten nach dem Absenden, die Integration lädt dabei neu.",
         "sections": {
           "pc": {
             "name": "PC",

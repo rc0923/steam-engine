@@ -18,7 +18,7 @@ from homeassistant.helpers.event import async_track_state_change_event
 
 from .agent_entities import AgentEntities, library_games
 from .const import ENTITY_GAME_TO_INSTALL, ENTITY_INSTALLED_GAME
-from .game_choice import PICK_INSTALL, PICK_UNINSTALL, GameChoice
+from .game_choice import PICK_INSTALL, PICK_INSTALLED, GameChoice
 from .steam_owned import SteamOwned
 
 
@@ -105,7 +105,7 @@ class InstalledGameSelect(_GameSelect):
     """Installed games (the agent's library sensor)."""
 
     def __init__(self, entry: ConfigEntry, choice: GameChoice, agent: AgentEntities) -> None:
-        super().__init__(entry, choice, PICK_UNINSTALL, ENTITY_INSTALLED_GAME, "mdi:gamepad-variant-outline")
+        super().__init__(entry, choice, PICK_INSTALLED, ENTITY_INSTALLED_GAME, "mdi:gamepad-variant-outline")
         self._agent = agent
 
     async def async_added_to_hass(self) -> None:

@@ -13,7 +13,12 @@ permissions:
   contents: write
 
 jobs:
+  validate:
+    # The same checks as on every push (hassfest, translations, tests, PC side); no package without them
+    uses: ./.github/workflows/validate.yml
+
   package:
+    needs: validate
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

@@ -20,7 +20,7 @@ from .const import (
     ENTITY_PC,
     ENTITY_WOKEN_BY_AUTOMATION,
 )
-from .game_choice import PICK_UNINSTALL, GameChoice
+from .game_choice import PICK_INSTALLED, GameChoice
 from .pc_power import PcPower
 from .steam_jobs import SteamJobs
 
@@ -136,17 +136,17 @@ class AutoUpdatePickedSwitch(SwitchEntity):
 
     @callback
     def _on_update(self) -> None:
-        picked = self._choice.get(PICK_UNINSTALL)
+        picked = self._choice.get(PICK_INSTALLED)
         is_on = picked is not None and picked in self._jobs.auto_update
         if is_on != self._attr_is_on:
             self._attr_is_on = is_on
             self.async_write_ha_state()
 
     async def _set(self, enabled: bool) -> None:
-        picked = self._choice.get(PICK_UNINSTALL)
+        picked = self._choice.get(PICK_INSTALLED)
         if picked is None:
             raise ServiceValidationError(translation_domain=DOMAIN, translation_key="no_game_picked")
-        self._choice.set(PICK_UNINSTALL, picked)
+        self._choice.set(PICK_INSTALLED, picked)
         await self._jobs.async_set_auto_update(picked, enabled)
 
     async def async_turn_on(self, **kwargs: Any) -> None:

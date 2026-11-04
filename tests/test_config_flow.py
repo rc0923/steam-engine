@@ -22,7 +22,7 @@ from custom_components.steam_engine.const import (
     SECTION_STEAM,
     merged_options,
 )
-from custom_components.steam_engine.steam_owned import OWNED_URL
+from custom_components.steam_engine.steam_api import OWNED_URL
 
 STEAM_ID = "76561198000000001"
 OWNED_OK = {"response": {"game_count": 1, "games": [{"appid": 10}]}}

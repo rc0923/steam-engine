@@ -1,5 +1,6 @@
-"""The set-up integration: picking a game, the buttons, auto update of the picked game, the hint
-under Repairs while the PC side has not reported. Nothing here waits for the PC (no job is started)."""
+"""The set-up integration: its entities on the device, picking a game, the buttons, auto update of
+the picked game, the start time of the current game over a restart, the hint under Repairs while the
+PC side has not reported. Nothing here waits for the PC (no job is started)."""
 
 from __future__ import annotations
 
@@ -8,15 +9,21 @@ from datetime import timedelta
 import pytest
 
 from homeassistant.const import ATTR_ENTITY_ID
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, State
 from homeassistant.exceptions import ServiceValidationError
-from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers import entity_registry as er, issue_registry as ir
 from homeassistant.util import dt as dt_util
-from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_fire_time_changed,
+    mock_restore_cache,
+)
 
+from custom_components.steam_engine import const
 from custom_components.steam_engine.const import (
     DOMAIN,
     ENTITY_AUTO_UPDATE_PICKED,
+    ENTITY_CURRENT_GAME,
     ENTITY_GAME_TO_INSTALL,
     ENTITY_INSTALLED_GAME,
     ENTITY_INSTALL_GAME,
@@ -36,13 +43,18 @@ GAMES = [
 ]
 
 
-@pytest.fixture
-async def entry(hass: HomeAssistant) -> MockConfigEntry:
+async def _setup(hass: HomeAssistant) -> MockConfigEntry:
     hass.states.async_set(LIBRARY, str(len(GAMES)), {"games": GAMES})
     entry = MockConfigEntry(domain=DOMAIN, data={}, options=merged_options({}))
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
+    return entry
+
+
+@pytest.fixture
+async def entry(hass: HomeAssistant) -> MockConfigEntry:
+    entry = await _setup(hass)
     yield entry
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
@@ -55,15 +67,21 @@ async def _pick(hass: HomeAssistant, entity_id: str, option: str) -> None:
 
 
 async def test_entities_on_the_device(hass: HomeAssistant, entry: MockConfigEntry) -> None:
-    for entity_id in (
-        ENTITY_GAME_TO_INSTALL,
-        ENTITY_INSTALLED_GAME,
-        ENTITY_INSTALL_GAME,
-        ENTITY_UNINSTALL_GAME,
-        ENTITY_LAUNCH_GAME,
-        ENTITY_AUTO_UPDATE_PICKED,
-    ):
+    # Every entity ID in const.py exists, belongs to this entry and sits on the one device
+    entity_ids = [
+        value
+        for name, value in vars(const).items()
+        if isinstance(value, str) and (name.startswith("ENTITY_") or name.endswith("_ENTITY_ID"))
+    ]
+    assert len(entity_ids) == 19
+    registry = er.async_get(hass)
+    devices = set()
+    for entity_id in entity_ids:
         assert hass.states.get(entity_id) is not None, entity_id
+        entity = registry.async_get(entity_id)
+        assert entity is not None and entity.config_entry_id == entry.entry_id, entity_id
+        devices.add(entity.device_id)
+    assert len(devices) == 1 and None not in devices
 
 
 async def test_installed_game_options(hass: HomeAssistant, entry: MockConfigEntry) -> None:
@@ -136,3 +154,32 @@ async def test_pick_ends_when_the_game_leaves_the_list(hass: HomeAssistant, entr
 async def test_hint_while_the_pc_side_has_not_reported(hass: HomeAssistant, entry: MockConfigEntry) -> None:
     # No agent entity in the entity registry: the PC side has not reported yet
     assert ir.async_get(hass).async_get_issue(DOMAIN, "agent_missing") is not None
+
+
+def _started(hass: HomeAssistant) -> object:
+    return dt_util.parse_datetime(hass.states.get(ENTITY_CURRENT_GAME).attributes["started"])
+
+
+async def test_current_game_keeps_its_start_over_a_restart(hass: HomeAssistant) -> None:
+    started = dt_util.utcnow() - timedelta(hours=2)
+    mock_restore_cache(hass, [State(ENTITY_CURRENT_GAME, "Beta", {"appid": "10", "started": started.isoformat()})])
+    entry = await _setup(hass)
+    # The agent reports after the sensor is back: the same game still runs
+    hass.states.async_set(GAME_RUNNING, "on", {"appid": "10"})
+    await hass.async_block_till_done()
+    assert hass.states.get(ENTITY_CURRENT_GAME).state == "Beta"
+    assert _started(hass) == started
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_current_game_forgets_the_start_once_the_game_ended(hass: HomeAssistant) -> None:
+    started = dt_util.utcnow() - timedelta(days=3)
+    mock_restore_cache(hass, [State(ENTITY_CURRENT_GAME, "Beta", {"appid": "10", "started": started.isoformat()})])
+    entry = await _setup(hass)
+    hass.states.async_set(GAME_RUNNING, "off")
+    await hass.async_block_till_done()
+    # Days later the same game starts again: a new start time, not the one from before the restart
+    hass.states.async_set(GAME_RUNNING, "on", {"appid": "10"})
+    await hass.async_block_till_done()
+    assert _started(hass) > dt_util.utcnow() - timedelta(minutes=1)
+    assert await hass.config_entries.async_unload(entry.entry_id)

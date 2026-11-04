@@ -99,7 +99,7 @@
     "step": {
       "init": {
         "title": "Steam Engine",
-        "description": "All Steam Engine settings. You can change them later under Configure.",
+        "description": "All Steam Engine settings. Changes apply when you submit; the integration reloads.",
         "sections": {
           "pc": {
             "name": "PC",

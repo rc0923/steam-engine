@@ -17,7 +17,7 @@ from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import DOMAIN, ENTITY_INSTALL_GAME, ENTITY_LAUNCH_GAME, ENTITY_UNINSTALL_GAME
-from .game_choice import PICK_INSTALL, PICK_UNINSTALL
+from .game_choice import PICK_INSTALL, PICK_INSTALLED
 from .parts import start_task
 from .steam_jobs import SteamJobs
 
@@ -38,11 +38,11 @@ async def async_setup_entry(
                 lambda jobs, appid: jobs.async_install([appid]),
             ),
             GameButton(
-                entry, data, "uninstall_game", PICK_UNINSTALL, ENTITY_UNINSTALL_GAME, "mdi:trash-can-outline",
+                entry, data, "uninstall_game", PICK_INSTALLED, ENTITY_UNINSTALL_GAME, "mdi:trash-can-outline",
                 lambda jobs, appid: jobs.async_uninstall(appid),
             ),
             GameButton(
-                entry, data, "launch_game", PICK_UNINSTALL, ENTITY_LAUNCH_GAME, "mdi:play",
+                entry, data, "launch_game", PICK_INSTALLED, ENTITY_LAUNCH_GAME, "mdi:play",
                 lambda jobs, appid: jobs.async_launch(appid),
             ),
         ]

@@ -42,8 +42,9 @@ job the PC never finished, and a wake flag that is reset without the optional "P
      switching it off while Steam works or a plugin keeps the PC busy is an error that names the
      reason (the push still comes). Switching it on while the PC is on does nothing (before, it
      pressed the wake entity again).
-   - The push about new updates has its own tag `steam_engine_updates` (before `steam_engine_progress`),
-     so a running job's progress no longer replaces it; it goes away once those updates are done.
+   - The push about new updates no longer comes while a job runs (its progress replaced it at once):
+     it waits for the end of the job and then lists the updates still open. Its tag stays
+     `steam_engine_progress`.
    - `steam_engine.install` answers `reason: already_queued` for games the running job or the queue
      has already.
    - Removing the integration also deletes its lists (`.storage/steam_engine.lists`).
@@ -110,6 +111,15 @@ job the PC never finished, and a wake flag that is reset without the optional "P
   logic reads them directly instead of through their states. Newly labelled "PC busy" entities count
   at once (no 30 s poll).
 - The games of a job keep the order in which they were asked for (before, sorted by app ID).
+- "Current game" no longer shows a start time from before a restart of Home Assistant when that game
+  is started again later (the time is kept only while the game still runs).
+- The account check in the settings asks Steam once more after an empty answer before it says the
+  profile is private (Steam sends that now and then for a public profile too). The check in the
+  settings and the owned games use the same request now.
+- The settings page no longer says "You can change them later under Configure" while you are there.
+- The workflow *Release package* runs all checks of *Validate* first and packs only if they pass;
+  *Validate* also compares `strings.json` with `translations/en.json` and the keys and placeholders of
+  `translations/de.json`.
 
 ### Changes (PC side)
 

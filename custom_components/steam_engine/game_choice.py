@@ -16,7 +16,7 @@ from homeassistant.helpers.event import async_call_later
 
 # Keys of the two picks, also the keys (translation, unique ID) of the selects
 PICK_INSTALL = "game_to_install"
-PICK_UNINSTALL = "installed_game"
+PICK_INSTALLED = "installed_game"
 PICK_TIMEOUT = timedelta(minutes=10)
 
 
@@ -25,7 +25,7 @@ class GameChoice:
 
     def __init__(self, hass: HomeAssistant) -> None:
         self.hass = hass
-        self._picks: dict[str, str | None] = {PICK_INSTALL: None, PICK_UNINSTALL: None}
+        self._picks: dict[str, str | None] = {PICK_INSTALL: None, PICK_INSTALLED: None}
         self._timers: dict[str, CALLBACK_TYPE] = {}
         self._listeners: list[Callable[[], None]] = []
 

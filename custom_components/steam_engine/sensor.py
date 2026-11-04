@@ -126,10 +126,6 @@ class SteamLastAnswerSensor(_UpdatesEntity, RestoreEntity):
     def native_value(self) -> datetime | None:
         return self._updates.last_answer
 
-    @property
-    def extra_state_attributes(self) -> None:
-        return None
-
 
 class SteamQuerySensor(_UpdatesEntity):
     """ok, stale (no answer for 3 h) or never; shown translated."""
@@ -146,10 +142,6 @@ class SteamQuerySensor(_UpdatesEntity):
     @property
     def native_value(self) -> str:
         return self._updates.query_state
-
-    @property
-    def extra_state_attributes(self) -> None:
-        return None
 
 
 class SteamNotInstalledSensor(_UpdatesEntity, RestoreEntity):
@@ -277,6 +269,11 @@ class SteamCurrentGameSensor(SensorEntity, RestoreEntity):
     @callback
     def _refresh(self) -> None:
         appid = self._running_appid()
+        if self._restored is not None and appid != self._restored[0]:
+            # The agent reported that no game or another one runs: the remembered start is void
+            state = self.hass.states.get(self._agent.game_running)
+            if state is not None and state.state in ("on", "off"):
+                self._restored = None
         if appid != self._appid:
             self._appid = appid
             self._started = dt_util.utcnow() if appid else None

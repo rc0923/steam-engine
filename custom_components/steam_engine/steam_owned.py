@@ -17,7 +17,6 @@ import aiohttp
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import Event, HomeAssistant, State, callback
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_track_state_change_event, async_track_time_change
 
 from .agent_entities import AgentEntities, library_games
@@ -33,12 +32,12 @@ from .issues import ISSUE_API_KEY, ISSUE_PRIVATE, set_issue
 from .own_entities import OwnEntities
 from .parts import Part, start_task
 from .push import TAG_PURCHASE, send_push
+from .steam_api import SteamUnreachable, async_get_owned
 from .steam_jobs import SteamJobs
 from .texts import Texts
 
 _LOGGER = logging.getLogger(__name__)
 
-OWNED_URL = "https://api.steampowered.com/IPlayerService/GetOwnedGames/v1/"
 REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=30)
 
 
@@ -171,39 +170,29 @@ class SteamOwned(Part):
         return {"games": missing, "new": new, "skipped": False}
 
     async def _fetch(self) -> list[dict[str, Any]] | None:
-        params = {
-            "key": self.api_key,
-            "steamid": self.steam_id,
-            "include_appinfo": "1",
-            "include_played_free_games": "1",  # otherwise played free games are missing
-            "format": "json",
-        }
-        session = async_get_clientsession(self.hass)
         try:
-            async with session.get(OWNED_URL, params=params, timeout=REQUEST_TIMEOUT) as response:
-                if response.status != 200:
-                    _LOGGER.warning("Steam Web API answered %s for the owned games", response.status)
-                    # Other codes (rate limit, maintenance) say nothing about the key
-                    if response.status in (401, 403):
-                        set_issue(self.hass, ISSUE_API_KEY, True)
-                    return None
-                data = await response.json(content_type=None)
-        except (aiohttp.ClientError, TimeoutError, ValueError) as err:
-            # Only the error type: the text of some errors holds the request URL with the API key
-            _LOGGER.warning("Steam Web API not reachable (%s)", type(err).__name__)
+            status, answer = await async_get_owned(
+                self.hass, self.api_key, self.steam_id, REQUEST_TIMEOUT, appinfo=True
+            )
+        except SteamUnreachable:
+            return None
+        if status != 200:
+            _LOGGER.warning("Steam Web API answered %s for the owned games", status)
+            # Other codes (rate limit, maintenance) say nothing about the key
+            if status in (401, 403):
+                set_issue(self.hass, ISSUE_API_KEY, True)
             return None
         set_issue(self.hass, ISSUE_API_KEY, False)
-        answer = data.get("response") if isinstance(data, dict) else None
-        # A profile whose game details are not public answers with an empty response; Steam also does
-        # that now and then for a public one, so the hint comes after two in a row
-        if isinstance(answer, dict) and "game_count" in answer:
+        # An empty answer: a private profile, or one of Steam's occasional empty answers for a public
+        # one, so the hint comes after two in a row
+        if answer is not None:
             self._empty_answers = 0
             set_issue(self.hass, ISSUE_PRIVATE, False)
         else:
             self._empty_answers += 1
             if self._empty_answers >= 2:
                 set_issue(self.hass, ISSUE_PRIVATE, True)
-        games = answer.get("games") if isinstance(answer, dict) else None
+        games = answer.get("games") if answer is not None else None
         return games if isinstance(games, list) else None
 
     async def _report_purchases(self, new: list[str]) -> None:

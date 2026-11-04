@@ -13,9 +13,8 @@ import re
 import aiohttp
 
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .steam_owned import OWNED_URL
+from .steam_api import SteamUnreachable, async_get_json, async_get_owned
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -33,23 +32,6 @@ ERR_INVALID_KEY = "invalid_api_key"
 ERR_NOT_FOUND = "steam_id_not_found"
 ERR_PRIVATE = "profile_private"
 ERR_CANNOT_CONNECT = "cannot_connect"
-
-
-class SteamUnreachable(Exception):
-    """The Steam Web API did not answer."""
-
-
-async def _get_json(hass: HomeAssistant, url: str, params: dict[str, str]) -> tuple[int, object]:
-    session = async_get_clientsession(hass)
-    try:
-        async with session.get(url, params=params, timeout=FLOW_TIMEOUT) as response:
-            if response.status != 200:
-                return response.status, None
-            return 200, await response.json(content_type=None)
-    except (aiohttp.ClientError, TimeoutError, ValueError) as err:
-        # Only the error type: the text of some errors holds the request URL with the API key
-        _LOGGER.warning("Steam Web API not reachable (%s)", type(err).__name__)
-        raise SteamUnreachable from err
 
 
 async def async_check_account(hass: HomeAssistant, api_key: str, steam_id: str) -> tuple[str, str | None]:
@@ -75,7 +57,9 @@ async def async_check_account(hass: HomeAssistant, api_key: str, steam_id: str) 
 
     try:
         if name is not None:
-            status, data = await _get_json(hass, RESOLVE_URL, {"key": api_key, "vanityurl": name, "format": "json"})
+            status, data = await async_get_json(
+                hass, RESOLVE_URL, {"key": api_key, "vanityurl": name, "format": "json"}, FLOW_TIMEOUT
+            )
             if status in (401, 403):
                 return steam_id, ERR_INVALID_KEY
             if status != 200:  # rate limit or Steam maintenance, not a missing profile
@@ -85,9 +69,10 @@ async def async_check_account(hass: HomeAssistant, api_key: str, steam_id: str) 
                 return steam_id, ERR_NOT_FOUND
             resolved = str(answer["steamid"])
 
-        status, data = await _get_json(
-            hass, OWNED_URL, {"key": api_key, "steamid": resolved, "include_played_free_games": "1", "format": "json"}
-        )
+        status, answer = await async_get_owned(hass, api_key, resolved, FLOW_TIMEOUT)
+        if status == 200 and answer is None:
+            # Empty: a private profile, or one of Steam's occasional empty answers; ask once more
+            status, answer = await async_get_owned(hass, api_key, resolved, FLOW_TIMEOUT)
     except SteamUnreachable:
         return (resolved, None) if resolved else (steam_id, ERR_CANNOT_CONNECT)
     if status in (401, 403):
@@ -95,8 +80,6 @@ async def async_check_account(hass: HomeAssistant, api_key: str, steam_id: str) 
     if status != 200:
         _LOGGER.warning("Steam Web API answered %s for the owned games, settings saved unchecked", status)
         return resolved, None
-    answer = data.get("response") if isinstance(data, dict) else None
-    # A profile whose game details are not public answers with an empty response
-    if not isinstance(answer, dict) or "game_count" not in answer:
+    if answer is None:
         return resolved, ERR_PRIVATE
     return resolved, None

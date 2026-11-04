@@ -7,7 +7,8 @@ busy), steam_updates.py (update check), steam_jobs.py (install, uninstall and la
 queue, automatic updates), steam_owned.py (owned games and new purchases), steam_notify.py
 (pushes), game_choice.py with select.py, button.py and switch.py (pick a game to install, uninstall,
 start or update automatically) and issues.py (hints under Repairs). parts.py has what they share.
-All settings are on one options page; steam_account.py checks the Steam key and account there.
+All settings are on one options page; steam_account.py checks the Steam key and account there,
+with the Steam Web API requests of steam_api.py.
 """
 
 from __future__ import annotations

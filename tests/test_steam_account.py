@@ -5,7 +5,7 @@ from __future__ import annotations
 import aiohttp
 
 from homeassistant.core import HomeAssistant
-from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
+from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker, AiohttpClientMockResponse
 
 from custom_components.steam_engine.steam_account import (
     ERR_BOTH,
@@ -16,7 +16,7 @@ from custom_components.steam_engine.steam_account import (
     RESOLVE_URL,
     async_check_account,
 )
-from custom_components.steam_engine.steam_owned import OWNED_URL
+from custom_components.steam_engine.steam_api import OWNED_URL
 
 STEAM_ID = "76561198000000001"
 OWNED_OK = {"response": {"game_count": 2, "games": [{"appid": 10}, {"appid": 20}]}}
@@ -55,6 +55,8 @@ async def test_custom_name_and_url(hass: HomeAssistant, aioclient_mock: AiohttpC
     aioclient_mock.get(OWNED_URL, json=OWNED_OK)
     assert await async_check_account(hass, "KEY", "somename") == (STEAM_ID, None)
     assert await async_check_account(hass, "KEY", "https://steamcommunity.com/id/somename/") == (STEAM_ID, None)
+    resolved = [call[1] for call in aioclient_mock.mock_calls if str(call[1]).startswith(RESOLVE_URL)]
+    assert [url.query["vanityurl"] for url in resolved] == ["somename", "somename"]
 
 
 async def test_custom_name_not_found(hass: HomeAssistant, aioclient_mock: AiohttpClientMocker) -> None:
@@ -75,6 +77,19 @@ async def test_invalid_key(hass: HomeAssistant, aioclient_mock: AiohttpClientMoc
 async def test_private_profile(hass: HomeAssistant, aioclient_mock: AiohttpClientMocker) -> None:
     aioclient_mock.get(OWNED_URL, json={"response": {}})
     assert await async_check_account(hass, "KEY", STEAM_ID) == (STEAM_ID, ERR_PRIVATE)
+    assert aioclient_mock.call_count == 2  # asked once more
+
+
+async def test_one_empty_answer_is_asked_again(hass: HomeAssistant, aioclient_mock: AiohttpClientMocker) -> None:
+    # Steam answers a public profile now and then with an empty response: that alone is no error
+    answers = [{"response": {}}, OWNED_OK]
+
+    async def _owned(method: str, url: object, data: object) -> AiohttpClientMockResponse:
+        return AiohttpClientMockResponse(method, url, json=answers.pop(0))
+
+    aioclient_mock.get(OWNED_URL, side_effect=_owned)
+    assert await async_check_account(hass, "KEY", STEAM_ID) == (STEAM_ID, None)
+    assert aioclient_mock.call_count == 2
 
 
 async def test_steam_unreachable_keeps_steam_id64(hass: HomeAssistant, aioclient_mock: AiohttpClientMocker) -> None:

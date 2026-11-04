@@ -1,12 +1,14 @@
 # Checks every push and pull request: hassfest (Home Assistant's own checks of the integration),
-# the HACS validation, the tests in tests/ (pytest-homeassistant-custom-component, which pins
-# the Home Assistant version in requirements_test.txt) and the PC side in pc/.
+# the HACS validation, the translations, the tests in tests/ (pytest-homeassistant-custom-component,
+# which pins the Home Assistant version in requirements_test.txt) and the PC side in pc/. The release
+# workflow runs it too before it packs.
 name: Validate
 
 on:
   push:
   pull_request:
   workflow_dispatch:
+  workflow_call:
 
 jobs:
   hassfest:
@@ -26,6 +28,34 @@ jobs:
           # Not checkable while the repository is private (description, topics) or not needed
           # (brands: the integration brings its icons in custom_components/steam_engine/brand)
           ignore: brands description topics
+
+  translations:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: strings.json equals en.json, de.json has the same keys and placeholders
+        working-directory: custom_components/steam_engine
+        run: |
+          cmp strings.json translations/en.json || { echo "::error::strings.json and translations/en.json differ"; exit 1; }
+          python3 - <<'EOF'
+          import json, re, sys
+
+          def leaves(node, path=""):
+              out = {}
+              for key, value in node.items():
+                  if isinstance(value, dict):
+                      out.update(leaves(value, f"{path}{key}."))
+                  else:
+                      out[path + key] = set(re.findall(r"\{(\w+)\}", str(value)))
+              return out
+
+          en = leaves(json.load(open("translations/en.json", encoding="utf-8")))
+          de = leaves(json.load(open("translations/de.json", encoding="utf-8")))
+          bad = sorted(set(en) ^ set(de)) + sorted(k for k in en.keys() & de.keys() if en[k] != de[k])
+          for key in bad:
+              print(f"::error file=custom_components/steam_engine/translations/de.json::differs from en.json at {key}")
+          sys.exit(1 if bad else 0)
+          EOF
 
   tests:
     runs-on: ubuntu-latest
