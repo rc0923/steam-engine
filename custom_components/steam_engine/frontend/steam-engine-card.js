@@ -4,7 +4,8 @@
 // itself. Every action carries the app ID of the row that was shown and calls the integration's
 // action (service) directly with return_response, so a list that changes in between cannot hit the
 // neighbouring game. Entity IDs come from the WebSocket command steam_engine/entities (they can be
-// renamed), never from fixed names. The PC section uses the integration's PC switch and auto off
+// renamed), never from fixed names; the image URLs of the games from steam_engine/images where the
+// integration resolved them (newer games have no picture at the CDN's old paths). The PC section uses the integration's PC switch and auto off
 // switch and the agent's shut down, restart, lock and close games buttons; those services answer
 // nothing, so they are called without return_response.
 //
@@ -39,6 +40,9 @@ export const STYLES = ['library', 'tiles'];
 const TAB_STORAGE_KEY = 'steam-engine-card.tab';
 const DETAILS_STORAGE_KEY = 'steam-engine-card.pc-details'; // '1' while the PC details are open
 const REFETCH_MS = 60 * 1000; // at most one steam_engine/entities request per minute
+// Fired by the integration when it resolved more image URLs (see steam_engine/images)
+export const IMAGES_EVENT = 'steam_engine_images_updated';
+const IMAGES_POLL_MS = 5 * 60 * 1000; // without the event (no permission to subscribe)
 const UNINSTALL_WATCH_MS = 15 * 60 * 1000; // watch for the game to leave the library
 const JOB_WATCH_MS = 12 * 60 * 60 * 1000; // watch for the end of an install or update job
 const MESSAGE_MS = { success: 10000, info: 10000, error: 30000 };
@@ -638,6 +642,63 @@ export function capsuleUrl(appid) {
   return CAPSULE_URL.replace('{appid}', encodeURIComponent(String(appid)));
 }
 
+// An image URL the integration resolved: https, or a path on Home Assistant itself (not "//host")
+const IMAGE_URL = /^(https:\/\/|\/(?!\/))\S+$/;
+
+/** The image URLs the integration resolved (WebSocket command steam_engine/images): a map app ID
+ * -> { header, capsule }, each URL or ''. Newer games have no picture at the CDN's old paths (Steam
+ * answers those with a grey placeholder), only at paths with a hash that the store tells. Entries
+ * that are not valid are left out. */
+export function normalizeImages(result) {
+  const raw = result && typeof result === 'object' ? result.images : null;
+  const images = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return images;
+  for (const [key, entry] of Object.entries(raw)) {
+    const appid = String(key).trim();
+    if (!validAppid(appid) || !entry || typeof entry !== 'object') continue;
+    const url = (value) => (typeof value === 'string' && IMAGE_URL.test(value.trim()) ? value.trim() : '');
+    const header = url(entry.header);
+    const capsule = url(entry.capsule);
+    if (header || capsule) images[appid] = { header, capsule };
+  }
+  return images;
+}
+
+/** A text that changes exactly when the resolved images change, to render only then. */
+export function imagesSignature(images) {
+  return Object.keys(images || {})
+    .sort()
+    .map((appid) => `${appid} ${images[appid].header} ${images[appid].capsule}`)
+    .join('\n');
+}
+
+/** The URL of a game's image: kind 'header' (460 x 215: hero, sheet, confirmations) or 'capsule'
+ * (231 x 87: the grid). The resolved one when there is one (the other size of it when only that
+ * one is resolved), otherwise fallback or the CDN's old path. */
+export function steamImageUrl(images, appid, kind = 'header', fallback = '') {
+  const id = String(appid === undefined || appid === null ? '' : appid).trim();
+  const entry = images && id && Object.prototype.hasOwnProperty.call(images, id) ? images[id] : null;
+  if (entry) {
+    const url = kind === 'capsule' ? entry.capsule || entry.header : entry.header || entry.capsule;
+    if (url) return url;
+  }
+  if (fallback) return fallback;
+  return kind === 'capsule' ? capsuleUrl(id) : pictureUrl(id);
+}
+
+/** App IDs of the games the card can show an image of that have no resolved image (yet). */
+export function unresolvedImages(m) {
+  if (!m) return [];
+  const ids = new Set();
+  for (const game of [...(m.library || []), ...(m.updates || []), ...((m.notInstalled && m.notInstalled.games) || [])]) {
+    ids.add(game.appid);
+  }
+  if (m.current) ids.add(m.current.appid);
+  if (m.job && m.job.appid) ids.add(m.job.appid);
+  const images = m.images || {};
+  return [...ids].filter((id) => id && !Object.prototype.hasOwnProperty.call(images, id)).sort();
+}
+
 /** A hue (0-359) from the app ID, for the tinted placeholder of a game without a picture: the same
  * game always gets the same colour, neighbours in the grid usually differ. */
 export function placeholderHue(appid) {
@@ -943,8 +1004,9 @@ export function historyEntries(state, limit = HISTORY_LIMIT) {
 }
 
 /** Everything the card shows, from hass.states and the entity IDs of steam_engine/entities;
- * timeZone is Home Assistant's (hass.config.time_zone), in which the active hours are shown. */
-export function buildModel(states, ids, timeZone = '') {
+ * timeZone is Home Assistant's (hass.config.time_zone), in which the active hours are shown, images
+ * the resolved image URLs (normalizeImages; the running game's picture prefers them). */
+export function buildModel(states, ids, timeZone = '', images = null) {
   const own = (ids && ids.entities) || {};
   const agent = (ids && ids.agent) || {};
   const st = (id) => (id && states ? states[id] : undefined);
@@ -956,7 +1018,10 @@ export function buildModel(states, ids, timeZone = '') {
   const job = jobInfo(st(own.download_progress), st(agent.install_status), waiting.appids);
   // A game handed to the PC or running is not waiting (whatever the attribute says)
   const deferred = new Set([...waiting.appids].filter((id) => !job.job.includes(id) && id !== job.appid));
+  const imageMap = images && typeof images === 'object' ? images : {};
   const current = currentGame(st(own.current_game));
+  // The sensor's picture is the CDN's old path, which newer games do not have
+  if (current) current.picture = steamImageUrl(imageMap, current.appid, 'header', current.picture);
   const names = new Map();
   for (const game of [...notInstalled.games, ...updates, ...(library || [])]) {
     if (game.name) names.set(game.appid, game.name);
@@ -1031,6 +1096,7 @@ export function buildModel(states, ids, timeZone = '') {
     purchasesKnown: !!purchases,
     free: freeSpace(st(agent.library_free)),
     names,
+    images: imageMap,
   };
 }
 
@@ -1280,7 +1346,7 @@ export function rowState(list, game, m) {
 /** The content of a confirmation: { title, text, warnings, ok, cancel, tone, icon, okTone, okIcon,
  * image }. request is the dialog's request: { action: 'uninstall' | 'install', appid, name, size }
  * of the row tapped, or { action: 'pc_<action>' }. The image is the game's header picture when
- * images are on. A game's text says when the PC is switched on for it. */
+ * images are on (the resolved one from m.images when there is one). A game's text says when the PC is switched on for it. */
 export function confirmContent(lang, request, m, config, locale) {
   const cancel = t(lang, 'cancel');
   const pc = pcDialogAction(request.action);
@@ -1304,7 +1370,7 @@ export function confirmContent(lang, request, m, config, locale) {
     icon: uninstall ? 'mdi:delete-outline' : 'mdi:download',
     okTone: uninstall ? 'danger' : 'fill',
     okIcon: uninstall ? 'mdi:delete-outline' : 'mdi:download',
-    image: config && config.show_images && request.appid ? pictureUrl(request.appid) : '',
+    image: config && config.show_images && request.appid ? steamImageUrl(m && m.images, request.appid, 'header') : '',
   };
 }
 
@@ -1582,6 +1648,17 @@ function store(key, value) {
     window.localStorage.setItem(key, value);
   } catch (e) {
     // private mode or blocked storage: the choice lasts until the page is reloaded
+  }
+}
+
+/** Ends an event subscription: unsub is the function subscribeEvents resolved to (or nothing). It
+ * may fail once the connection is closed; that ends the subscription as well. */
+function dropSubscription(unsub) {
+  if (typeof unsub !== 'function') return;
+  try {
+    Promise.resolve(unsub()).catch(() => {});
+  } catch (e) {
+    // the connection is gone
   }
 }
 
@@ -2600,7 +2677,7 @@ const LIBRARY = {
     const isUpdate = !!m.library && m.library.some((g) => g.appid === job.appid);
     const details = jobDetails(lang, job);
     // The texts change with the phase, the bar with every tick: both are updated in place
-    return `<div class="lhero ph-bg" data-morph${hueStyle(job.appid)}>${gameImage(view, pictureUrl(job.appid))}
+    return `<div class="lhero ph-bg" data-morph${hueStyle(job.appid)}>${gameImage(view, steamImageUrl(m.images, job.appid, 'header'))}
       <div class="cap" data-k="cap"><div class="ctext"><span class="lbl">${icon('mdi:download')}${escapeHtml(t(lang, isUpdate ? 'tag_update' : 'action_install'))}</span>
       <div class="nm">${escapeHtml(name)}</div>
       ${details.length ? `<div class="mt">${details.map(escapeHtml).join(' · ')}</div>` : ''}</div>
@@ -2616,7 +2693,7 @@ const LIBRARY = {
       const isUpdate = !!m.library && m.library.some((g) => g.appid === job.appid);
       const details = jobDetails(lang, job);
       return `<div class="ljob" data-morph>
-        <span class="thumb ph-bg" data-k="th" data-morph${hueStyle(job.appid)} aria-hidden="true">${gameImage(view, capsuleUrl(job.appid))}</span>
+        <span class="thumb ph-bg" data-k="th" data-morph${hueStyle(job.appid)} aria-hidden="true">${gameImage(view, steamImageUrl(m.images, job.appid, 'capsule'))}</span>
         <div class="jb" data-k="jb" data-morph>
           <div class="r1" data-k="r1"><div class="p">${escapeHtml(t(lang, isUpdate ? 'job_update' : 'job_install', { name }))}</div>
           <span class="pct">${job.percent} %</span></div>
@@ -2687,7 +2764,7 @@ const LIBRARY = {
   tile(view, list, game) {
     const lang = view.lang;
     const g = gridTile(lang, view.locale, list, game, view.m);
-    const img = gameImage(view, capsuleUrl(g.appid));
+    const img = gameImage(view, steamImageUrl(view.m.images, g.appid, 'capsule'));
     const flags = g.flags.slice(0, 2).map(libFlag).join('');
     const metaHtml = g.meta.length ? `<span class="mt">${g.meta.map((text) => `<span>${escapeHtml(text)}</span>`).join('')}</span>` : '';
     // Automatic updates: a small mark in the corner of the image (the label says it in words)
@@ -2739,7 +2816,7 @@ const LIBRARY = {
   sheet(view, d, actions) {
     const lang = view.lang;
     const close = t(lang, 'action_close');
-    const img = gameImage(view, pictureUrl(d.appid));
+    const img = gameImage(view, steamImageUrl(view.m && view.m.images, d.appid, 'header'));
     const button = (action, variant, mdi, labelKey, extra = '') => {
       const key = `${action}:${d.appid}`;
       const busy = view.busy(key);
@@ -2866,6 +2943,20 @@ function defineElements() {
       this._sheetFocusKey = '';
       this._failedImages = new Set(); // image URLs that did not load
       this._imageRender = null;
+      // Image URLs the integration resolved (steam_engine/images), see _connectImages
+      this._images = {};
+      this._imagesSig = '';
+      this._imagesConn = null; // the connection the images were fetched and subscribed on
+      this._imagesSub = null; // { unsub } of the event subscription on that connection
+      this._imagesFetching = false;
+      this._imagesAgain = false; // fetch once more when the running fetch is done
+      // The connection on which the command was unknown: an older integration, or Home Assistant
+      // still starting (the integration not set up yet)
+      this._imagesUnsupported = null;
+      this._imagesPoll = null;
+      // The connection is back: fetch what may have been missed, also after an unknown command
+      // (Home Assistant restarted, maybe with a newer integration)
+      this._onReady = () => this._retryImages();
       this._tab = stored(TAB_STORAGE_KEY);
       this._details = detailsOpen(stored(DETAILS_STORAGE_KEY));
       this._built = false;
@@ -2908,6 +2999,7 @@ function defineElements() {
         if (!this._built) this._render();
         return;
       }
+      this._connectImages();
       if (this._entityMissing()) this._fetchIds();
       if (this._statesChanged()) {
         this._checkTracked();
@@ -2926,6 +3018,7 @@ function defineElements() {
     connectedCallback() {
       window.addEventListener('location-changed', this._onNavigate);
       window.addEventListener('popstate', this._onNavigate);
+      this._connectImages();
       if (this._config && this._hass) this._render();
     }
 
@@ -2935,6 +3028,100 @@ function defineElements() {
       this._dismissDialog();
       this._closeSheet();
       this._scheduleDayChange(null);
+      this._disconnectImages();
+    }
+
+    // --- resolved image URLs -------------------------------------------------------------
+    // Fetched with steam_engine/images once the entity IDs are known, and again on the event
+    // steam_engine_images_updated (the integration resolved more games), when the connection is
+    // back after a break (events may have been missed) and when the card is attached again. A user
+    // who may not subscribe to the event (Home Assistant allows only some events to non-admin users)
+    // gets a fetch every IMAGES_POLL_MS instead, only while games without a resolved image are shown.
+    // When the command is unknown (an older integration, or Home Assistant still starting) the card
+    // keeps the CDN's old paths, silently, and asks again only on the event, the poll or a
+    // reconnect: an older integration never fires the event, a starting one does once it resolved.
+
+    _connectImages() {
+      const conn = this._hass && this._hass.connection;
+      if (!conn || !this._ids || !this.isConnected || conn === this._imagesConn) return;
+      this._disconnectImages();
+      this._imagesConn = conn;
+      if (typeof conn.addEventListener === 'function') conn.addEventListener('ready', this._onReady);
+      this._startImages(conn);
+    }
+
+    /** Fetches the images and subscribes to their event on conn (the connection of _imagesConn). */
+    _startImages(conn) {
+      this._fetchImages();
+      if (typeof conn.subscribeEvents !== 'function') return;
+      const sub = { unsub: null };
+      this._imagesSub = sub;
+      Promise.resolve()
+        .then(() => conn.subscribeEvents(() => this._retryImages(), IMAGES_EVENT))
+        .then((unsub) => {
+          if (this._imagesSub === sub) sub.unsub = unsub;
+          else dropSubscription(unsub); // disconnected in the meantime
+        })
+        .catch(() => {
+          if (this._imagesSub !== sub) return;
+          this._imagesSub = null;
+          this._pollImages();
+        });
+    }
+
+    /** Fetches the images, also on a connection where the command was unknown. */
+    _retryImages() {
+      if (this._imagesConn && this._imagesUnsupported === this._imagesConn) this._imagesUnsupported = null;
+      this._fetchImages();
+    }
+
+    _disconnectImages() {
+      const conn = this._imagesConn;
+      if (conn && typeof conn.removeEventListener === 'function') conn.removeEventListener('ready', this._onReady);
+      if (this._imagesSub) dropSubscription(this._imagesSub.unsub);
+      this._imagesSub = null;
+      this._imagesConn = null;
+      if (this._imagesPoll) clearInterval(this._imagesPoll);
+      this._imagesPoll = null;
+    }
+
+    _pollImages() {
+      if (this._imagesPoll) return;
+      this._imagesPoll = setInterval(() => {
+        if (this._model && unresolvedImages(this._model).length) this._retryImages();
+      }, IMAGES_POLL_MS);
+    }
+
+    _fetchImages() {
+      if (!this._hass || !this._imagesConn || this._imagesUnsupported === this._imagesConn) return;
+      if (this._imagesFetching) {
+        this._imagesAgain = true;
+        return;
+      }
+      this._imagesFetching = true;
+      this._imagesAgain = false;
+      this._hass
+        .callWS({ type: `${DOMAIN}/images` })
+        .then((result) => this._applyImages(normalizeImages(result)))
+        .catch((err) => {
+          // Any other error: a later event, poll or reconnect tries again. An unknown command stops
+          // the requests until one of them; the subscription and the poll stay (see above)
+          if (err && err.code === 'unknown_command') this._imagesUnsupported = this._imagesConn;
+        })
+        .finally(() => {
+          this._imagesFetching = false;
+          if (this._imagesAgain) this._fetchImages();
+        });
+    }
+
+    /** Takes the resolved images; the body (and an open sheet) render once, only when they changed.
+     * The parts morph in place, so only the images whose URL changed load. */
+    _applyImages(images) {
+      const sig = imagesSignature(images);
+      if (sig === this._imagesSig) return;
+      this._imagesSig = sig;
+      this._images = images;
+      if (this._built && this._ids && this._hass) this._renderBody();
     }
 
     /** While automatic work waits for the active hours, the card renders again just after midnight
@@ -2978,6 +3165,7 @@ function defineElements() {
           this._seen.clear();
           this._statesChanged();
           this._render();
+          this._connectImages();
         })
         .catch((err) => {
           if (!this._ids) {
@@ -3141,7 +3329,7 @@ function defineElements() {
             : t(lang, 'load_error', { error: errorText(this._idsError) }));
         parts = [['hint', `<p class="hint">${escapeHtml(text)}</p>`]];
       } else {
-        this._model = buildModel(this._hass.states, this._ids, this._hass.config && this._hass.config.time_zone);
+        this._model = buildModel(this._hass.states, this._ids, this._hass.config && this._hass.config.time_zone, this._images);
         if (this._model.pcOn) this._wakeUntil = 0; // a pending wake is done once the PC is on
         this._scheduleDayChange(this._model);
         parts = this._renderer.parts(this._view()).filter((p) => p[1]);

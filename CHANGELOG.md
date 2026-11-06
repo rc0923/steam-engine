@@ -55,6 +55,18 @@ automatic updates and purchases can be limited to a time of day.
 
 ### Changes (integration)
 
+- Game images from the Steam store: the old fixed image paths of the Steam CDN give many newer games
+  (e.g. Battlefield 6) a grey placeholder, so the dashboard showed a grey box. The integration now
+  asks the store's public API (`appdetails`, no key) for the real image URLs of the games it knows
+  (installed, with an update, owned and not installed, running): one game every 2 seconds, starting
+  a minute after Home Assistant started, a new game about half a minute after it appeared, waiting
+  5 minutes (doubling up to 2 hours) when the store refuses. The answers are kept in
+  `.storage/steam_engine.images` (removed with the integration) and asked again after 30 days, a game
+  without images on the store after 7 days. The picture of `sensor.steam_engine_current_game` uses
+  them (the old path while there is no answer). New WebSocket command `steam_engine/images`
+  (`{"images": {"<appid>": {"header", "capsule"}}}`, only games with an answer) and event
+  `steam_engine_images_updated` when answers were added or changed. No new entities.
+
 - New settings section **Active hours** (off by default, 08:00 to 20:00 preset): automatic updates
   (with their second try), the automatic install of new purchases and switching the PC on for them
   start only inside this time of day. What comes up outside it waits in the queue without waking

@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+from collections.abc import Generator
+from unittest.mock import AsyncMock, patch
+
 import pytest
 
 from homeassistant.components.frontend import DATA_EXTRA_JS_URL_ES5, DATA_EXTRA_MODULE_URL, UrlManager
 from homeassistant.core import HomeAssistant
 from pytest_homeassistant_custom_component.common import mock_component
+
+from custom_components.steam_engine.steam_images import StoreUnavailable
 
 pytest_plugins = "pytest_homeassistant_custom_component"
 
@@ -25,3 +30,15 @@ def mock_frontend(hass: HomeAssistant) -> None:
     mock_component(hass, "frontend")
     hass.data[DATA_EXTRA_MODULE_URL] = UrlManager(lambda *_: None, [])
     hass.data[DATA_EXTRA_JS_URL_ES5] = UrlManager(lambda *_: None, [])
+
+
+@pytest.fixture(autouse=True)
+def store_offline() -> Generator[AsyncMock]:
+    """The game images (steam_images.py) ask the Steam store once time moves past their start delay.
+    Here the store is not reachable unless a test answers for it through the returned mock (or
+    patches async_get_images itself), so no test sends a request by accident."""
+    with patch(
+        "custom_components.steam_engine.steam_images.async_get_images",
+        AsyncMock(side_effect=StoreUnavailable("offline in tests")),
+    ) as get_images:
+        yield get_images

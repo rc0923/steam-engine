@@ -23,6 +23,7 @@ from .const import (
     QUERY_SENSOR_ENTITY_ID,
     UPDATES_SENSOR_ENTITY_ID,
 )
+from .steam_images import SteamImages
 from .steam_jobs import SteamJobs
 from .steam_owned import SteamOwned
 from .steam_progress import SteamProgress
@@ -41,7 +42,9 @@ async def async_setup_entry(
             SteamQuerySensor(entry, updates),
             SteamNotInstalledSensor(entry, entry.runtime_data.owned),
             SteamDownloadProgressSensor(entry, entry.runtime_data.progress, entry.runtime_data.jobs),
-            SteamCurrentGameSensor(entry, entry.runtime_data.agent, entry.runtime_data.owned),
+            SteamCurrentGameSensor(
+                entry, entry.runtime_data.agent, entry.runtime_data.owned, entry.runtime_data.images
+            ),
         ]
     )
 
@@ -218,24 +221,27 @@ class SteamDownloadProgressSensor(_UpdatesEntity):
         return {"job": self._jobs.job, "queue": self._jobs.queue}
 
 
+# The old fixed CDN path, for a game the Steam store has not answered for yet (steam_images.py)
 GAME_PICTURE_URL = "https://cdn.cloudflare.steamstatic.com/steam/apps/{appid}/header.jpg"
 
 
 class SteamCurrentGameSensor(SensorEntity, RestoreEntity):
     """Name of the Steam game running on the PC (unknown when none runs), attributes appid and
-    started; the entity picture is the game's header image from the Steam CDN."""
+    started; the entity picture is the game's header image (the URL the Steam store gave, else the
+    old CDN path)."""
 
     _attr_should_poll = False
     _attr_has_entity_name = True
     _attr_translation_key = "current_game"
     _attr_icon = "mdi:gamepad-variant"
 
-    def __init__(self, entry: ConfigEntry, agent: AgentEntities, owned: SteamOwned) -> None:
+    def __init__(self, entry: ConfigEntry, agent: AgentEntities, owned: SteamOwned, images: SteamImages) -> None:
         self._attr_unique_id = f"{entry.entry_id}_current_game"
         self._attr_device_info = entry.runtime_data.device
         self.entity_id = ENTITY_CURRENT_GAME
         self._agent = agent
         self._owned = owned
+        self._images = images
         self._appid = ""
         self._started: datetime | None = None
         self._restored: tuple[str, datetime | None] | None = None
@@ -256,6 +262,7 @@ class SteamCurrentGameSensor(SensorEntity, RestoreEntity):
             )
         )
         self.async_on_remove(self._owned.async_add_listener(self._refresh))
+        self.async_on_remove(self._images.async_add_listener(self._refresh))
         self._refresh()
 
     @callback
@@ -275,6 +282,10 @@ class SteamCurrentGameSensor(SensorEntity, RestoreEntity):
                 return str(game["name"])
         return Texts(self.hass)("game_fallback", appid=appid)
 
+    def _picture(self, appid: str) -> str:
+        images = self._images.get(appid)
+        return images["header"] if images is not None else GAME_PICTURE_URL.format(appid=appid)
+
     @callback
     def _refresh(self) -> None:
         appid = self._running_appid()
@@ -291,12 +302,12 @@ class SteamCurrentGameSensor(SensorEntity, RestoreEntity):
                     self._started = self._restored[1]
                 self._restored = None
         self._attr_native_value = self._name(appid) if appid else None
-        self._attr_entity_picture = GAME_PICTURE_URL.format(appid=appid) if appid else None
+        self._attr_entity_picture = self._picture(appid) if appid else None
         self._attr_extra_state_attributes = {
             "appid": appid or None,
             "started": self._started.isoformat() if self._started else None,
         }
-        current = (self._attr_native_value, self._attr_extra_state_attributes)
+        current = (self._attr_native_value, self._attr_entity_picture, self._attr_extra_state_attributes)
         if current != self._last:
             self._last = current
             self.async_write_ha_state()

@@ -5,7 +5,8 @@ presence.py (whether the PC is on), pc_power.py (wake, auto off, idle prompt, re
 switch), steam_progress.py (download state, Steam busy), plugin_busy.py (plugins that keep the PC
 busy), steam_updates.py (update check), steam_jobs.py (install, uninstall and launch jobs with a
 queue, automatic updates), active_hours.py (the time of day for automatic work), steam_owned.py
-(owned games and new purchases), steam_notify.py (pushes), game_choice.py with select.py, button.py
+(owned games and new purchases), steam_images.py (the games' image URLs from the Steam store),
+steam_notify.py (pushes), game_choice.py with select.py, button.py
 and switch.py (pick a game to install, uninstall, start or update automatically) and issues.py
 (hints under Repairs). parts.py has what they share. All settings are on one options page;
 steam_account.py checks the Steam key and account there, with the Steam Web API requests of
@@ -52,6 +53,7 @@ from .parts import Part, start_task
 from .pc_power import PcPower
 from .plugin_busy import PluginBusy
 from .presence import PcPresence
+from .steam_images import SteamImages, async_remove_store as async_remove_images
 from .steam_jobs import SteamJobs, parse_appids
 from .steam_notify import SteamNotify
 from .steam_owned import SteamOwned
@@ -116,6 +118,7 @@ class SteamEngineData:
     owned: SteamOwned
     device: DeviceInfo
     choice: GameChoice
+    images: SteamImages
 
 
 type SteamEngineConfigEntry = ConfigEntry[SteamEngineData]
@@ -158,15 +161,29 @@ async def async_setup_entry(hass: HomeAssistant, entry: SteamEngineConfigEntry) 
     jobs = SteamJobs(hass, entry, options, power, progress, updates, agent, hours)
     await jobs.async_load()
     owned = SteamOwned(hass, entry, options, agent, own, jobs)
+    images = SteamImages(hass, entry, agent, updates, owned)
+    await images.async_load()
     notify = SteamNotify(hass, entry, options, presence, progress, jobs, updates, owned, agent)
     choice = GameChoice(hass)
     entry.runtime_data = SteamEngineData(
-        agent, presence, power, progress, plugin_busy, updates, jobs, owned, steam_engine_device(hass, entry), choice
+        agent,
+        presence,
+        power,
+        progress,
+        plugin_busy,
+        updates,
+        jobs,
+        owned,
+        steam_engine_device(hass, entry),
+        choice,
+        images,
     )
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
     # In this order: each part reads the ones before it
-    parts: tuple[Part, ...] = (presence, progress, plugin_busy, power, updates, hours, jobs, owned, notify, issues)
+    parts: tuple[Part, ...] = (
+        presence, progress, plugin_busy, power, updates, hours, jobs, owned, images, notify, issues
+    )
 
     # Start only when HA is running, so the watched entities have their states.
     @callback
@@ -196,6 +213,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: SteamEngineConfigEntry)
     delete_all(hass)
     # A new entry starts with empty lists (no old job or queue that starts by itself)
     await Store(hass, STORAGE_VERSION, STORAGE_KEY).async_remove()
+    await async_remove_images(hass)
 
 
 async def _async_options_updated(hass: HomeAssistant, entry: SteamEngineConfigEntry) -> None:

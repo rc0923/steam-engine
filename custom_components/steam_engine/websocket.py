@@ -7,6 +7,11 @@ keys of the unique IDs (<entry_id>_<key>, frozen), keys of "agent" the fields of
 the keys of CARD_AGENT_UNIQUE_IDS (library_free, restart_button, lock_button, close_games_button).
 An agent entity that is not in the registry yet is answered with its default entity ID. The states
 themselves the card reads from hass.states as usual.
+
+steam_engine/images: the image URLs the Steam store gave for the games the integration knows
+(steam_images.py), {"images": {"<appid>": {"header": "<url>", "capsule": "<url>"}}}. Only resolved
+games are in it; for the others the card keeps the old CDN paths. The integration fires the event
+steam_engine_images_updated when answers were added or changed, then the card asks again.
 """
 
 from __future__ import annotations
@@ -35,6 +40,7 @@ CARD_AGENT_UNIQUE_IDS: dict[str, tuple[str, str]] = {
 @callback
 def async_register_websocket(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_entities)
+    websocket_api.async_register_command(hass, ws_images)
 
 
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/entities"})
@@ -57,3 +63,13 @@ def ws_entities(hass: HomeAssistant, connection: websocket_api.ActiveConnection,
         domain = default_entity_id.split(".", 1)[0]
         agent[key] = registry.async_get_entity_id(domain, AGENT_PLATFORM, unique_id) or default_entity_id
     connection.send_result(msg["id"], {"entities": own, "agent": agent})
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/images"})
+@callback
+def ws_images(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    entries = hass.config_entries.async_loaded_entries(DOMAIN)
+    if not entries:
+        connection.send_error(msg["id"], "not_loaded", "Steam Engine is not set up")
+        return
+    connection.send_result(msg["id"], {"images": entries[0].runtime_data.images.resolved()})

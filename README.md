@@ -241,7 +241,7 @@ From the integration:
 | `sensor.steam_engine_updates` | Number of pending updates (attributes `games`, `check_running`, `auto_update`: games updated automatically; `active_hours`: `{start, end}` as `HH:MM` while they are switched on, else null; `deferred`: app IDs of automatic work waiting for the active hours; `deferred_until`: when they start, local ISO time, null while nothing waits) |
 | `sensor.steam_engine_not_installed` | Owned games that are not installed (attributes `games`, `owned`, `new`) |
 | `sensor.steam_engine_download_progress` | Download progress in percent (attributes `job`, `queue`) |
-| `sensor.steam_engine_current_game` | Name of the Steam game running on the PC, unknown when none runs (attributes `appid`, `started`; picture: the game's header image from the Steam CDN) |
+| `sensor.steam_engine_current_game` | Name of the Steam game running on the PC, unknown when none runs (attributes `appid`, `started`; picture: the game's header image, see below) |
 | `sensor.steam_engine_last_answer`, `sensor.steam_engine_query` | Details of the last update check |
 | `select.steam_engine_game_to_install` | Pick an owned game that is not installed (needs the Steam Web API key and SteamID64) |
 | `button.steam_engine_install_game` | Install the game picked in `select.steam_engine_game_to_install` |
@@ -264,6 +264,19 @@ the keys being those of the unique IDs (`pc`, `updates`, `not_installed`, `downl
 `current_game`, ...) and, for the agent, `library`, `install_status`, `history`, `agent_online`,
 `steam_downloading`, `steam_running`, `game_running`, `last_input`, `network`, `shutdown_button`,
 `library_free`, `restart_button`, `lock_button` and `close_games_button`.
+
+Game images: Steam's old fixed image paths
+(`https://cdn.cloudflare.steamstatic.com/steam/apps/<appid>/header.jpg`) give many newer games a
+grey placeholder. The real URLs carry a hash that only the Steam store knows, so the integration
+asks the store's public API (`store.steampowered.com/api/appdetails`, no key) for the games it knows: installed, with an update, owned and not installed, and the running one. It asks
+one game every 2 seconds, starting a minute after Home Assistant started, a new game about half a
+minute after it appeared, and waits (5 minutes, doubling up to 2 hours) when the store refuses. The
+answers are kept in `.storage/steam_engine.images` and asked again after 30 days; a game the store
+has no images for (removed, not sold in your region) is asked again after 7 days. The picture of
+`sensor.steam_engine_current_game` uses them, and the old path while a game has no answer yet. A
+custom card gets them from the WebSocket command `steam_engine/images`:
+`{"images": {"<appid>": {"header": "<url>", "capsule": "<url>"}}}`, only for games with an answer.
+The event `steam_engine_images_updated` (no data) says that answers were added or changed.
 
 From the agent on the PC (device "Steam PC"; these are the entity IDs of a new install, entities
 that already exist keep theirs):
@@ -368,6 +381,14 @@ and `header.jpg` for the hero and the sheet); they load only when they scroll in
 browser caches them. Your browser fetches them, Home Assistant does not. With `show_images: false`
 no image is loaded: the grid then shows a tinted tile with the game's name instead, as it does for a
 game Steam has no image for.
+
+Newer games (for example Battlefield 6) have no picture at these old paths: Steam answers them with
+a small grey placeholder. For those the card uses the image URLs the integration looked up in the
+Steam store (WebSocket command `steam_engine/images`); it fetches them when it starts and again when
+the integration fires the event `steam_engine_images_updated`. A game the integration has not looked
+up yet keeps the old path until then. Home Assistant lets only administrators subscribe to this
+event; for other users the card asks again every five minutes while games without a looked-up image
+are shown. With an older integration that does not know the command, the card keeps the old paths.
 
 ### Adding the card
 

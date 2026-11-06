@@ -1070,3 +1070,79 @@ test('a waiting game is marked in the rows, the grid and its sheet', () => {
   // Models without the attributes (older integration) mark nothing
   assert.equal(card.gameDetail('en', '4', libModel()).deferred, false);
 });
+
+// --- resolved images (steam_engine/images) ---
+
+const BF6_HEADER = 'https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/2807960/d7ae078e0a543a97ff5a5d72165999535b0b1cdc/header.jpg?t=1793314012';
+const BF6_CAPSULE = 'https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/2807960/d7ae078e0a543a97ff5a5d72165999535b0b1cdc/capsule_231x87.jpg?t=1793314012';
+
+test('resolved images: only valid entries with https URLs or paths of Home Assistant are kept', () => {
+  assert.deepEqual(card.normalizeImages(undefined), {});
+  assert.deepEqual(card.normalizeImages({ images: [] }), {});
+  assert.deepEqual(card.normalizeImages({}), {});
+  const images = card.normalizeImages({
+    images: {
+      2807960: { header: ` ${BF6_HEADER} `, capsule: BF6_CAPSULE },
+      440: { header: '/api/steam_engine/440.jpg', capsule: 7 },
+      550: { header: 'http://example.com/a.jpg', capsule: '//evil.example/b.jpg' },
+      660: { header: 'javascript:alert(1)' },
+      abc: { header: BF6_HEADER },
+      __proto__: { header: BF6_HEADER },
+      770: null,
+      880: { header: 'https://a b' },
+    },
+  });
+  assert.deepEqual(Object.keys(images).sort(), ['2807960', '440']);
+  assert.deepEqual(images['2807960'], { header: BF6_HEADER, capsule: BF6_CAPSULE });
+  assert.deepEqual(images['440'], { header: '/api/steam_engine/440.jpg', capsule: '' });
+});
+
+test('resolved images: the resolved URL wins, the CDN path is the fallback', () => {
+  const images = card.normalizeImages({ images: { 2807960: { header: BF6_HEADER, capsule: BF6_CAPSULE }, 1: { header: BF6_HEADER } } });
+  assert.equal(card.steamImageUrl(images, '2807960', 'header'), BF6_HEADER);
+  assert.equal(card.steamImageUrl(images, 2807960, 'capsule'), BF6_CAPSULE);
+  assert.equal(card.steamImageUrl(images, '2807960'), BF6_HEADER);
+  // Only one size resolved: the other is still better than Steam's grey placeholder
+  assert.equal(card.steamImageUrl(images, '1', 'capsule'), BF6_HEADER);
+  // Not resolved (or an older integration): the old paths, or the given fallback
+  assert.equal(card.steamImageUrl(images, '440', 'header'), card.pictureUrl('440'));
+  assert.equal(card.steamImageUrl(images, '440', 'capsule'), card.capsuleUrl('440'));
+  assert.equal(card.steamImageUrl({}, '440', 'header', '/local/raft.jpg'), '/local/raft.jpg');
+  assert.equal(card.steamImageUrl(null, '440', 'capsule'), card.capsuleUrl('440'));
+  assert.equal(card.steamImageUrl(images, 'toString', 'header'), card.pictureUrl('toString'));
+});
+
+test('resolved images: the signature changes exactly with the URLs', () => {
+  const a = card.normalizeImages({ images: { 2: { header: BF6_HEADER }, 1: { capsule: BF6_CAPSULE } } });
+  const b = card.normalizeImages({ images: { 1: { capsule: BF6_CAPSULE }, 2: { header: BF6_HEADER } } });
+  assert.equal(card.imagesSignature(a), card.imagesSignature(b));
+  assert.equal(card.imagesSignature({}), '');
+  assert.equal(card.imagesSignature(undefined), '');
+  const c = card.normalizeImages({ images: { 1: { capsule: BF6_CAPSULE }, 2: { header: BF6_HEADER, capsule: BF6_CAPSULE } } });
+  assert.notEqual(card.imagesSignature(a), card.imagesSignature(c));
+});
+
+test('resolved images: the model, the running game and the confirmations use them', () => {
+  const ids = { entities: { current_game: 'sensor.cur', updates: 'sensor.upd' }, agent: { library: 'sensor.lib' } };
+  const states = {
+    'sensor.cur': state('Battlefield 6', { appid: '2807960', entity_picture: 'https://cdn.cloudflare.steamstatic.com/steam/apps/2807960/header.jpg' }),
+    'sensor.lib': state('2', { games: [{ appid: '2807960', name: 'Battlefield 6' }, { appid: '440', name: 'TF2' }] }),
+    'sensor.upd': state('0', { games: [{ appid: '550', name: 'L4D2' }] }),
+  };
+  const images = card.normalizeImages({ images: { 2807960: { header: BF6_HEADER, capsule: BF6_CAPSULE } } });
+  const m = card.buildModel(states, ids, '', images);
+  assert.equal(m.current.picture, BF6_HEADER);
+  assert.equal(m.images, images);
+  assert.deepEqual(card.unresolvedImages(m), ['440', '550']);
+  // Without resolved images (older integration) the sensor's picture stays
+  const plain = card.buildModel(states, ids);
+  assert.equal(plain.current.picture, 'https://cdn.cloudflare.steamstatic.com/steam/apps/2807960/header.jpg');
+  assert.deepEqual(plain.images, {});
+  assert.deepEqual(card.unresolvedImages(plain), ['2807960', '440', '550']);
+  assert.deepEqual(card.unresolvedImages(null), []);
+  const config = card.normalizeConfig({});
+  const request = { action: 'uninstall', appid: '2807960', name: 'Battlefield 6', size: 1000 };
+  assert.equal(card.confirmContent('en', request, m, config, 'en').image, BF6_HEADER);
+  assert.equal(card.confirmContent('en', request, plain, config, 'en').image, card.pictureUrl('2807960'));
+  assert.equal(card.IMAGES_EVENT, 'steam_engine_images_updated');
+});
