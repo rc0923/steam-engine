@@ -82,12 +82,13 @@ export const TEXTS = {
     last_played: 'last played {date}',
     never_played: 'never played',
     drive_unavailable: 'drive not available',
-    no_api_key: 'To see the games you own but have not installed, enter the Steam Web API key and the Steam ID in the Steam Engine settings.',
+    no_api_key: 'No owned games from Steam yet. To see them, enter the Steam Web API key and the Steam ID in the Steam Engine settings; the game details of the Steam profile must be public.',
     no_games: 'No games installed.',
     nothing_missing: 'All owned games are installed.',
     free_most: '{free} free',
     free_of: '{free} free of {total}',
     free_unknown: 'No data from the PC yet.',
+    free_pc_off: 'The PC is off. Free space shows when it is on.',
     confirm_uninstall_title: 'Uninstall {name}?',
     confirm_uninstall_text: 'The game files ({size}) will be deleted from the PC.',
     confirm_uninstall_text_nosize: 'The game files will be deleted from the PC.',
@@ -178,12 +179,13 @@ export const TEXTS = {
     last_played: 'zuletzt {date}',
     never_played: 'nie gespielt',
     drive_unavailable: 'Laufwerk nicht verfügbar',
-    no_api_key: 'Um gekaufte, nicht installierte Spiele zu sehen, in den Einstellungen von Steam Engine den Steam-Web-API-Schlüssel und die Steam-ID eintragen.',
+    no_api_key: 'Noch keine gekauften Spiele von Steam. Um sie zu sehen, in den Einstellungen von Steam Engine den Steam-Web-API-Schlüssel und die Steam-ID eintragen; die Spieldetails des Steam-Profils müssen öffentlich sein.',
     no_games: 'Keine Spiele installiert.',
     nothing_missing: 'Alle gekauften Spiele sind installiert.',
     free_most: '{free} frei',
     free_of: '{free} frei von {total}',
     free_unknown: 'Noch keine Daten vom PC.',
+    free_pc_off: 'Der PC ist aus. Der freie Platz erscheint, sobald er an ist.',
     confirm_uninstall_title: '{name} deinstallieren?',
     confirm_uninstall_text: 'Die Spieldateien ({size}) werden vom PC gelöscht.',
     confirm_uninstall_text_nosize: 'Die Spieldateien werden vom PC gelöscht.',
@@ -405,8 +407,9 @@ export function updateGames(state) {
     .sort(byName);
 }
 
-/** Owned games that are not installed. known is false while Steam never answered for the account
- * (no Steam Web API key or Steam ID): then the card shows a hint instead of an empty list. */
+/** Owned games that are not installed. known is false while there are no owned games from Steam
+ * (no Steam Web API key or Steam ID, no answer yet, a private profile): then the card shows a hint
+ * instead of an empty list. */
 export function notInstalledGames(state) {
   const a = attrs(state);
   const raw = Array.isArray(a.games) ? a.games : [];
@@ -580,12 +583,24 @@ export function statusSignature(status) {
   return `${status.state}|${JSON.stringify(status.attributes || {})}`;
 }
 
-/** How the job ended for one game: ok, no_space, failed, game_running, skipped, aborted, or null
- * while it has not ended (or the end does not name the game). */
-export function jobOutcome(appid, status, mark) {
-  if (!status || statusSignature(status) === mark) return null;
+/** A running job names the game (as protocol.state_appids for a running job): started lists the
+ * games of the job, the other running states the one game they are about. */
+export function jobRunsFor(appid, status) {
+  if (!status || !jobActive(status.state, attrs(status))) return false;
   const a = attrs(status);
-  if (status.state === 'aborted') return 'aborted';
+  return asIds(status.state === 'started' ? a.appids : a.appid).includes(String(appid));
+}
+
+/** How the job ended for one game: ok, no_space, failed, game_running, skipped, aborted, or null
+ * while it has not ended (or the end does not name the game).
+ * ran: a running job named the game since the action was sent. Then an end equal to the mark is
+ * the end of that job (the end state has no job ID, so two jobs with the same result look alike).
+ * aborted names no games, so it only counts for a game whose job was seen running. */
+export function jobOutcome(appid, status, mark, ran = false) {
+  if (!status) return null;
+  if (!ran && statusSignature(status) === mark) return null;
+  const a = attrs(status);
+  if (status.state === 'aborted') return ran ? 'aborted' : null;
   if (status.state !== 'done' && status.state !== 'done_with_errors') return null;
   const id = String(appid);
   const has = (key) => asIds(a[key]).includes(id);
@@ -615,7 +630,7 @@ export function completionMessage(lang, tracked, libraryState, status) {
     }
     return null;
   }
-  const outcome = jobOutcome(tracked.appid, status, tracked.mark);
+  const outcome = jobOutcome(tracked.appid, status, tracked.mark, !!tracked.ran);
   if (!outcome) return null;
   if (outcome === 'ok') {
     return { type: 'success', text: t(lang, tracked.action === 'update' ? 'msg_updated' : 'msg_installed', { name: tracked.name }) };
@@ -801,6 +816,7 @@ function defineElements() {
       this._messageId = 0;
       this._timers = new Map();
       this._tracked = new Map();
+      this._sending = new Set();
       this._confirm = null;
       this._stored = storedCollapse();
       this._built = false;
@@ -1260,7 +1276,8 @@ function defineElements() {
     _freeBody(m) {
       const lang = this._lang;
       const locale = this._locale;
-      if (!m.free) return `<p class="hint">${escapeHtml(t(lang, 'free_unknown'))}</p>`;
+      // The agent's free space sensor expires while the PC is off and loses its libraries then
+      if (!m.free) return `<p class="hint">${escapeHtml(t(lang, m.pcOn ? 'free_unknown' : 'free_pc_off'))}</p>`;
       if (!m.free.libraries.length) {
         return `<div class="line">${escapeHtml(t(lang, 'free_most', { free: formatGb(m.free.free, locale) }))}</div>`;
       }
@@ -1314,12 +1331,17 @@ function defineElements() {
     }
 
     _checkTracked() {
-      if (!this._tracked.size) return;
+      if (!this._tracked.size && !this._sending.size) return;
       const lang = this._lang;
       const library = this._state('agent', 'library');
       const status = this._state('agent', 'install_status');
       const now = Date.now();
+      // The job may start before the action's answer arrives: note it for the games still being sent
+      for (const sending of this._sending) {
+        for (const appid of sending.appids) if (jobRunsFor(appid, status)) sending.ran.add(appid);
+      }
       for (const [key, tracked] of [...this._tracked]) {
+        if (tracked.action !== 'uninstall' && jobRunsFor(tracked.appid, status)) tracked.ran = true;
         const message = completionMessage(lang, tracked, library, status);
         if (message) {
           this._tracked.delete(key);
@@ -1454,6 +1476,8 @@ function defineElements() {
         waking = this._addMessage('info', t(lang, 'msg_waking', { name }), 0);
       }
       const mark = statusSignature(this._state('agent', 'install_status'));
+      const sending = { appids: games.map((g) => g.appid), ran: new Set() };
+      if (action === 'install' || action === 'update') this._sending.add(sending);
       try {
         const result = await this._hass.callWS({
           type: 'call_service',
@@ -1467,13 +1491,16 @@ function defineElements() {
           this._addMessage(message.type, message.text);
           if (message.track) {
             for (const game of games) {
-              this._tracked.set(`${action}:${game.appid}`, { action, appid: game.appid, name: game.name, mark, since: Date.now() });
+              this._tracked.set(`${action}:${game.appid}`, {
+                action, appid: game.appid, name: game.name, mark, ran: sending.ran.has(game.appid), since: Date.now(),
+              });
             }
           }
         }
       } catch (err) {
         this._addMessage('error', t(lang, 'msg_error', { name: name || t(lang, 'card_name'), error: errorText(err) }));
       } finally {
+        this._sending.delete(sending);
         if (waking) this._dropMessage(waking);
         this._busy.delete(key);
         this._lastBody = '';

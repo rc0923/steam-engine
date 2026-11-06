@@ -268,8 +268,24 @@ test('the end of a job is only taken when it came after the action', () => {
   assert.equal(card.jobOutcome('1', state('done', { skipped: '1' }), mark), 'skipped');
   // The end of another job (ours was queued)
   assert.equal(card.jobOutcome('1', state('done', { ok: ['2'] }), mark), null);
-  assert.equal(card.jobOutcome('1', state('aborted', {}), mark), 'aborted');
+  // aborted names no games: it only counts once the game's job was seen running
+  assert.equal(card.jobOutcome('1', state('aborted', {}), mark), null);
+  assert.equal(card.jobOutcome('1', state('aborted', {}), mark, true), 'aborted');
   assert.equal(card.jobOutcome('1', undefined, mark), null);
+  // A job with the same result as the one before: its end equals the mark, the run tells it apart
+  assert.equal(card.jobOutcome('1', state('done', { ok: ['1'] }), mark, true), 'ok');
+});
+
+test('a running job names the games it is about', () => {
+  assert.equal(card.jobRunsFor('1', state('started', { appids: ['1', '2'], count: 2 })), true);
+  assert.equal(card.jobRunsFor('3', state('started', { appids: ['1', '2'], count: 2 })), false);
+  assert.equal(card.jobRunsFor('1', state('downloading', { appid: '1', position: 1 })), true);
+  assert.equal(card.jobRunsFor('1', state('downloading', { appid: '2', position: 1 })), false);
+  assert.equal(card.jobRunsFor('1', state('error', { appid: '1', position: 1 })), true);
+  // Ends and states without a running job do not count
+  assert.equal(card.jobRunsFor('1', state('error', { appid: '1' })), false);
+  assert.equal(card.jobRunsFor('1', state('done', { ok: ['1'] })), false);
+  assert.equal(card.jobRunsFor('1', undefined), false);
 });
 
 test('completion messages name the game', () => {
@@ -288,6 +304,11 @@ test('completion messages name the game', () => {
   assert.deepEqual(card.completionMessage('en', install, library, state('done', { ok: ['1'] })), { type: 'success', text: 'Raft installed' });
   assert.equal(card.completionMessage('en', install, library, state('done_with_errors', { failed: ['1'] })).type, 'error');
   assert.equal(card.completionMessage('en', install, library, state('done', { ok: ['9'] })), null);
+  // The same end as at the tap, after the game's job was seen running
+  const same = card.statusSignature(state('done', { ok: ['1'] }));
+  assert.equal(card.completionMessage('en', { ...update, mark: same }, library, state('done', { ok: ['1'] })), null);
+  assert.deepEqual(card.completionMessage('en', { ...update, mark: same, ran: true }, library, state('done', { ok: ['1'] })),
+    { type: 'success', text: 'Raft updated' });
 });
 
 test('HTML is escaped and image URLs are built from the app ID', () => {
