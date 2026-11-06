@@ -82,6 +82,19 @@
               "api_key": "Schlüssel von steamcommunity.com/dev/apikey. Damit werden die gekauften Spiele abgefragt (nicht installiert, Neukäufe).",
               "steam_id": "SteamID64 (17 Ziffern, beginnt mit 7656), die Adresse deines Steam-Profils oder der Name aus deiner benutzerdefinierten Profil-URL (steamcommunity.com/id/deinname). Gespeichert wird die SteamID64."
             }
+          },
+          "active_hours": {
+            "name": "Aktivitätszeit (automatische Aufträge)",
+            "data": {
+              "enabled": "Auf Aktivitätszeit beschränken",
+              "start": "Von",
+              "end": "Bis"
+            },
+            "data_description": {
+              "enabled": "Automatische Updates und die automatische Installation von Neukäufen starten nur in dieser Zeit, und nur dann wird der PC dafür eingeschaltet. Was außerhalb anfällt, wartet und startet von selbst, sobald die Zeit beginnt. Alles, was du von Hand startest, läuft sofort. Die Prüfung auf Updates und Neukäufe läuft jederzeit (der PC bleibt aus).",
+              "start": "Beginn der Aktivitätszeit. Die Zeit darf über Mitternacht gehen (z. B. 22:00 bis 06:00).",
+              "end": "Ende der Aktivitätszeit. Ein dann noch laufender Auftrag wird fertig; wartende automatische Aufträge warten auf den nächsten Beginn. Dieselbe Zeit wie der Beginn heißt ganztägig."
+            }
           }
         }
       }
@@ -177,6 +190,19 @@
               "link": "Dashboard-Pfad, der beim Antippen einer Steam-Push geöffnet wird.",
               "api_key": "Schlüssel von steamcommunity.com/dev/apikey. Damit werden die gekauften Spiele abgefragt (nicht installiert, Neukäufe).",
               "steam_id": "SteamID64 (17 Ziffern, beginnt mit 7656), die Adresse deines Steam-Profils oder der Name aus deiner benutzerdefinierten Profil-URL (steamcommunity.com/id/deinname). Gespeichert wird die SteamID64."
+            }
+          },
+          "active_hours": {
+            "name": "Aktivitätszeit (automatische Aufträge)",
+            "data": {
+              "enabled": "Auf Aktivitätszeit beschränken",
+              "start": "Von",
+              "end": "Bis"
+            },
+            "data_description": {
+              "enabled": "Automatische Updates und die automatische Installation von Neukäufen starten nur in dieser Zeit, und nur dann wird der PC dafür eingeschaltet. Was außerhalb anfällt, wartet und startet von selbst, sobald die Zeit beginnt. Alles, was du von Hand startest, läuft sofort. Die Prüfung auf Updates und Neukäufe läuft jederzeit (der PC bleibt aus).",
+              "start": "Beginn der Aktivitätszeit. Die Zeit darf über Mitternacht gehen (z. B. 22:00 bis 06:00).",
+              "end": "Ende der Aktivitätszeit. Ein dann noch laufender Auftrag wird fertig; wartende automatische Aufträge warten auf den nächsten Beginn. Dieselbe Zeit wie der Beginn heißt ganztägig."
             }
           }
         }

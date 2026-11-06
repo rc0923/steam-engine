@@ -84,6 +84,13 @@ CONF_STALLED_MINUTES = "stalled_minutes"
 CONF_API_KEY = "api_key"
 CONF_STEAM_ID = "steam_id"
 
+# Active hours (active_hours.py): automatic work starts only inside this window of the day.
+# Times as HH:MM:SS (what the time selector stores); start == end means all day.
+SECTION_ACTIVE_HOURS = "active_hours"
+CONF_ACTIVE_ENABLED = "enabled"
+CONF_ACTIVE_START = "start"
+CONF_ACTIVE_END = "end"
+
 DEFAULT_OPTIONS: dict[str, dict] = {
     SECTION_PC: {
         CONF_REACHABLE_ENTITY: "",
@@ -114,6 +121,11 @@ DEFAULT_OPTIONS: dict[str, dict] = {
         CONF_STALLED_MINUTES: 20,
         CONF_API_KEY: "",
         CONF_STEAM_ID: "",
+    },
+    SECTION_ACTIVE_HOURS: {
+        CONF_ACTIVE_ENABLED: False,
+        CONF_ACTIVE_START: "08:00:00",
+        CONF_ACTIVE_END: "20:00:00",
     },
 }
 

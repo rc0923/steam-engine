@@ -128,10 +128,14 @@ TEXTS: dict[str, dict[str, str]] = {
         "updates_title_other": "{count} Steam updates",
         "updates_auto_one": " · {count} runs automatically",
         "updates_auto_other": " · {count} run automatically",
+        "updates_auto_deferred_one": " · {count} runs automatically at {time}",
+        "updates_auto_deferred_other": " · {count} run automatically at {time}",
         "updates_install_all": "Install all",
         # new purchases
         "purchase_title": "Steam: new purchase",
         "purchase_auto": "{names} will be installed automatically. The PC is switched on for it if needed.",
+        "purchase_auto_deferred": "{names} will be installed automatically at {time}, when the active hours "
+        "begin. The PC is switched on for it if needed.",
         "purchase_manual": "{names} — not installed yet.",
     },
     "de": {
@@ -248,9 +252,13 @@ TEXTS: dict[str, dict[str, str]] = {
         "updates_title_other": "{count} Steam-Updates",
         "updates_auto_one": " · {count} läuft automatisch",
         "updates_auto_other": " · {count} laufen automatisch",
+        "updates_auto_deferred_one": " · {count} läuft automatisch um {time}",
+        "updates_auto_deferred_other": " · {count} laufen automatisch um {time}",
         "updates_install_all": "Alle installieren",
         "purchase_title": "Steam: Neu gekauft",
         "purchase_auto": "{names} wird automatisch installiert. Der PC wird dafür bei Bedarf eingeschaltet.",
+        "purchase_auto_deferred": "{names} wird um {time} automatisch installiert, wenn die Aktivitätszeit "
+        "beginnt. Der PC wird dafür bei Bedarf eingeschaltet.",
         "purchase_manual": "{names} — noch nicht installiert.",
     },
 }

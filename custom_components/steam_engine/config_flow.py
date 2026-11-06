@@ -10,6 +10,7 @@ from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResu
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.data_entry_flow import section
 from homeassistant.helpers.selector import (
+    BooleanSelector,
     EntitySelector,
     EntitySelectorConfig,
     NumberSelector,
@@ -21,9 +22,13 @@ from homeassistant.helpers.selector import (
     TextSelector,
     TextSelectorConfig,
     TextSelectorType,
+    TimeSelector,
 )
 
 from .const import (
+    CONF_ACTIVE_ENABLED,
+    CONF_ACTIVE_END,
+    CONF_ACTIVE_START,
     CONF_AFTER_DOWNLOAD_MINUTES,
     CONF_API_KEY,
     CONF_AFTER_GAME_MINUTES,
@@ -44,6 +49,7 @@ from .const import (
     CONF_WAKE_ENTITY,
     DEFAULT_OPTIONS,
     DOMAIN,
+    SECTION_ACTIVE_HOURS,
     SECTION_AUTO_OFF,
     SECTION_IDLE_PROMPT,
     SECTION_NOTIFY,
@@ -93,6 +99,7 @@ def _schema(hass: HomeAssistant, opts: dict[str, dict]) -> vol.Schema:
     prompt = opts[SECTION_IDLE_PROMPT]
     reminder = opts[SECTION_REMINDER]
     steam = opts[SECTION_STEAM]
+    active = opts[SECTION_ACTIVE_HOURS]
     minutes = "min"
     return vol.Schema(
         {
@@ -185,6 +192,16 @@ def _schema(hass: HomeAssistant, opts: dict[str, dict]) -> vol.Schema:
                     }
                 ),
                 {"collapsed": False},
+            ),
+            vol.Required(SECTION_ACTIVE_HOURS): section(
+                vol.Schema(
+                    {
+                        vol.Required(CONF_ACTIVE_ENABLED, default=active[CONF_ACTIVE_ENABLED]): BooleanSelector(),
+                        vol.Required(CONF_ACTIVE_START, default=active[CONF_ACTIVE_START]): TimeSelector(),
+                        vol.Required(CONF_ACTIVE_END, default=active[CONF_ACTIVE_END]): TimeSelector(),
+                    }
+                ),
+                {"collapsed": not active[CONF_ACTIVE_ENABLED]},
             ),
         }
     )

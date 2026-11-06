@@ -75,7 +75,10 @@ class _UpdatesEntity(SensorEntity):
 
 class SteamUpdatesSensor(_UpdatesEntity, RestoreEntity):
     """Number of installed games with an update, attribute games [{appid, name, size_mb}];
-    auto_update: app IDs whose updates start without asking."""
+    auto_update: app IDs whose updates start without asking; active_hours: {start, end} (HH:MM)
+    while they are switched on, else None; deferred: app IDs of automatic work (updates, new
+    purchases) waiting for them; deferred_until: their next start (local ISO time) while games
+    wait, else None."""
 
     _attr_has_entity_name = True
     _attr_translation_key = "updates"
@@ -98,10 +101,16 @@ class SteamUpdatesSensor(_UpdatesEntity, RestoreEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
+        hours = self._jobs.hours
+        deferred = self._jobs.deferred
+        until = hours.next_start if deferred else None
         return {
             "games": self._updates.outdated,
             "check_running": self._updates.running,
             "auto_update": self._jobs.auto_update,
+            "active_hours": hours.attribute(),
+            "deferred": deferred,
+            "deferred_until": dt_util.as_local(until).isoformat() if until is not None else None,
         }
 
 

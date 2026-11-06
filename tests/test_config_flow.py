@@ -12,11 +12,15 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
 
 from custom_components.steam_engine.const import (
+    CONF_ACTIVE_ENABLED,
+    CONF_ACTIVE_END,
+    CONF_ACTIVE_START,
     CONF_API_KEY,
     CONF_NOTIFY_SERVICE,
     CONF_STEAM_ID,
     DEFAULT_OPTIONS,
     DOMAIN,
+    SECTION_ACTIVE_HOURS,
     SECTION_NOTIFY,
     SECTION_PC,
     SECTION_STEAM,
@@ -129,3 +133,25 @@ async def test_options_notify_service(hass: HomeAssistant) -> None:
         result = await hass.config_entries.options.async_configure(result["flow_id"], form)
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["data"][SECTION_NOTIFY][CONF_NOTIFY_SERVICE] == "mobile_app_phone"
+
+
+async def test_options_active_hours(hass: HomeAssistant) -> None:
+    """Off by default (08:00 to 20:00 preset); a window across midnight is saved as entered."""
+    assert DEFAULT_OPTIONS[SECTION_ACTIVE_HOURS] == {
+        CONF_ACTIVE_ENABLED: False,
+        CONF_ACTIVE_START: "08:00:00",
+        CONF_ACTIVE_END: "20:00:00",
+    }
+    entry = MockConfigEntry(domain=DOMAIN, data={}, options=merged_options({}))
+    entry.add_to_hass(hass)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    form = _form_input()
+    form[SECTION_ACTIVE_HOURS] = {CONF_ACTIVE_ENABLED: True, CONF_ACTIVE_START: "22:00:00", CONF_ACTIVE_END: "06:00:00"}
+    with patch("custom_components.steam_engine.async_setup_entry", return_value=True):
+        result = await hass.config_entries.options.async_configure(result["flow_id"], form)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"][SECTION_ACTIVE_HOURS] == {
+        CONF_ACTIVE_ENABLED: True,
+        CONF_ACTIVE_START: "22:00:00",
+        CONF_ACTIVE_END: "06:00:00",
+    }

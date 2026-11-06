@@ -928,3 +928,145 @@ test('the flags and info line of a game sheet', () => {
   assert.deepEqual(card.sheetMeta('en', 'en', card.gameDetail('en', '8', m)), []);
   for (const key of Object.keys(card.FLAG_ICONS)) assert.notEqual(card.t('de', key), key);
 });
+
+// --- active hours ---
+
+test('the active hours and the waiting work come from the updates sensor', () => {
+  assert.equal(card.activeHours(state('0', {})), null);
+  assert.equal(card.activeHours(state('0', { active_hours: null })), null);
+  assert.equal(card.activeHours(state('0', { active_hours: { start: '25:00', end: '20:00' } })), null);
+  assert.equal(card.activeHours(state('0', { active_hours: ['08:00', '20:00'] })), null);
+  assert.deepEqual(card.activeHours(state('0', { active_hours: { start: '08:00', end: '20:00' } })), { start: '08:00', end: '20:00' });
+  // Seconds are dropped, a short hour is padded
+  assert.deepEqual(card.activeHours(state('0', { active_hours: { start: '8:00', end: '06:30:00' } })), { start: '08:00', end: '06:30' });
+
+  assert.deepEqual(card.deferredWork(state('0', {})), { until: '', appids: new Set() });
+  assert.deepEqual(card.deferredWork(state('0', { deferred_until: 'soon', deferred: [] })), { until: '', appids: new Set() });
+  const waiting = card.deferredWork(state('0', { deferred_until: '2026-11-07T08:00:00+01:00', deferred: ['10', 20, 'x'] }));
+  assert.equal(waiting.until, '2026-11-07T08:00:00+01:00');
+  assert.deepEqual([...waiting.appids], ['10', '20']);
+});
+
+test('the active hours and their next start are written as the locale does', () => {
+  assert.equal(card.formatClock('08:00', 'de'), '08:00');
+  assert.match(card.formatClock('20:00', 'en'), /^8:00\sPM$/);
+  assert.equal(card.formatClock('24:00', 'de'), '');
+  assert.equal(card.formatWindow('de', { start: '08:00', end: '20:00' }, 'de'), '08:00 – 20:00');
+  assert.equal(card.formatWindow('de', { start: '22:00', end: '06:00' }, 'de'), '22:00 – 06:00');
+  assert.equal(card.formatWindow('en', { start: '08:00', end: '08:00' }, 'en'), 'all day');
+  assert.equal(card.formatWindow('en', null, 'en'), '');
+
+  // Local times, so the test holds in every time zone
+  const now = new Date(2026, 10, 6, 22, 0);
+  const at = (day, hour) => new Date(2026, 10, day, hour, 0).toISOString();
+  assert.equal(card.formatDeferredStart('de', at(6, 23), 'de', now), 'startet um 23:00');
+  assert.equal(card.formatDeferredStart('de', at(7, 8), 'de', now), 'startet morgen um 08:00');
+  assert.match(card.formatDeferredStart('en', at(7, 8), 'en', now), /^starts tomorrow at 8:00\sAM$/);
+  assert.match(card.formatDeferredStart('de', at(9, 8), 'de', now), /^startet am Mo\., 9\. Nov\. um 08:00$/);
+  assert.equal(card.formatDeferredStart('en', 'never', 'en', now), '');
+  assert.equal(card.formatDeferredStart('en', '', 'en', now), '');
+
+  // Rendered again just after midnight
+  assert.equal(card.msToNextDay(now), 2 * 3600 * 1000 + 1000);
+  assert.equal(card.msToNextDay(new Date(2026, 10, 6, 23, 59, 59, 900)), 1100);
+});
+
+test('the next start is shown in the time zone of Home Assistant, like the active hours', () => {
+  // 22:00 in Berlin; the window opens at 08:00 Berlin time
+  const now = new Date('2026-11-06T21:00:00Z');
+  const until = '2026-11-07T08:00:00+01:00';
+  assert.equal(card.formatDeferredStart('de', until, 'de', now, 'Europe/Berlin'), 'startet morgen um 08:00');
+  assert.equal(card.formatDeferredStart('de', until, 'de', now, 'Europe/London'), 'startet morgen um 07:00');
+  // The day is counted in that zone too: 16:00 in New York, the start is at 02:00 there tomorrow
+  assert.equal(card.formatDeferredStart('de', until, 'de', now, 'America/New_York'), 'startet morgen um 02:00');
+  // An unknown zone falls back to the browser's
+  assert.equal(
+    card.formatDeferredStart('de', until, 'de', now, 'No/Zone'),
+    card.formatDeferredStart('de', until, 'de', now),
+  );
+
+  // Rendered again just after midnight there, also on the days of 25 and 23 hours (DST)
+  assert.equal(card.msToNextDay(now, 'Europe/Berlin'), 2 * 3600 * 1000 + 1000);
+  assert.equal(card.msToNextDay(new Date('2026-10-24T22:30:00Z'), 'Europe/Berlin'), 24.5 * 3600 * 1000 + 1000);
+  assert.equal(card.msToNextDay(new Date('2027-03-27T23:30:00Z'), 'Europe/Berlin'), 22.5 * 3600 * 1000 + 1000);
+
+  // The model carries the zone to the hint
+  const m = { deferredUntil: until, deferred: new Set(), names: {}, timeZone: 'Europe/London' };
+  assert.equal(card.deferredHint('de', m, 'de', now).text, 'Wartet auf Aktivitätszeit – startet morgen um 07:00');
+  assert.equal(card.buildModel({}, {}, 'Europe/Berlin').timeZone, 'Europe/Berlin');
+  assert.equal(card.buildModel({}, {}).timeZone, '');
+});
+
+const deferredIds = {
+  entities: { pc: 'switch.pc', updates: 'sensor.u', not_installed: 'sensor.n', download_progress: 'sensor.p' },
+  agent: { library: 'sensor.lib', install_status: 'sensor.job' },
+};
+const deferredStates = (updates, progress = { job: [], queue: [] }) => ({
+  'switch.pc': state('off'),
+  'sensor.u': state('2', {
+    games: [{ appid: '4', name: 'Delta' }, { appid: '5', name: 'Epsilon' }], auto_update: ['4', '5'], ...updates,
+  }),
+  'sensor.n': state('1', { games: [{ appid: '8', name: 'Theta' }], owned: [8], new: ['8'] }),
+  'sensor.p': state('0', progress),
+  'sensor.lib': state('2', { games: [{ appid: '4', name: 'Delta' }, { appid: '5', name: 'Epsilon' }] }),
+  'sensor.job': state('done', {}),
+});
+
+test('the model: waiting games leave the queue, manual actions stay', () => {
+  const off = card.buildModel(deferredStates({ active_hours: null, deferred_until: null, deferred: [] }), deferredIds);
+  assert.equal(off.activeHours, null);
+  assert.equal(off.deferredUntil, '');
+  assert.deepEqual([...off.deferred], []);
+  assert.equal(card.deferredHint('en', off, 'en'), null);
+
+  const until = new Date(2026, 10, 7, 8, 0).toISOString();
+  const m = card.buildModel(deferredStates(
+    { active_hours: { start: '08:00', end: '20:00' }, deferred_until: until, deferred: ['4', '8', '5'] },
+    { job: ['5'], queue: ['4', '8', '9'] },
+  ), deferredIds);
+  assert.deepEqual(m.activeHours, { start: '08:00', end: '20:00' });
+  assert.equal(m.deferredUntil, until);
+  // 5 was handed to the PC: it is not waiting any more
+  assert.deepEqual([...m.deferred], ['4', '8']);
+  assert.deepEqual(m.job.queue, ['9']);
+  assert.deepEqual([...m.open], ['5', '9']);
+  // A tap on Update or Install starts a waiting game at once, also while the PC is off
+  assert.equal(card.rowActions({ list: 'updates', game: m.updates[0], pcOn: false, open: m.open }).update, true);
+  assert.equal(card.rowActions({ list: 'not_installed', game: m.notInstalled.games[0], pcOn: false, open: m.open }).install, true);
+
+  const hint = card.deferredHint('de', m, 'de', new Date(2026, 10, 6, 22, 0));
+  assert.deepEqual(hint, { text: 'Wartet auf Aktivitätszeit – startet morgen um 08:00', names: 'Delta, Theta' });
+  // Without a valid start time: the hint still says that games wait
+  assert.deepEqual(card.deferredHint('en', { ...m, deferredUntil: '' }, 'en'), { text: 'Waiting for active hours', names: 'Delta, Theta' });
+  // A waiting time without games (e.g. the automatic retry) shows the time alone
+  assert.equal(card.deferredHint('en', { ...m, deferred: new Set() }, 'en', new Date(2026, 10, 7, 1, 0)).names, '');
+  // The configured window is a line of the PC details
+  const facts = card.pcFacts('de', { ...m, steamRunning: null, safe: null, network: null }, 'de');
+  assert.deepEqual(facts, [['Aktivitätszeit', '08:00 – 20:00']]);
+});
+
+test('a waiting game is marked in the rows, the grid and its sheet', () => {
+  const m = { ...libModel(), deferred: new Set(['4', '8', '2']) };
+  const keys = (list) => list.map((x) => x.key);
+  // Tiles: waiting instead of the update tag; the updates list keeps its auto mark
+  assert.deepEqual(keys(card.rowState('installed', { appid: '4' }, m).tags), ['badge_deferred']);
+  const row = card.rowState('updates', { appid: '4', auto: true }, m);
+  assert.deepEqual([row.tone, keys(row.tags)], ['amber', ['badge_deferred', 'badge_auto']]);
+  assert.deepEqual(keys(card.rowState('not_installed', { appid: '8', new: true }, m).tags), ['badge_deferred', 'badge_new']);
+  // The running game is not waiting
+  assert.deepEqual(keys(card.rowState('installed', { appid: '2' }, m).tags), ['tag_downloading']);
+  // Library: the flag with its icon, no second update flag
+  const tile = card.gridTile('de', 'de', 'updates', m.updates[0], m);
+  assert.deepEqual(tile.flags, [{ key: 'badge_deferred', tone: 'neutral', icon: 'mdi:clock-outline', text: 'wartet' }]);
+  assert.equal(tile.update, true);
+  assert.match(card.gridTile('en', 'en', 'installed', m.library[3], m).label, /^Delta, waiting, /);
+  // Sheet: waiting, and Update stays
+  const detail = card.gameDetail('en', '4', m);
+  assert.deepEqual([detail.deferred, detail.queued], [true, false]);
+  assert.deepEqual(keys(card.sheetFlags('en', detail)), ['badge_deferred']);
+  assert.deepEqual(card.sheetActions(detail, m, card.normalizeConfig({})), ['launch', 'update', 'auto', 'uninstall']);
+  assert.deepEqual(keys(card.sheetFlags('en', card.gameDetail('en', '8', m))), ['badge_deferred', 'badge_new', 'not_installed']);
+  assert.equal(card.gameDetail('en', '2', m).deferred, false);
+  // Models without the attributes (older integration) mark nothing
+  assert.equal(card.gameDetail('en', '4', libModel()).deferred, false);
+});

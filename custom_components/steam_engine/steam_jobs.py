@@ -4,8 +4,9 @@ automatic updates.
 The lists live in the integration's store (.storage/steam_engine.lists): job (games handed to the
 PC whose end was not seen yet), queue (games waiting for the running job), after_game (games not
 started because a game was running, sent once it is closed), reported (updates already announced
-by push, steam_notify.py), auto_update (games whose updates start without asking) and auto_tries
-(automatic jobs per game and public state).
+by push, steam_notify.py), auto_update (games whose updates start without asking), auto_tries
+(automatic jobs per game and public state), auto_added (games of the queue or of after_game that
+automatic work put there, see below) and auto_added_new (those of them that are new purchases).
 
 A job ends with done or done_with_errors, whose result lists name its games, or with aborted. The
 job list keeps every game handed to the PC until an end names it; what is open goes out again (with
@@ -15,6 +16,17 @@ it did not finish, and a hand-over a reload stopped goes out again. Only end sta
 an end read again after a restart of HA or an MQTT reconnect (steam_progress.py tells) only takes
 the games it names off the job list, without pushes. The PC side leaves out games of a job that runs
 or just ended, so a command sent again does no harm.
+
+Active hours (active_hours.py): automatic work, that is the automatic updates (with their second
+try) and new purchases installed by themselves, starts only while the window is open. Outside it
+such games go into the queue, marked in auto_added, and wait there without waking the PC; a job
+started by hand meanwhile leaves them in the queue. When the window opens (or at a start of Home
+Assistant inside it) what waited goes out as one job, waking the PC; games that need nothing any
+more by then (installed and up to date, automatic updates switched off, or an update of a game
+uninstalled meanwhile) are dropped. The PC is woken before they leave the queue: if it does not
+come, they stay there and wait for the agent inside the window, or for its next start. Games added
+by hand never wait, and a job already handed to the PC (the job list) goes on at any time, as a
+download Steam started does. While the window is switched off (or all day) nothing is marked.
 """
 
 from __future__ import annotations
@@ -32,7 +44,8 @@ from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from . import protocol
-from .agent_entities import AgentEntities, async_send_agent_command
+from .active_hours import ActiveHours
+from .agent_entities import AgentEntities, async_send_agent_command, library_games
 from .const import (
     CONF_NOTIFY_SERVICE,
     CONF_STEAM_LINK,
@@ -63,6 +76,8 @@ REPORTED = "reported"
 AUTO_UPDATE = "auto_update"
 WAITING = "after_game"
 AUTO_TRIES_KEY = "auto_tries"  # {appid: [public state, jobs sent]}
+AUTO_ADDED = "auto_added"  # games of QUEUE or WAITING added by automatic work (active hours)
+AUTO_NEW = "auto_added_new"  # of AUTO_ADDED: new purchases (the others are updates)
 SORTED_LISTS = (REPORTED, AUTO_UPDATE)  # the others keep the order of the requests
 
 
@@ -84,11 +99,13 @@ class SteamJobs(Part):
         progress: SteamProgress,
         updates: SteamUpdates,
         agent: AgentEntities,
+        hours: ActiveHours,
     ) -> None:
         super().__init__(hass)
         self._entry = entry
         self.tx = Texts(hass)
         self.agent = agent
+        self.hours = hours
         self.power = power
         self.progress = progress
         self.updates = updates
@@ -98,7 +115,15 @@ class SteamJobs(Part):
         self._queue_timer: CALLBACK_TYPE | None = None
         self._was_running = False
         self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, STORAGE_KEY)
-        self._lists: dict[str, list[str]] = {JOB: [], QUEUE: [], REPORTED: [], AUTO_UPDATE: [], WAITING: []}
+        self._lists: dict[str, list[str]] = {
+            JOB: [],
+            QUEUE: [],
+            REPORTED: [],
+            AUTO_UPDATE: [],
+            WAITING: [],
+            AUTO_ADDED: [],
+            AUTO_NEW: [],
+        }
         self._auto_tries: dict[str, tuple[str, int]] = {}
         self._uninstall_sent: dict[str, datetime] = {}
 
@@ -126,6 +151,7 @@ class SteamJobs(Part):
             )
         )
         self._unsubs.append(self.hass.bus.async_listen(EVENT_CHECK_DONE, self._on_check_done))
+        self._unsubs.append(self.hours.async_add_listener(self._on_hours))
         self._unsubs.append(self._cancel_queue_timer)
         self._was_running = self.progress.job_running
         # The job state as found after a restart or reload: settle the lists like after an end
@@ -134,8 +160,11 @@ class SteamJobs(Part):
         if status is not None and status.state in protocol.ENDED:
             start_task(self.hass, self._entry, self._job_ended(status.state, dict(status.attributes), False), "job end")
         # What is open goes out once no job runs (also a hand-over a reload stopped)
-        if self._lists[JOB] or self._lists[QUEUE]:
+        if self._has_open():
             self._schedule_queue()
+        # Automatic work that waited for the active hours, which are open now
+        if self.hours.is_open() and self._held():
+            start_task(self.hass, self._entry, self._start_held(), "active hours")
         # Games that waited for a game before a restart
         self._drain_waiting()
 
@@ -160,6 +189,28 @@ class SteamJobs(Part):
     @property
     def auto_update(self) -> list[str]:
         return list(self._lists[AUTO_UPDATE])
+
+    @property
+    def deferred(self) -> list[str]:
+        """Games of automatic work waiting for the active hours (none while they are open)."""
+        return [] if self.hours.is_open() else self._held()
+
+    def _held(self) -> list[str]:
+        """Games of the queue and of after_game that automatic work added."""
+        auto = set(self._lists[AUTO_ADDED])
+        return [i for i in dict.fromkeys(self._lists[QUEUE] + self._lists[WAITING]) if i in auto]
+
+    def _sendable_queue(self) -> list[str]:
+        """The games of the queue that may go out now: outside the active hours not those of
+        automatic work."""
+        if self.hours.is_open():
+            return self._list(QUEUE)
+        auto = set(self._lists[AUTO_ADDED])
+        return [i for i in self._lists[QUEUE] if i not in auto]
+
+    def _has_open(self) -> bool:
+        """Something may go out now: the rest of a job, or games of the queue."""
+        return bool(self._lists[JOB] or self._sendable_queue())
 
     def job_running(self) -> bool:
         """A job runs on the PC as far as HA can tell: protocol.job_active with progress in the last
@@ -194,6 +245,12 @@ class SteamJobs(Part):
         if values == self._lists[key]:
             return
         self._lists[key] = values
+        if key in (QUEUE, WAITING, AUTO_ADDED, AUTO_NEW):
+            # Marks only for games still in the queue or waiting for a game
+            present = set(self._lists[QUEUE]) | set(self._lists[WAITING])
+            self._lists[AUTO_ADDED] = [i for i in self._lists[AUTO_ADDED] if i in present]
+            marked = set(self._lists[AUTO_ADDED])
+            self._lists[AUTO_NEW] = [i for i in self._lists[AUTO_NEW] if i in marked]
         await self._save()
         self._notify_listeners()
 
@@ -254,7 +311,7 @@ class SteamJobs(Part):
         if new.state not in protocol.ENDED:
             return
         # Something may follow: Steam stays busy from now until the queue moved on
-        if self._lists[JOB] or self._lists[QUEUE] or (live and new.attributes.get("game_running")):
+        if self._has_open() or (live and new.attributes.get("game_running")):
             self._schedule_queue()
         # Not eager: the pushes of this change see the lists as they were
         start_task(
@@ -275,7 +332,7 @@ class SteamJobs(Part):
             await self._set_list(JOB, remaining)
         if live:
             await self._wait_or_queue(parse_appids(attrs.get("game_running") or []))
-        if self._list(JOB) or self._list(QUEUE):
+        if self._has_open():
             self._schedule_queue()
         else:
             self._cancel_queue_timer()  # nothing follows: Steam is free
@@ -286,7 +343,7 @@ class SteamJobs(Part):
         old end read again ran out, no progress for 6 h): what is open goes out once the agent is
         online."""
         was_running, self._was_running = self._was_running, self.progress.job_running
-        if was_running and not self._was_running and (self._lists[JOB] or self._lists[QUEUE]):
+        if was_running and not self._was_running and self._has_open():
             self._schedule_queue()
 
     async def _wait_or_queue(self, game_running: list[str]) -> None:
@@ -310,7 +367,7 @@ class SteamJobs(Part):
             return
         self._drain_waiting()
         if event.data["entity_id"] == self.agent.agent_online and new.state == "on":
-            if self._list(JOB) or self._list(QUEUE):
+            if self._has_open():
                 self._schedule_queue()
 
     @callback
@@ -324,13 +381,37 @@ class SteamJobs(Part):
         appids = self._list(WAITING)
         if not appids:
             return
+        auto = set(self._lists[AUTO_ADDED])
         await self._set_list(WAITING, [])
         _LOGGER.info("Game closed, installing what waited for it: %s", appids)
-        await self.async_install(appids)
+        by_hand = [i for i in appids if i not in auto]
+        if by_hand:
+            await self.async_install(by_hand)
+        automatic = [i for i in appids if i in auto]
+        if automatic:
+            await self.async_install(automatic, automatic=True)
 
-    async def async_wait_for_game(self, appids: Iterable[str]) -> None:
+    async def async_wait_for_game(self, appids: Iterable[str], automatic: bool = False) -> None:
         """Install these games once the running game is closed (an update of the game itself)."""
-        await self._set_list(WAITING, self._list(WAITING) + list(appids))
+        appids = list(appids)
+        await self._set_list(WAITING, self._list(WAITING) + appids)
+        if automatic:
+            await self._mark(appids)
+
+    async def _mark(self, appids: Iterable[str], purchase: bool = False) -> None:
+        """Mark games as added by automatic work (only while the active hours limit it); purchase:
+        new purchases, not updates."""
+        if self.hours.limited:
+            appids = list(appids)
+            await self._set_list(AUTO_ADDED, self._list(AUTO_ADDED) + appids)
+            if purchase:
+                await self._set_list(AUTO_NEW, self._list(AUTO_NEW) + appids)
+
+    async def _unmark(self, appids: Iterable[str]) -> None:
+        """Games asked for by hand: they never wait for the active hours."""
+        ids = set(appids)
+        if ids & set(self._lists[AUTO_ADDED]):
+            await self._set_list(AUTO_ADDED, [i for i in self._list(AUTO_ADDED) if i not in ids])
 
     @callback
     def _schedule_queue(self) -> None:
@@ -358,10 +439,10 @@ class SteamJobs(Part):
         _schedule_queue."""
         try:
             async with self._lock:
-                if self.job_running() or not (self._list(JOB) or self._list(QUEUE)):
+                if self.job_running() or not self._has_open():
                     return
                 if not self._agent_online():
-                    _LOGGER.info("Steam job waits for the agent: %s", self._list(JOB) + self._list(QUEUE))
+                    _LOGGER.info("Steam job waits for the agent: %s", self._list(JOB) + self._sendable_queue())
                     return
                 await self._take_queue([])
                 _LOGGER.info("Queue moves on: %s", self._list(JOB))
@@ -371,24 +452,37 @@ class SteamJobs(Part):
 
     async def _take_queue(self, appids: list[str]) -> None:
         """The queue and these games join the job list. Only the games taken leave the queue: an end
-        seen meanwhile may add some (_job_ended does not wait for the lock)."""
-        taken = self._list(QUEUE)
+        seen meanwhile may add some (_job_ended does not wait for the lock). Outside the active hours
+        the games of automatic work stay in the queue."""
+        taken = self._sendable_queue()
         await self._set_list(JOB, self._list(JOB) + taken + appids)
         await self._set_list(QUEUE, [i for i in self._list(QUEUE) if i not in taken])
 
     # --- install / update ------------------------------------------------------------------
 
-    async def async_install(self, appids: list[str]) -> dict[str, Any]:
+    async def async_install(self, appids: list[str], automatic: bool = False, purchase: bool = False) -> dict[str, Any]:
         """Install or update games. While a job runs they wait in the queue; a game the job has or
-        that is queued already is not added again."""
+        that is queued already is not added again. automatic: work the integration starts by
+        itself (automatic updates, new purchases with purchase); outside the active hours it waits in
+        the queue for them. Games asked for by hand go out at once, also those automatic work queued
+        before."""
         appids = list(dict.fromkeys(appids))
         if not appids:
             return {"queued": False, "sent": False, "reason": "invalid_appid"}
         async with self._lock:
+            if not automatic:
+                await self._unmark(appids)
             # Sent now: no longer waiting for a game (if a game still runs, the result puts it back)
             waiting = self._list(WAITING)
             if any(i in waiting for i in appids):
                 await self._set_list(WAITING, [i for i in waiting if i not in appids])
+            if automatic and not self.hours.is_open():
+                open_ids = set(self._list(JOB)) | set(self._list(QUEUE))
+                new = [i for i in appids if i not in open_ids]
+                await self._set_list(QUEUE, self._list(QUEUE) + new)
+                await self._mark(new, purchase)
+                _LOGGER.info("Outside the active hours, waiting for them: %s", new)
+                return {"queued": bool(new), "sent": False, "deferred": True}
             if self.job_running():
                 open_ids = set(self._list(JOB)) | set(self._list(QUEUE))
                 new = [i for i in appids if i not in open_ids]
@@ -396,6 +490,8 @@ class SteamJobs(Part):
                     _LOGGER.info("Already in the running job or the queue: %s", appids)
                     return {"queued": False, "sent": False, "reason": "already_queued"}
                 await self._set_list(QUEUE, self._list(QUEUE) + new)
+                if automatic:
+                    await self._mark(new, purchase)
                 _LOGGER.info("Job running, queued: %s", new)
                 return {"queued": True, "sent": False}
             # No job runs: everything open goes out as one job
@@ -404,13 +500,19 @@ class SteamJobs(Part):
             return {"queued": False, "sent": sent, "woken": woken}
 
     async def _wake_and_send(self) -> tuple[bool, bool]:
-        wake = await self.power.async_wake(self.agent.agent_online, "on", WAKE_TIMEOUT)
+        wake = await self._wake_for_job(self._list(JOB))
         if not wake["ready"]:
             # The job list stays and goes out once the agent is online (_on_agent_or_game)
-            _LOGGER.warning("Steam agent not reachable, the job waits for it: %s", self._list(JOB))
-            self._push_unreachable("install_failed_title", TAG_PROGRESS, "mdi:lan-disconnect", self.tx("install_pending"))
             return wake["woken"], False
         return wake["woken"], await self._send()
+
+    async def _wake_for_job(self, appids: list[str]) -> dict[str, bool]:
+        """Wake the PC if needed and wait for the agent; a push when it does not come."""
+        wake = await self.power.async_wake(self.agent.agent_online, "on", WAKE_TIMEOUT)
+        if not wake["ready"]:
+            _LOGGER.warning("Steam agent not reachable, the job waits for it: %s", appids)
+            self._push_unreachable("install_failed_title", TAG_PROGRESS, "mdi:lan-disconnect", self.tx("install_pending"))
+        return wake
 
     async def _send(self) -> bool:
         """Hand the job list to the agent: up to SEND_TRIES commands, each waiting for a state of
@@ -441,6 +543,56 @@ class SteamJobs(Part):
             return False
         return bool(protocol.state_appids(state.state, state.attributes) & set(sent))
 
+    # --- active hours ----------------------------------------------------------------------
+
+    @callback
+    def _on_hours(self) -> None:
+        """The active hours opened or closed: once open, what waited for them goes out."""
+        self._notify_listeners()  # the updates sensor shows what waits
+        if self.hours.is_open() and self._held():
+            start_task(self.hass, self._entry, self._start_held(), "active hours")
+
+    def _no_longer_needed(self, appids: list[str]) -> list[str]:
+        """Of these games of automatic work: those installed and up to date by now, installed and
+        outdated with automatic updates switched off meanwhile, or updates of games no longer
+        installed (uninstalled on the PC meanwhile; the update must not install them again). None
+        while the library is not known."""
+        games = library_games(self.hass, self.agent)
+        if games is None:
+            return []
+        installed = {str(g.get("appid")) for g in games}
+        outdated = {str(g.get("appid")) for g in self.updates.outdated}
+        auto = set(self._lists[AUTO_UPDATE])
+        purchases = set(self._lists[AUTO_NEW])
+        return [
+            i
+            for i in appids
+            if (i in installed and (i not in outdated or i not in auto)) or (i not in installed and i not in purchases)
+        ]
+
+    async def _start_held(self) -> None:
+        """The active hours are open: the games of automatic work that waited in the queue go out
+        as one job (with what else is open), waking the PC. While a job runs they follow it with
+        the queue; games waiting for a game to close go once it is closed (_drain_waiting)."""
+        async with self._lock:
+            held = [i for i in self._held() if i in self._lists[QUEUE]]
+            if not held or not self.hours.is_open() or self.job_running():
+                return
+            drop = self._no_longer_needed(held)
+            if drop:
+                _LOGGER.info("Waited for the active hours, not needed any more: %s", drop)
+                await self._set_list(QUEUE, [i for i in self._list(QUEUE) if i not in drop])
+            if not self._list(QUEUE):
+                return
+            # Wake first: the games leave the queue only for an agent that is there. In the job list
+            # they would go out whenever the agent comes, also outside the window; in the queue
+            # they wait for it inside the window (_on_agent_or_game), or for its next start.
+            if not (await self._wake_for_job(self._list(JOB) + self._list(QUEUE)))["ready"]:
+                return
+            await self._take_queue([])
+            _LOGGER.info("Active hours began, starting: %s", self._list(JOB))
+            await self._send()
+
     # --- automatic updates -----------------------------------------------------------------
 
     @callback
@@ -470,7 +622,7 @@ class SteamJobs(Part):
         if playing and playing in candidates:
             candidates.remove(playing)
             _LOGGER.info("Auto update of %s waits until the game is closed", playing)
-            await self.async_wait_for_game([playing])
+            await self.async_wait_for_game([playing], automatic=True)
         before = dict(self._auto_tries)
         allowed: list[str] = []
         for appid in candidates:
@@ -493,7 +645,7 @@ class SteamJobs(Part):
             await self._save()
         if allowed:
             _LOGGER.info("Auto update: %s", allowed)
-            await self.async_install(allowed)
+            await self.async_install(allowed, automatic=True)
         return allowed
 
     # --- uninstall -------------------------------------------------------------------------
@@ -511,6 +663,9 @@ class SteamJobs(Part):
         self._uninstall_sent[appid] = now
         if appid in self._list(WAITING):
             await self._set_list(WAITING, [i for i in self._list(WAITING) if i != appid])
+        if appid in self._lists[AUTO_ADDED] and appid in self._lists[QUEUE]:
+            # An automatic update waiting for the active hours would install the game again
+            await self._set_list(QUEUE, [i for i in self._list(QUEUE) if i != appid])
         if not await self._agent_ready("uninstall_failed_title", TAG_UNINSTALL, "mdi:delete-alert-outline"):
             self._uninstall_sent.pop(appid, None)  # a retry once the PC is on goes through
             return {"sent": False, "reason": "agent_offline"}

@@ -196,12 +196,22 @@ class SteamOwned(Part):
         return games if isinstance(games, list) else None
 
     async def _report_purchases(self, new: list[str]) -> None:
-        """New purchases that are not installed. With the switch on, they are installed at once."""
+        """New purchases that are not installed. With the switch on, they are installed at once, or
+        at the next start of the active hours (steam_jobs.py)."""
         names = ", ".join(g["name"] for g in self.missing if g["appid"] in new)
         auto = self.hass.states.get(self.own.auto_install_purchases)
         if auto is not None and auto.state == "on":
-            start_task(self.hass, self._entry, self.jobs.async_install(list(new)), "install new purchases")
-            message = self.tx("purchase_auto", names=names)
+            hours = self.jobs.hours
+            if hours.is_open():
+                message = self.tx("purchase_auto", names=names)
+            else:
+                message = self.tx("purchase_auto_deferred", names=names, time=hours.start_text())
+            start_task(
+                self.hass,
+                self._entry,
+                self.jobs.async_install(list(new), automatic=True, purchase=True),
+                "install new purchases",
+            )
             icon = "mdi:cart-arrow-down"
         else:
             message = self.tx("purchase_manual", names=names)

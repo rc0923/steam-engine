@@ -191,6 +191,23 @@ Then remove the integration under *Settings → Devices & services*.
 | Idle prompt | When to ask about a PC that was started by hand |
 | Reminder | Reminder while auto off is switched off |
 | Steam | Update check interval, stall limit, page to open, Steam Web API key and Steam ID |
+| Active hours | Whether automatic work is limited to a time of day, and from when until when (off by default; 08:00 to 20:00 preset) |
+
+**Active hours** limit only what Steam Engine starts by itself: the automatic updates (with their
+second try), the automatic install of new purchases, and switching the PC on for them. Everything
+you start yourself (the dashboard card, the buttons, the *Install all* button of the update push,
+the actions `steam_engine.install`, `uninstall`, `launch` and `pc_wake`) runs at once, also outside
+them. The checks for updates and purchases go on at any time (the PC stays off), and the update push
+still comes. What comes up outside the active hours is not lost: it waits in the queue (without
+switching the PC on) and starts by itself when they begin, e.g. with 08:00 to 20:00 an update found
+at 22:00 starts at 08:00 the next morning; the update and purchase pushes say when. A game that
+needs nothing any more by then (updated or installed by hand meanwhile, automatic updates switched
+off) is left out. This also holds over a restart of Home Assistant: inside the active hours, what
+waited starts right away. A job that is running when they end is not stopped; automatic games
+queued behind it wait for the next start. The time may cross midnight (22:00 to 06:00); the same
+time for start and end means all day. The times follow the time zone of Home Assistant, also on the
+days daylight saving time changes. `sensor.steam_engine_updates` shows the setting and what waits
+(see [Entities](#entities)).
 
 The Steam ID field takes the SteamID64, the address of your Steam profile or its custom name; it is
 saved as SteamID64. When you change the key or the Steam ID, Steam Engine checks both with Steam
@@ -221,7 +238,7 @@ From the integration:
 | `binary_sensor.steam_engine_safe_to_shut_down` | PC is idle and nothing needs it (attributes `safe_since`, `off_at`: planned shutdown) |
 | `binary_sensor.steam_engine_steam_busy` | Steam downloads or installs: a job of the integration runs (also between two of its games) or is being handed over, or the Steam client downloads by itself |
 | `binary_sensor.steam_engine_busy_by_plugin` | A plugin keeps the PC busy (attribute `busy_by`) |
-| `sensor.steam_engine_updates` | Number of pending updates (attributes `games`, `check_running`, `auto_update`: games updated automatically) |
+| `sensor.steam_engine_updates` | Number of pending updates (attributes `games`, `check_running`, `auto_update`: games updated automatically; `active_hours`: `{start, end}` as `HH:MM` while they are switched on, else null; `deferred`: app IDs of automatic work waiting for the active hours; `deferred_until`: when they start, local ISO time, null while nothing waits) |
 | `sensor.steam_engine_not_installed` | Owned games that are not installed (attributes `games`, `owned`, `new`) |
 | `sensor.steam_engine_download_progress` | Download progress in percent (attributes `job`, `queue`) |
 | `sensor.steam_engine_current_game` | Name of the Steam game running on the PC, unknown when none runs (attributes `appid`, `started`; picture: the game's header image from the Steam CDN) |
@@ -283,14 +300,17 @@ danger). From top to bottom:
   compact tile instead when `show_images` is off), chips for PC on or off, a download running (with
   percent), the number of updates and the free space, and the Steam job as a tile with game,
   percent, progress bar, phase and the queue. *Check for updates* is here while the *Updates* tab is
-  not shown.
+  not shown. While automatic work waits for the active hours (see [Settings](#settings)), a calm
+  row says so and when it starts, e.g. "Waiting for active hours – starts at 08:00" (with
+  "tomorrow" or the date when it is not today), and names the waiting games.
 - **PC** (always shown): PC on or off and the agent online or offline, buttons to switch the PC on,
   shut it down, restart and lock it and to close the running games (see *PC buttons* below), the
   switch *Auto off when idle* (`switch.steam_engine_auto_off`) and, set apart at the bottom, *Shut
   down anyway*. While a Steam Engine job, a download of Steam or a plugin keeps the PC from shutting
   down, one short line under the PC state names it. *Details* opens a short status list as small
   tiles (Steam running, Steam busy, last input at the PC, network throughput, safe to shut down, the
-  planned auto off time while one is set, a plugin that keeps the PC busy; a line whose sensor has
+  planned auto off time while one is set, the active hours while they are on, a plugin that keeps
+  the PC busy; a line whose sensor has
   no value is left out, what keeps the PC on is marked); it is closed at first, and whether it is
   open is remembered in this browser.
 - **Tabs** for the lists below, *Space* first so the card does not open on the long list of
@@ -301,7 +321,7 @@ danger). From top to bottom:
     *Update* button, a mark for games with automatic updates, *Install all* and *Check for updates*.
   - **Installed**: all installed games sorted by name, with size, last played, a switch for
     automatic updates, *Start* and *Uninstall*. Tags show the state: running, downloading in the
-    job, queued, update available. The running game has no *Start* and *Uninstall*; a game on
+    job, waiting for the active hours, queued, update available. The running game has no *Start* and *Uninstall*; a game on
     a drive that is not there is greyed out without buttons.
   - **History** (`history`): the last 10 installs, updates and uninstalls the PC recorded, newest
     first, each with what happened (a coloured tag), date and time, the build change of an update and
@@ -320,7 +340,8 @@ With `style: library` (the default) the card looks like a game library:
 - **Hero**: the running game as a large header image with its name and since when. While no game
   runs but a job downloads, the hero shows that game with the percent and a progress bar along its
   bottom edge; otherwise the job is a row with the game's small image, percent, progress bar, phase
-  and the queue. Chips below show the updates and the free space.
+  and the queue. Chips below show the updates and the free space, and, while automatic work waits for
+  the active hours, the same row as in the tiles style.
 - **PC**: a slim bar with PC on or off and the agent, the line about what keeps the PC awake and
   *Details* (the status values as small chips, closed at first and remembered in this browser), the
   PC buttons (switch on, shut down, restart, lock, close games), *Auto off when idle* and, set apart,
@@ -328,7 +349,8 @@ With `style: library` (the default) the card looks like a game library:
 - **Segments** for the lists, in the same order and with the same remembered choice as the tabs
   (*Space* first). *Installed*, *Updates* and *Owned* are a grid of the games' Steam capsule images,
   two columns on a phone and more on a wide card, each with its name, size and last played, small
-  badges for the state (running, downloading, queued, update, new purchase, drive missing) and a mark
+  badges for the state (running, downloading, waiting for the active hours, queued, update, new
+  purchase, drive missing) and a mark
   for automatic updates; games with an update have a coloured frame. *Updates* keeps *Install all*
   and *Check for updates* above the grid, *Owned* the switch for new purchases. *History* and
   *Space* are simple lists as in the tiles style.
@@ -407,6 +429,13 @@ the game's sheet, which keeps the app ID of the game tapped in the same way.
   (uninstalled once the game has left the library; installed or updated once the job has ended for
   that game). These messages last only while the page stays open; failures the PC reports later
   still come as a push.
+- **Active hours** hold back only what Steam Engine starts by itself (automatic updates, new
+  purchases, the retry). A game that waits for them is marked *waiting* and leaves the queue line;
+  its *Update* or *Install* button (and *Install all*) stays and starts it at once, also outside the
+  active hours. The card takes the window and the waiting games from the attributes `active_hours`,
+  `deferred_until` and `deferred` of `sensor.steam_engine_updates`. The window and its next start
+  are both shown in the time zone of Home Assistant (the one the active hours are set in), also when
+  the browser is in another zone.
 - **PC off**: with `actions_when_pc_off: true` (the default) the buttons stay, and a tap switches
   the PC on and then runs the action, as the actions do anyway. The card shows "Switching the PC on
   …" meanwhile, and the button stays locked until the action answers, which can take a few minutes

@@ -234,6 +234,13 @@ export const TEXTS = {
     update_size: 'update {size}',
     tag_drive_missing: 'drive missing',
     sheet_pc_off: 'Switch the PC on to start, update, install or uninstall the game.',
+    badge_deferred: 'waiting',
+    deferred_waiting: 'Waiting for active hours',
+    deferred_at: 'starts at {time}',
+    deferred_day: 'starts {day} at {time}',
+    deferred_date: 'starts on {date} at {time}',
+    fact_active_hours: 'Active hours',
+    active_hours_all_day: 'all day',
   },
   de: {
     card_name: 'Steam Engine',
@@ -420,6 +427,13 @@ export const TEXTS = {
     update_size: 'Update {size}',
     tag_drive_missing: 'Laufwerk fehlt',
     sheet_pc_off: 'PC einschalten, um das Spiel zu starten, zu aktualisieren, zu installieren oder zu deinstallieren.',
+    badge_deferred: 'wartet',
+    deferred_waiting: 'Wartet auf Aktivitätszeit',
+    deferred_at: 'startet um {time}',
+    deferred_day: 'startet {day} um {time}',
+    deferred_date: 'startet am {date} um {time}',
+    fact_active_hours: 'Aktivitätszeit',
+    active_hours_all_day: 'ganztägig',
   },
 };
 
@@ -512,6 +526,89 @@ export function formatRelative(iso, locale, now = new Date()) {
   if (abs < 3600) return format.format(Math.round(seconds / 60), 'minute');
   if (abs < 86400) return format.format(Math.round(seconds / 3600), 'hour');
   return format.format(Math.round(seconds / 86400), 'day');
+}
+
+/** A time of day "HH:MM" (as the active hours carry it) as the locale writes it; '' when it is not one.
+ * Only the clock is formatted, no time zone is applied: the window is in the time of Home Assistant. */
+export function formatClock(hhmm, locale) {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(String(hhmm || ''));
+  if (!match || Number(match[1]) > 23 || Number(match[2]) > 59) return '';
+  const date = new Date(2000, 0, 1, Number(match[1]), Number(match[2]));
+  return new Intl.DateTimeFormat(locale, { timeStyle: 'short' }).format(date);
+}
+
+/** The active hours { start, end } as one text: "08:00 – 20:00" (a window across midnight such as
+ * "22:00 – 06:00" reads the same), "all day" when start equals end; '' without active hours. */
+export function formatWindow(lang, hours, locale) {
+  if (!hours || !hours.start || !hours.end) return '';
+  if (hours.start === hours.end) return t(lang, 'active_hours_all_day');
+  return `${formatClock(hours.start, locale)} – ${formatClock(hours.end, locale)}`;
+}
+
+/** A usable IANA time zone name (Home Assistant's hass.config.time_zone), or undefined for the
+ * browser's zone when it is missing or unknown to the browser. */
+function zoneOption(timeZone) {
+  if (!timeZone) return undefined;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone });
+    return String(timeZone);
+  } catch (err) {
+    return undefined;
+  }
+}
+
+/** The calendar day of a moment in a time zone (browser's zone without one) as a day number
+ * (days since 1970-01-01) and the seconds of that day on the wall clock. */
+function zoneDay(date, timeZone) {
+  const zone = zoneOption(timeZone);
+  if (!zone) {
+    return {
+      day: Math.round(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86400000),
+      seconds: date.getHours() * 3600 + date.getMinutes() * 60 + date.getSeconds(),
+    };
+  }
+  const parts = {};
+  new Intl.DateTimeFormat('en-US', {
+    timeZone: zone, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric',
+    hour: 'numeric', minute: 'numeric', second: 'numeric',
+  }).formatToParts(date).forEach((p) => { parts[p.type] = Number(p.value); });
+  return {
+    day: Math.round(Date.UTC(parts.year, parts.month - 1, parts.day) / 86400000),
+    seconds: (parts.hour % 24) * 3600 + parts.minute * 60 + parts.second,
+  };
+}
+
+/** When deferred automatic work starts: "starts at 08:00" today, "starts tomorrow at 08:00" (the
+ * locale's word for tomorrow), otherwise with the date ("starts on Sun, Nov 8 at 08:00"). Shown in
+ * timeZone (Home Assistant's, the zone of the active hours, so both read alike; the browser's
+ * without one). Calendar days are counted there, so a day of 23 or 25 hours (DST) counts as one.
+ * '' when invalid. */
+export function formatDeferredStart(lang, iso, locale, now = new Date(), timeZone = '') {
+  const date = new Date(String(iso || ''));
+  if (!iso || Number.isNaN(date.getTime())) return '';
+  const zone = zoneOption(timeZone);
+  const time = new Intl.DateTimeFormat(locale, { timeStyle: 'short', timeZone: zone }).format(date);
+  const days = zoneDay(date, zone).day - zoneDay(now, zone).day;
+  if (days === 0) return t(lang, 'deferred_at', { time });
+  if (days === 1) {
+    const day = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' }).format(1, 'day');
+    return t(lang, 'deferred_day', { day, time });
+  }
+  const dateText = new Intl.DateTimeFormat(locale, { weekday: 'short', day: 'numeric', month: 'short', timeZone: zone }).format(date);
+  return t(lang, 'deferred_date', { date: dateText, time });
+}
+
+/** Milliseconds until just after the next midnight in timeZone (the browser's without one): a hint
+ * that says "tomorrow" is rendered again then. On a day of 23 or 25 hours (DST) the first guess is
+ * an hour off; it is corrected by the wall clock it lands on. */
+export function msToNextDay(now = new Date(), timeZone = '') {
+  const zone = zoneOption(timeZone);
+  const today = zoneDay(now, zone);
+  let ms = (86400 - today.seconds + 1) * 1000 - now.getMilliseconds();
+  const landed = zoneDay(new Date(now.getTime() + ms), zone);
+  if (landed.day > today.day) ms -= (landed.seconds - 1) * 1000;
+  else ms += (86400 - landed.seconds + 1) * 1000;
+  return Math.max(1000, ms);
 }
 
 const RATE_UNITS = ['B/s', 'kB/s', 'MB/s', 'GB/s'];
@@ -745,12 +842,15 @@ function percentOf(value) {
   return Number.isFinite(n) ? Math.max(0, Math.min(100, Math.round(n))) : 0;
 }
 
-/** The Steam job: the games handed to the PC (job), the queue and the state of the running one. */
-export function jobInfo(progress, status) {
+/** The Steam job: the games handed to the PC (job), the queue and the state of the running one.
+ * waiting: app IDs of automatic work waiting for the active hours (deferredWork); they are left out
+ * of the queue (the card shows them as waiting), never out of the games handed to the PC. */
+export function jobInfo(progress, status, waiting) {
   const pa = attrs(progress);
   const sa = attrs(status);
   const job = asIds(pa.job);
-  const queue = asIds(pa.queue);
+  const deferred = waiting instanceof Set ? waiting : new Set();
+  const queue = asIds(pa.queue).filter((id) => !deferred.has(id) || job.includes(id));
   const active = status ? jobActive(status.state, sa) : false;
   const appid = active && validAppid(sa.appid) ? String(sa.appid).trim() : '';
   return {
@@ -765,6 +865,36 @@ export function jobInfo(progress, status) {
     count: Number(sa.count) || 0,
     show: active || job.length > 0 || queue.length > 0,
   };
+}
+
+const CLOCK = /^([01]?\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?$/;
+
+/** A time of day as "HH:MM" ('' when it is not one); seconds are dropped. */
+function clockOf(value) {
+  const match = CLOCK.exec(String(value === undefined || value === null ? '' : value).trim());
+  return match ? `${match[1].padStart(2, '0')}:${match[2]}` : '';
+}
+
+/** The active hours of the updates sensor (attribute active_hours): { start, end } as "HH:MM", or
+ * null while the option is off (null or missing) or the value is not valid. start equal to end is
+ * the whole day, an end before the start crosses midnight. */
+export function activeHours(state) {
+  const value = attrs(state).active_hours;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const start = clockOf(value.start);
+  const end = clockOf(value.end);
+  return start && end ? { start, end } : null;
+}
+
+/** Automatic work waiting for the active hours (attributes deferred_until and deferred of the
+ * updates sensor): until is the next start of the window as ISO text ('' when nothing waits or it is
+ * not a valid time), appids the waiting games (updates and new purchases). Work the user started by
+ * hand never waits, so it is never in here. */
+export function deferredWork(state) {
+  const a = attrs(state);
+  const raw = typeof a.deferred_until === 'string' ? a.deferred_until.trim() : '';
+  const until = raw && !Number.isNaN(new Date(raw).getTime()) ? raw : '';
+  return { until, appids: new Set(asIds(a.deferred).map((id) => id.trim()).filter(validAppid)) };
 }
 
 /** Free space: the most free space of all libraries and each library. null without data. */
@@ -812,8 +942,9 @@ export function historyEntries(state, limit = HISTORY_LIMIT) {
   return { known: true, entries: list.slice(0, Math.max(0, limit)) };
 }
 
-/** Everything the card shows, from hass.states and the entity IDs of steam_engine/entities. */
-export function buildModel(states, ids) {
+/** Everything the card shows, from hass.states and the entity IDs of steam_engine/entities;
+ * timeZone is Home Assistant's (hass.config.time_zone), in which the active hours are shown. */
+export function buildModel(states, ids, timeZone = '') {
   const own = (ids && ids.entities) || {};
   const agent = (ids && ids.agent) || {};
   const st = (id) => (id && states ? states[id] : undefined);
@@ -821,7 +952,10 @@ export function buildModel(states, ids) {
   const library = libraryGames(st(agent.library));
   const updates = updateGames(updatesState);
   const notInstalled = notInstalledGames(st(own.not_installed));
-  const job = jobInfo(st(own.download_progress), st(agent.install_status));
+  const waiting = deferredWork(updatesState);
+  const job = jobInfo(st(own.download_progress), st(agent.install_status), waiting.appids);
+  // A game handed to the PC or running is not waiting (whatever the attribute says)
+  const deferred = new Set([...waiting.appids].filter((id) => !job.job.includes(id) && id !== job.appid));
   const current = currentGame(st(own.current_game));
   const names = new Map();
   for (const game of [...notInstalled.games, ...updates, ...(library || [])]) {
@@ -880,6 +1014,13 @@ export function buildModel(states, ids) {
     updates,
     autoUpdate: autoUpdateSet(updatesState),
     checkRunning: attrs(updatesState).check_running === true,
+    // Active hours: the window ({ start, end } or null), the next start while automatic work waits
+    // for it ('' otherwise) and the waiting games. Waiting games are not in open (the queue above
+    // leaves them out): a tap on Update or Install starts them at once.
+    activeHours: activeHours(updatesState),
+    timeZone: String(timeZone || ''),
+    deferredUntil: waiting.until,
+    deferred,
     notInstalled,
     job,
     open: new Set([...job.job, ...job.queue]),
@@ -991,7 +1132,7 @@ export function pcConfirm(lang, action, m) {
 }
 
 /** The status lines of the PC section as [label, value], in this order: Steam running, Steam
- * busy, last input, network, safe to shut down, planned auto off, busy plugin. A line whose data
+ * busy, last input, network, safe to shut down, planned auto off, active hours, busy plugin. A line whose data
  * is not known (sensor missing, unknown or unavailable, e.g. while the agent is offline) is left
  * out. Whether the agent is online stays in the section's first line. */
 export function pcFacts(lang, m, locale, now = new Date()) {
@@ -999,7 +1140,7 @@ export function pcFacts(lang, m, locale, now = new Date()) {
 }
 
 /** The same status lines as pcFacts, each as { key, label, value, warn }: key names the line
- * (steam, steam_busy, last_input, network, safe, off_at, plugin) for a style that shows an icon
+ * (steam, steam_busy, last_input, network, safe, off_at, active_hours, plugin) for a style that shows an icon
  * per line; warn marks what keeps the PC from shutting down (not safe, a busy plugin). */
 export function pcFactItems(lang, m, locale, now = new Date()) {
   const facts = [];
@@ -1020,6 +1161,8 @@ export function pcFactItems(lang, m, locale, now = new Date()) {
   if (offAt) {
     add('off_at', 'fact_off_at', t(lang, 'off_at_value', { time: offAt, relative: formatRelative(m.offAt, locale, now) }));
   }
+  const hours = formatWindow(lang, m.activeHours, locale);
+  if (hours) add('active_hours', 'fact_active_hours', hours);
   if (m.pluginBusy) {
     add('plugin', 'fact_plugin', m.pluginBusyBy && m.pluginBusyBy.length ? m.pluginBusyBy.join(', ') : t(lang, 'value_yes'), true);
   }
@@ -1037,6 +1180,21 @@ export function pcHold(lang, m) {
   else if (m.steamDownloading) reasons.push(t(lang, 'chip_steam_downloading'));
   if (m.pluginBusy) reasons.push(...(m.pluginBusyBy && m.pluginBusyBy.length ? m.pluginBusyBy : [t(lang, 'hold_plugin')]));
   return reasons.length ? t(lang, 'hold', { reasons: reasons.join(', ') }) : '';
+}
+
+/** The hint while automatic work waits for the active hours: { text, names } ("Waiting for active
+ * hours – starts at 08:00" and the names of the waiting games), or null while nothing waits. */
+export function deferredHint(lang, m, locale, now = new Date()) {
+  const ids = m && m.deferred instanceof Set ? [...m.deferred] : [];
+  if (!m || (!m.deferredUntil && !ids.length)) return null;
+  const when = formatDeferredStart(lang, m.deferredUntil, locale, now, m.timeZone);
+  const text = when ? `${t(lang, 'deferred_waiting')} – ${when}` : t(lang, 'deferred_waiting');
+  return { text, names: ids.map((id) => gameName(lang, m.names, id)).join(', ') };
+}
+
+/** The game waits for the active hours: in the waiting work and not running. */
+function isDeferred(m, appid, running) {
+  return !running && !!m && m.deferred instanceof Set && m.deferred.has(appid);
 }
 
 /** The PC status details are open: remembered in this browser as '1', closed otherwise. */
@@ -1077,8 +1235,8 @@ export function statusChips(lang, m, locale) {
 }
 
 /** The state tags of a game row: { tone, tags } for the list installed, updates or not_installed.
- * The tone follows the most important state (playing, in the running job, queued, has an update,
- * new purchase); tags are { key, tone, vars } of text keys and are what the row shows. A game on a
+ * The tone follows the most important state (playing, in the running job, waiting for the active
+ * hours, queued, has an update, new purchase); tags are { key, tone, vars } of text keys and are what the row shows. A game on a
  * missing drive is neutral without tags (its row is dimmed and says so). */
 export function rowState(list, game, m) {
   const tags = [];
@@ -1086,7 +1244,8 @@ export function rowState(list, game, m) {
   const job = (m && m.job) || {};
   const open = (m && m.open) || new Set();
   const running = !!job.active && job.appid === game.appid;
-  const queued = open.has(game.appid) && !running;
+  const deferred = isDeferred(m, game.appid, running);
+  const queued = open.has(game.appid) && !running && !deferred;
   let tone = 'neutral';
   if (list === 'installed' && game.unavailable) return { tone, tags };
   if (list === 'installed' && m && game.appid === m.playing) {
@@ -1098,6 +1257,9 @@ export function rowState(list, game, m) {
     // No percent here: the row would change on every progress tick and the panel would be
     // rebuilt under the finger (lost tap). The percent lives in the header job tile and chip.
     tag('tag_downloading', 'blue');
+  } else if (deferred) {
+    // Calm: the row keeps the tone of its list (an update stays amber), the tag says it waits
+    tag('badge_deferred', 'neutral');
   } else if (queued) {
     if (tone === 'neutral') tone = 'blue';
     tag('badge_queued', 'neutral');
@@ -1107,7 +1269,7 @@ export function rowState(list, game, m) {
     if (game.auto) tag('badge_auto', 'green');
   } else if (list === 'installed' && m && m.updates.some((g) => g.appid === game.appid)) {
     if (tone === 'neutral') tone = 'amber';
-    if (!running && !queued) tag('tag_update', 'amber');
+    if (!running && !queued && !deferred) tag('tag_update', 'amber');
   } else if (list === 'not_installed' && game.new) {
     if (tone === 'neutral') tone = 'blue';
     tag('badge_new', 'blue');
@@ -1153,6 +1315,7 @@ export const FLAG_ICONS = {
   badge_playing: 'mdi:play',
   tag_downloading: 'mdi:download',
   badge_queued: 'mdi:timer-sand',
+  badge_deferred: 'mdi:clock-outline',
   tag_update: 'mdi:update',
   badge_new: 'mdi:new-box',
   tag_drive_missing: 'mdi:harddisk-remove',
@@ -1173,7 +1336,7 @@ export function gridTile(lang, locale, list, game, m) {
   const name = game.name || gameName(lang, m && m.names, game.appid);
   const state = rowState(list, game, m);
   const flags = state.tags.filter((tag) => tag.key !== 'badge_auto').map((tag) => flag(lang, tag.key, tag.tone));
-  const busy = flags.some((f) => f.key === 'tag_downloading' || f.key === 'badge_queued');
+  const busy = flags.some((f) => ['tag_downloading', 'badge_queued', 'badge_deferred'].includes(f.key));
   if (list === 'updates' && !busy) flags.push(flag(lang, 'tag_update', 'amber'));
   const off = list === 'installed' && game.unavailable === true;
   if (off) flags.push(flag(lang, 'tag_drive_missing', 'neutral'));
@@ -1211,6 +1374,7 @@ export function gameDetail(lang, appid, m) {
   const job = (m && m.job) || {};
   const running = !!job.active && job.appid === id;
   const open = (m && m.open) || new Set();
+  const deferred = isDeferred(m, id, running);
   return {
     appid: id,
     name,
@@ -1220,7 +1384,8 @@ export function gameDetail(lang, appid, m) {
     owned,
     playing: !!m && !!id && id === m.playing,
     running,
-    queued: open.has(id) && !running,
+    queued: open.has(id) && !running && !deferred,
+    deferred,
     auto: !!m && !!m.autoUpdate && m.autoUpdate.has(id),
     unavailable: !!installed && installed.unavailable === true,
   };
@@ -1254,14 +1419,15 @@ export function sheetActions(detail, m, config) {
   return actions;
 }
 
-/** The state flags of a game's sheet ({ key, tone, icon, text }): running, in the job or queued, an
- * update, a new purchase, not installed, a missing drive. */
+/** The state flags of a game's sheet ({ key, tone, icon, text }): running, in the job, waiting for
+ * the active hours or queued, an update, a new purchase, not installed, a missing drive. */
 export function sheetFlags(lang, detail) {
   const flags = [];
   if (detail.playing) flags.push(flag(lang, 'badge_playing', 'green'));
   if (detail.running) flags.push(flag(lang, 'tag_downloading', 'blue'));
+  else if (detail.deferred) flags.push(flag(lang, 'badge_deferred', 'neutral'));
   else if (detail.queued) flags.push(flag(lang, 'badge_queued', 'neutral'));
-  if (detail.update && !detail.running && !detail.queued) flags.push(flag(lang, 'tag_update', 'amber'));
+  if (detail.update && !detail.running && !detail.queued && !detail.deferred) flags.push(flag(lang, 'tag_update', 'amber'));
   if (!detail.installed && !detail.update && detail.owned) {
     if (detail.owned.new) flags.push(flag(lang, 'badge_new', 'blue'));
     flags.push(flag(lang, 'not_installed', 'neutral'));
@@ -1820,7 +1986,8 @@ function checkButton(view) {
 
 const FACT_ICONS = {
   steam: 'mdi:steam', steam_busy: 'mdi:progress-download', last_input: 'mdi:keyboard-outline', network: 'mdi:lan',
-  safe: 'mdi:shield-check-outline', off_at: 'mdi:timer-outline', plugin: 'mdi:puzzle-outline',
+  safe: 'mdi:shield-check-outline', off_at: 'mdi:timer-outline', active_hours: 'mdi:clock-outline',
+  plugin: 'mdi:puzzle-outline',
 };
 
 function factIcon(f) {
@@ -1845,6 +2012,18 @@ function pcButtons(view, shown) {
 function holdLine(view) {
   const hold = pcHold(view.lang, view.m);
   return hold ? `<div class="s hold">${icon('mdi:alert-outline')}<span>${escapeHtml(hold)}</span></div>` : '';
+}
+
+/** The hint while automatic work waits for the active hours ('' when nothing waits), as a calm row
+ * of the status area: cls is the row of the style (tile or ljob). The manual actions stay. */
+function deferredRow(view, cls) {
+  const hint = deferredHint(view.lang, view.m, view.locale);
+  if (!hint) return '';
+  const names = hint.names ? `<div class="s">${escapeHtml(hint.names)}</div>` : '';
+  const text = `<div class="p wrap">${escapeHtml(hint.text)}</div>${names}`;
+  return cls === 'tile'
+    ? `<div class="tile defer"><div class="trow">${bubble('neutral', 'mdi:clock-outline')}<div class="info">${text}</div></div></div>`
+    : `<div class="ljob defer">${bubble('neutral', 'mdi:clock-outline')}<div class="jb">${text}</div></div>`;
 }
 
 // The status details sit behind a disclosure (closed by default, remembered in the browser); only
@@ -1936,6 +2115,7 @@ const TILES = {
     parts.push(`<div class="chips">${chips.join('')}</div>`);
     const job = m.job;
     if (job.show) parts.push(TILES.job(view));
+    parts.push(deferredRow(view, 'tile'));
     if (!m.library) parts.push(hint(t(lang, 'agent_never')));
     if (checkInStatus(view.config, m)) parts.push(`<div class="toolbar">${checkButton(view)}</div>`);
     return `<div class="status">${parts.join('')}</div>`;
@@ -2462,6 +2642,8 @@ const LIBRARY = {
     if (chips.length) parts.push(`<div class="chips">${chips.join('')}</div>`);
     const queue = heroJob ? queueLine(view) : '';
     if (queue) parts.push(queue);
+    const waiting = deferredRow(view, 'ljob');
+    if (waiting) parts.push(waiting);
     if (!m.library) parts.push(hint(t(lang, 'agent_never')));
     if (checkInStatus(view.config, m)) parts.push(`<div class="toolbar">${checkButton(view)}</div>`);
     return parts.length ? `<div class="status">${parts.join('')}</div>` : '';
@@ -2581,6 +2763,9 @@ const LIBRARY = {
       const size = d.installed ? d.installed.size_mb : 0;
       rows.push(button('uninstall', 'danger-quiet', 'mdi:delete-outline', 'action_uninstall', ` data-size="${escapeHtml(size)}"`));
     }
+    // Waiting for the active hours: say until when (Update or Install above starts it at once)
+    const waiting = d.deferred ? deferredHint(lang, view.m, view.locale) : null;
+    if (waiting) rows.push(`<div data-k="defer">${hint(waiting.text)}</div>`);
     // Only the switch (or nothing) while the PC is off and actions_when_pc_off is off: say why
     if (!canAct(view) && !d.unavailable && !d.playing && (d.installed || d.update || d.owned)) {
       rows.push(`<div data-k="hint">${hint(t(lang, 'sheet_pc_off'))}</div>`);
@@ -2669,6 +2854,7 @@ function defineElements() {
       this._busy = new Set();
       this._wakeUntil = 0; // see wakeHeld
       this._wakeTimer = null;
+      this._dayTimer = null; // renders again after midnight while the hint names a day
       this._messages = [];
       this._messageId = 0;
       this._timers = new Map();
@@ -2748,6 +2934,25 @@ function defineElements() {
       window.removeEventListener('popstate', this._onNavigate);
       this._dismissDialog();
       this._closeSheet();
+      this._scheduleDayChange(null);
+    }
+
+    /** While automatic work waits for the active hours, the card renders again just after midnight
+     * (in the time zone of Home Assistant, as the hint):
+     * the hint names the day ("tomorrow" becomes "today"), and the states may not change then. */
+    _scheduleDayChange(m) {
+      if (!m || !m.deferredUntil || !this.isConnected) {
+        if (this._dayTimer) clearTimeout(this._dayTimer);
+        this._dayTimer = null;
+        return;
+      }
+      if (this._dayTimer) return;
+      this._dayTimer = setTimeout(() => {
+        this._dayTimer = null;
+        this._lastBody = '';
+        this._lastSheet = '';
+        this._renderBody();
+      }, msToNextDay(new Date(), m.timeZone));
     }
 
     getCardSize() {
@@ -2936,8 +3141,9 @@ function defineElements() {
             : t(lang, 'load_error', { error: errorText(this._idsError) }));
         parts = [['hint', `<p class="hint">${escapeHtml(text)}</p>`]];
       } else {
-        this._model = buildModel(this._hass.states, this._ids);
+        this._model = buildModel(this._hass.states, this._ids, this._hass.config && this._hass.config.time_zone);
         if (this._model.pcOn) this._wakeUntil = 0; // a pending wake is done once the PC is on
+        this._scheduleDayChange(this._model);
         parts = this._renderer.parts(this._view()).filter((p) => p[1]);
       }
       const html = parts.map((p) => p[1]).join('');

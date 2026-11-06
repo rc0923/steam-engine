@@ -8,7 +8,8 @@ error, the agent no longer stops or reconnects in a loop because of a locked log
 integration: no shutdown between two games of a job, no update sent twice, no queue held up by a
 job the PC never finished, and a wake flag that is reset without the optional "PC reachable" sensor.
 New: a dashboard card of its own that shows the running game, the job, updates, installed and owned
-games, and installs, updates, starts and uninstalls the game of the row you tap.
+games, and installs, updates, starts and uninstalls the game of the row you tap. And active hours:
+automatic updates and purchases can be limited to a time of day.
 
 ### Upgrading from 0.4.0
 
@@ -53,6 +54,25 @@ games, and installs, updates, starts and uninstalls the game of the row you tap.
    - Removing the integration also deletes its lists (`.storage/steam_engine.lists`).
 
 ### Changes (integration)
+
+- New settings section **Active hours** (off by default, 08:00 to 20:00 preset): automatic updates
+  (with their second try), the automatic install of new purchases and switching the PC on for them
+  start only inside this time of day. What comes up outside it waits in the queue without waking
+  the PC and starts by itself when the active hours begin (an update found at 22:00 starts at 08:00),
+  also after a restart of Home Assistant; games that need nothing any more by then are left out.
+  Everything started by hand (card, buttons, *Install all*, `steam_engine.install`, `uninstall`,
+  `launch`, `pc_wake`) runs at once, and the update and purchase checks keep running at any time. A
+  job running when the active hours end is not stopped; automatic games queued behind it wait for
+  the next start. The window may cross midnight; the same start and end means all day; it follows
+  Home Assistant's time zone across daylight saving time changes. The update push counts waiting
+  automatic updates with their start time ("1 runs automatically at 08:00"), the purchase push says
+  when the install starts. `sensor.steam_engine_updates` has the new attributes `active_hours`
+  (`{start, end}` as `HH:MM`, or null while off), `deferred` (app IDs waiting) and `deferred_until`
+  (their start as local ISO time, or null). Games waiting for the active hours stay in the queue
+  (`queue` of `sensor.steam_engine_download_progress`); the store keeps which of them automatic work
+  added (lists `auto_added`, `auto_added_new` for new purchases). If the PC cannot be woken when
+  the window opens, they stay in the queue; an automatic update of a game uninstalled meanwhile is
+  dropped. No new entities.
 
 - New dashboard card **Steam Engine** (`custom:steam-engine-card`, see *Dashboard card* in the
   README): status (running game, job, queue, PC on or off), a PC section (PC on or off, agent online

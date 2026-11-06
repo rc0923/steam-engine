@@ -502,8 +502,9 @@ class SteamNotify(Part):
             start_task(self.hass, self._entry, self.jobs.async_uninstall(appid), "uninstall")
 
     async def _install_all(self) -> None:
-        """All open updates, except those a job has or that are queued already."""
-        open_ids = set(self.jobs.job) | set(self.jobs.queue)
+        """All open updates, except those a job has or that are queued already. Automatic updates
+        waiting for the active hours are included: asked for by hand, they go at once."""
+        open_ids = set(self.jobs.job) | (set(self.jobs.queue) - set(self.jobs.deferred))
         ids = [str(g.get("appid")) for g in self.updates.outdated if str(g.get("appid")) not in open_ids]
         _LOGGER.info("Install all updates from push: %s", ids)
         self._push(
@@ -578,16 +579,18 @@ class SteamNotify(Part):
 
     async def _report_updates(self) -> None:
         """Push only when a game is new since the last push, but then list all open updates. Games
-        with automatic updates are only counted (steam_jobs.py starts them), unless their automatic
-        tries for this public state are used up: then they are listed like the others. Games a job,
-        the queue or a running game holds are left out (announced after their job if still open).
+        with automatic updates are only counted (steam_jobs.py starts them; outside the active hours
+        with the time they start), unless their automatic tries for this public state are used up:
+        then they are listed like the others. Games a job, the queue or a running game holds are
+        left out (announced after their job if still open).
         Not while a job runs: its pushes share the tag, so the announcement waits for its end."""
         self._reporting_updates = True
         try:
             if self.jobs.job_running():
                 return
             held = set(self.jobs.job) | set(self.jobs.queue) | set(self.jobs.waiting)
-            outdated_ids = {str(g.get("appid")) for g in self.updates.outdated} - held
+            all_outdated = {str(g.get("appid")) for g in self.updates.outdated}
+            outdated_ids = all_outdated - held
             outdated = [g for g in self._library() if str(g.get("appid")) in outdated_ids]
             auto = set(self.jobs.auto_update) - self.jobs.auto_given_up()
             auto_count = sum(1 for g in outdated if str(g.get("appid")) in auto)
@@ -599,7 +602,13 @@ class SteamNotify(Part):
                 await self.jobs.async_set_reported(i for i in reported if i in rest_ids)
                 return
             message = ", ".join(str(g.get("name")) for g in rest)
-            if auto_count:
+            hours = self.jobs.hours
+            if not hours.is_open():
+                # Automatic updates waiting for the active hours are held in the queue: count them too
+                auto_count += len(all_outdated & set(self.jobs.deferred))
+                if auto_count:
+                    message += self.tx.n("updates_auto_deferred", auto_count, time=hours.start_text())
+            elif auto_count:
                 message += self.tx.n("updates_auto", auto_count)
             self._push(
                 {

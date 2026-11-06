@@ -2,7 +2,11 @@
 queued one (no shutdown in the middle), the job queue (an aborted job, the retained end state after
 a restart or an MQTT reconnect, a hand-over a reload stopped), the wake flag without the optional
 "PC reachable" sensor (also during an MQTT outage), the PC switch, automatic updates that must not
-be sent again while their own job runs, and the update push while a job runs.
+be sent again while their own job runs, the update push while a job runs, and the active hours
+(automatic work outside them waits in the queue and starts when they begin, also after a restart,
+and stays there when the PC cannot be woken then; an update of a game uninstalled meanwhile is
+dropped; work by hand never waits; a running job is not stopped when they end; a late timer or a
+corrected clock does not turn the window around).
 
 The agent's entities are plain states (their default entity IDs, as before the agent reported),
 time moves with async_fire_time_changed, MQTT commands are caught with async_mock_service and
@@ -15,6 +19,7 @@ from __future__ import annotations
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from datetime import timedelta
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 
@@ -30,17 +35,23 @@ from pytest_homeassistant_custom_component.common import (
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
 
 from custom_components.steam_engine import protocol
+from custom_components.steam_engine.active_hours import next_at
 from custom_components.steam_engine.const import (
+    CONF_ACTIVE_ENABLED,
+    CONF_ACTIVE_END,
+    CONF_ACTIVE_START,
     CONF_NOTIFY_SERVICE,
     CONF_WAKE_ENTITY,
     DOMAIN,
     ENTITY_PC,
     ENTITY_STEAM_BUSY,
     ENTITY_WOKEN_BY_AUTOMATION,
+    SECTION_ACTIVE_HOURS,
     SECTION_NOTIFY,
     SECTION_PC,
     STORAGE_KEY,
     STORAGE_VERSION,
+    UPDATES_SENSOR_ENTITY_ID,
     merged_options,
 )
 from custom_components.steam_engine.push import TAG_PROGRESS, TAG_STALLED
@@ -502,3 +513,272 @@ async def test_update_push_waits_for_the_running_job(
     assert len(updates) == 1
     assert updates[0].data["message"] == "Beta"
     assert updates[0].data["data"]["tag"] == TAG_PROGRESS
+
+
+def _active_hours(open_now: bool) -> dict[str, Any]:
+    """Active hours by the local clock of the test instance: open now (from an hour ago for three
+    hours), or closed (from two hours ahead for an hour)."""
+    now = dt_util.now()
+    if open_now:
+        start, end = now - timedelta(hours=1), now + timedelta(hours=2)
+    else:
+        start, end = now + timedelta(hours=2), now + timedelta(hours=3)
+    return {
+        SECTION_ACTIVE_HOURS: {
+            CONF_ACTIVE_ENABLED: True,
+            CONF_ACTIVE_START: start.strftime("%H:%M:00"),
+            CONF_ACTIVE_END: end.strftime("%H:%M:00"),
+        }
+    }
+
+
+def _updates_attributes(hass: HomeAssistant) -> dict[str, Any]:
+    return dict(hass.states.get(UPDATES_SENSOR_ENTITY_ID).attributes)
+
+
+async def test_without_active_hours_nothing_waits(hass: HomeAssistant, setup_entry: Setup) -> None:
+    """Switched off (the default) or all day, the window is always open and the sensor says so."""
+    entry = await setup_entry()
+    assert entry.runtime_data.jobs.hours.is_open()
+    attrs = _updates_attributes(hass)
+    assert attrs["active_hours"] is None
+    assert attrs["deferred"] == []
+    assert attrs["deferred_until"] is None
+
+
+async def test_all_day_active_hours(hass: HomeAssistant, setup_entry: Setup) -> None:
+    all_day = {CONF_ACTIVE_ENABLED: True, CONF_ACTIVE_START: "08:00:00", CONF_ACTIVE_END: "08:00:00"}
+    entry = await setup_entry({SECTION_ACTIVE_HOURS: all_day})
+    assert entry.runtime_data.jobs.hours.is_open()
+    attrs = _updates_attributes(hass)
+    assert attrs["active_hours"] == {"start": "08:00", "end": "08:00"}
+    assert attrs["deferred_until"] is None
+
+
+async def test_auto_update_waits_for_the_active_hours(
+    hass: HomeAssistant,
+    hass_storage: dict[str, Any],
+    setup_entry: Setup,
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    """An automatic update found outside the active hours waits in the queue (no job, no wake) and
+    starts by itself when they begin."""
+    _store(hass_storage, auto_update=["10"])
+    _pc_on(hass)
+    hass.states.async_set(LIBRARY, "1", {"games": [{"appid": "10", "name": "Alpha", "buildid": "1", "size_mb": 100}]})
+    _build_answer(aioclient_mock, "10", "2")
+    options = _active_hours(open_now=False)
+    entry = await setup_entry(options)
+    jobs = entry.runtime_data.jobs
+    publishes = async_mock_service(hass, "mqtt", "publish")
+    assert not jobs.hours.is_open()
+
+    await hass.services.async_call(DOMAIN, "check_updates", {}, blocking=True, return_response=True)
+    await _settle(hass)
+    assert _installs(publishes) == []
+    assert jobs.queue == ["10"]
+    start = jobs.hours.next_start
+    attrs = _updates_attributes(hass)
+    assert attrs["deferred"] == ["10"]
+    assert attrs["deferred_until"] == dt_util.as_local(start).isoformat()
+    section = options[SECTION_ACTIVE_HOURS]
+    assert attrs["active_hours"] == {"start": section[CONF_ACTIVE_START][:5], "end": section[CONF_ACTIVE_END][:5]}
+    # The queue does not move on with it, and the next check does not add it again
+    await _settle(hass, QUEUE_DELAY + 1)
+    await hass.services.async_call(DOMAIN, "check_updates", {}, blocking=True, return_response=True)
+    await _settle(hass)
+    assert _installs(publishes) == []
+    assert jobs.queue == ["10"]
+
+    # The active hours begin
+    async_fire_time_changed(hass, start)
+    await _settle(hass)
+    assert jobs.hours.is_open()
+    assert _installs(publishes) == ["install:10,"]
+    assert jobs.job == ["10"]
+    assert jobs.queue == []
+    attrs = _updates_attributes(hass)
+    assert attrs["deferred"] == []
+    assert attrs["deferred_until"] is None
+
+
+async def test_work_by_hand_does_not_wait_for_the_active_hours(
+    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup
+) -> None:
+    """Outside the active hours a game asked for by hand goes at once and leaves the waiting
+    automatic work in the queue; asked for by hand, a waiting game goes too."""
+    _store(hass_storage, queue=["10"], auto_added=["10"])
+    _pc_on(hass)
+    entry = await setup_entry(_active_hours(open_now=False))
+    jobs = entry.runtime_data.jobs
+    publishes = async_mock_service(hass, "mqtt", "publish")
+
+    await hass.services.async_call(DOMAIN, "install", {"appid": "20"}, blocking=True)
+    await _settle(hass)
+    assert _installs(publishes) == ["install:20,"]
+    assert jobs.queue == ["10"]
+    assert jobs.deferred == ["10"]
+    hass.states.async_set(STATUS, "started", {"appids": ["20"], "count": 1})
+    await _settle(hass, 3)
+    hass.states.async_set(STATUS, "done", _done(ok=["20"]))
+    await _settle(hass)
+    await _settle(hass, QUEUE_DELAY + 1)
+    assert _installs(publishes) == ["install:20,"]
+
+    await hass.services.async_call(DOMAIN, "install", {"appid": "10"}, blocking=True)
+    await _settle(hass)
+    assert _installs(publishes) == ["install:20,", "install:10,"]
+    assert jobs.queue == []
+    assert jobs.deferred == []
+
+
+async def test_restart_outside_the_active_hours_waits_for_their_start(
+    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup
+) -> None:
+    """A new purchase that waited for the active hours before a restart of Home Assistant waits on,
+    and goes out when they begin."""
+    _store(hass_storage, queue=["30"], auto_added=["30"], auto_added_new=["30"])
+    _pc_on(hass)
+    entry = await setup_entry(_active_hours(open_now=False))
+    jobs = entry.runtime_data.jobs
+    publishes = async_mock_service(hass, "mqtt", "publish")
+    await _settle(hass, QUEUE_DELAY + 1)
+    assert _installs(publishes) == []
+    assert jobs.deferred == ["30"]
+    start = jobs.hours.next_start
+    assert _updates_attributes(hass)["deferred_until"] == dt_util.as_local(start).isoformat()
+
+    async_fire_time_changed(hass, start)
+    await _settle(hass)
+    assert _installs(publishes) == ["install:30,"]
+    assert jobs.deferred == []
+
+
+async def test_restart_inside_the_active_hours_starts_what_waited(
+    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup
+) -> None:
+    """Home Assistant starts inside the active hours with automatic work that waited for them: it
+    goes out at once. A game that needs nothing any more (installed and up to date, or an update of
+    a game uninstalled meanwhile) is dropped; a new purchase that is not installed yet goes."""
+    _store(hass_storage, queue=["30", "10", "20"], auto_added=["30", "10", "20"], auto_added_new=["30"])
+    _pc_on(hass)
+    hass.states.async_set(LIBRARY, "1", {"games": [{"appid": "10", "name": "Alpha", "buildid": "1", "size_mb": 100}]})
+    publishes = async_mock_service(hass, "mqtt", "publish")
+    entry = await setup_entry(_active_hours(open_now=True))
+    await _settle(hass)
+    assert _installs(publishes) == ["install:30,"]
+    assert entry.runtime_data.jobs.queue == []
+
+
+async def test_end_of_the_active_hours_keeps_the_running_job(
+    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup
+) -> None:
+    """A job that runs when the active hours end goes on; automatic work queued behind it waits
+    for the next start."""
+    _store(hass_storage, job=["10"])
+    _pc_on(hass)
+    downloading = {"appid": "10", "position": 1, "count": 1, "percent": 20.0, "phase": "download"}
+    hass.states.async_set(STATUS, "downloading", downloading)
+    entry = await setup_entry(_active_hours(open_now=True))
+    jobs = entry.runtime_data.jobs
+    publishes = async_mock_service(hass, "mqtt", "publish")
+    assert jobs.job_running()
+    assert (await jobs.async_install(["20"], automatic=True))["queued"]
+    assert jobs.deferred == []  # behind the job, not waiting for the window
+
+    async_fire_time_changed(hass, next_at(jobs.hours.end, dt_util.utcnow(), dt_util.get_default_time_zone()))
+    await _settle(hass)
+    assert not jobs.hours.is_open()
+    assert jobs.job_running()
+    assert jobs.deferred == ["20"]
+
+    hass.states.async_set(STATUS, "downloading", {**downloading, "percent": 60.0})
+    hass.states.async_set(STATUS, "done", _done(ok=["10"]))
+    await _settle(hass)
+    await _settle(hass, QUEUE_DELAY + 1)
+    assert _installs(publishes) == []
+    assert jobs.job == []
+    assert jobs.queue == ["20"]
+
+    async_fire_time_changed(hass, jobs.hours.next_start)
+    await _settle(hass)
+    assert _installs(publishes) == ["install:20,"]
+
+
+async def test_held_work_stays_queued_when_the_wake_fails(
+    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup
+) -> None:
+    """The PC cannot be woken when the active hours begin (no wake entity): what waited stays in
+    the queue, not in the job list, so a PC switched on after their end does not start it; it goes
+    at the next start."""
+    _store(hass_storage, queue=["30"], auto_added=["30"], auto_added_new=["30"])
+    entry = await setup_entry(_active_hours(open_now=False))
+    jobs = entry.runtime_data.jobs
+    publishes = async_mock_service(hass, "mqtt", "publish")
+    start = jobs.hours.next_start
+
+    async_fire_time_changed(hass, start)
+    await _settle(hass)
+    assert jobs.hours.is_open()
+    assert jobs.job == []
+    assert jobs.queue == ["30"]
+
+    async_fire_time_changed(hass, next_at(jobs.hours.end, start, dt_util.get_default_time_zone()))
+    await _settle(hass)
+    assert not jobs.hours.is_open()
+    assert jobs.deferred == ["30"]
+    _pc_on(hass)
+    await _settle(hass)
+    await _settle(hass, QUEUE_DELAY + 1)
+    assert _installs(publishes) == []
+    assert jobs.queue == ["30"]
+
+    async_fire_time_changed(hass, jobs.hours.next_start)
+    await _settle(hass)
+    assert _installs(publishes) == ["install:30,"]
+    assert jobs.deferred == []
+
+
+async def test_active_hours_follow_the_clock(hass: HomeAssistant, setup_entry: Setup) -> None:
+    """A timer that fires when the clock is already further on (late, or the clock corrected after
+    the start) sets the state the clock shows, not the opposite of the last one."""
+    entry = await setup_entry(_active_hours(open_now=True))
+    hours = entry.runtime_data.jobs.hours
+    tz = dt_util.get_default_time_zone()
+    end = next_at(hours.end, dt_util.utcnow(), tz)
+    later = end + timedelta(hours=22)  # inside the window of the next day
+    with patch("homeassistant.util.dt.utcnow", return_value=later):
+        async_fire_time_changed(hass, end)
+    await _settle(hass)
+    assert hours.is_open()
+    assert hours.next_start is None
+    # The next timer is the end after that clock time
+    async_fire_time_changed(hass, next_at(hours.end, later, tz))
+    await _settle(hass)
+    assert not hours.is_open()
+
+
+async def test_update_push_says_when_automatic_updates_start(
+    hass: HomeAssistant,
+    hass_storage: dict[str, Any],
+    setup_entry: Setup,
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    """Outside the active hours the update push tells when the automatic updates start."""
+    pushes = async_mock_service(hass, "notify", PHONE)
+    _store(hass_storage, auto_update=["10"])
+    _pc_on(hass)
+    alpha = {"appid": "10", "name": "Alpha", "buildid": "1", "size_mb": 100}
+    beta = {"appid": "20", "name": "Beta", "buildid": "1", "size_mb": 100}
+    hass.states.async_set(LIBRARY, "2", {"games": [alpha, beta]})
+    _build_answer(aioclient_mock, "10", "2")
+    _build_answer(aioclient_mock, "20", "2")
+    entry = await setup_entry({**NOTIFY, **_active_hours(open_now=False)})
+    async_mock_service(hass, "mqtt", "publish")
+
+    await hass.services.async_call(DOMAIN, "check_updates", {}, blocking=True, return_response=True)
+    await _settle(hass)
+    updates = _update_pushes(pushes)
+    assert len(updates) == 1
+    start = dt_util.as_local(entry.runtime_data.jobs.hours.next_start).strftime("%H:%M")
+    assert updates[0].data["message"] == f"Beta · 1 runs automatically at {start}"
