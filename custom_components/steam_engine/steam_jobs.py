@@ -167,6 +167,10 @@ class SteamJobs(Part):
             start_task(self.hass, self._entry, self._start_held(), "active hours")
         # Games that waited for a game before a restart
         self._drain_waiting()
+        # The updates sensor was set up before the active hours started (their next start was not
+        # known yet): show what waits and until when
+        if self.hours.limited:
+            self._notify_listeners()
 
     # --- helpers ---------------------------------------------------------------------------
 
