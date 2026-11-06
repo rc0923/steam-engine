@@ -1,22 +1,32 @@
 # Changelog
 
-## 0.5.0 – unreleased
+## 0.5.0 – 2026-11-06
 
-A sturdier PC side: SteamCMD is gone, every job ends for Home Assistant even after an unexpected
-error, the agent no longer stops or reconnects in a loop because of a locked log or a typo in
-`plugins.psd1`, and a paused download in Steam no longer keeps the PC on for good. And a sturdier
-integration: no shutdown between two games of a job, no update sent twice, no queue held up by a
-job the PC never finished, and a wake flag that is reset without the optional "PC reachable" sensor.
-New: a dashboard card of its own that shows the running game, the job, updates, installed and owned
-games, and installs, updates, starts and uninstalls the game of the row you tap. And active hours:
-automatic updates and purchases can be limited to a time of day.
+A dashboard card of its own: add **Steam Engine** to a dashboard and it shows the running game, the
+job, updates, installed and owned games and the update history, and installs, updates, starts and
+uninstalls the game you tap. Its default look is a game library with the games' Steam artwork and a
+sheet per game; a second look with tiles is an option. It also controls the PC: switch on, shut
+down, restart, lock, close the running games, shut down anyway, auto off, and a short status. Real
+game images: the integration looks up the image URLs in the Steam store, so newer games no longer
+show a grey box. Active hours: automatic updates and purchases can be limited to a time of day (off
+by default). A sturdier PC side: SteamCMD is gone, every job ends for Home Assistant even after an
+unexpected error, the agent no longer stops or reconnects in a loop because of a locked log or a
+typo in `plugins.psd1`, and a paused download in Steam no longer keeps the PC on for good. And a
+sturdier integration: no shutdown between two games of a job, no update sent twice, no queue held
+up by a job the PC never finished, and a wake flag that is reset without the optional "PC
+reachable" sensor.
 
 ### Upgrading from 0.4.0
 
-1. Update the integration and restart Home Assistant. Then reload the browser page (or close and
-   open the Companion App) to get the new dashboard card; it needs no resource entry.
+1. Update the integration and restart Home Assistant. Then reload the browser page (close and open
+   the Companion App, or reset its frontend cache in the app settings) to get the new dashboard
+   card. The integration serves the card itself: no resource entry and no HACS frontend repository
+   are needed. A dashboard built from the entities (e.g. the example in the README) keeps working
+   as it is.
 2. Update the PC with the 0.5.0 package (`Install.cmd`, or
-   `powershell -ExecutionPolicy Bypass -File pc\setup\Install-SteamEngine.ps1 -Update`).
+   `powershell -ExecutionPolicy Bypass -File pc\setup\Install-SteamEngine.ps1 -Update`). Without it
+   the agent of 0.4 keeps working, but it has no *Close games* button (the card leaves that button
+   out) and none of the fixes of the PC side below.
    - SteamCMD is removed, also as an option: the Steam client is the only installer. The setup has
      no `-InstallMethod` and `-SteamCmdDir` any more, the uninstall no `-SteamCmd`, and
      `InstallMethod` and `SteamCmdDir` in `settings.psd1` are ignored (the lines may stay). A PC that
@@ -52,6 +62,14 @@ automatic updates and purchases can be limited to a time of day.
    - `steam_engine.install` answers `reason: already_queued` for games the running job or the queue
      has already.
    - Removing the integration also deletes its lists (`.storage/steam_engine.lists`).
+   - The picture of `sensor.steam_engine_current_game` is the image URL from the Steam store once
+     the integration has looked it up (the old CDN path until then). Home Assistant now asks
+     `store.steampowered.com` for the images of your games (no key, no account data).
+4. Optional, under *Configure*: the new section **Active hours** is off, so automatic work runs at
+   any time as before until you switch it on.
+5. A card set up with a development version of 0.5 that still has the option `collapsed` keeps
+   working: the option is deprecated and ignored; remove it when you edit the card. Without the
+   option `style` a card shows the new default look, the library; add `style: tiles` for the tiles.
 
 ### Changes (integration)
 
@@ -89,7 +107,9 @@ automatic updates and purchases can be limited to a time of day.
   (`queue` of `sensor.steam_engine_download_progress`); the store keeps which of them automatic work
   added (lists `auto_added`, `auto_added_new` for new purchases). If the PC cannot be woken when
   the window opens, they stay in the queue; an automatic update of a game uninstalled meanwhile is
-  dropped. No new entities.
+  dropped. The dashboard card marks waiting games as *waiting*, shows a line with their start
+  ("Waiting for active hours – starts at 08:00") and the window under *Details*; its *Update*,
+  *Install* and *Install all* start such a game at once. No new entities.
 
 - New dashboard card **Steam Engine** (`custom:steam-engine-card`, see *Dashboard card* in the
   README): status (running game, job, queue, PC on or off), a PC section (PC on or off, agent online
@@ -105,7 +125,8 @@ automatic updates and purchases can be limited to a time of day.
   and `actions_when_pc_off` (show the buttons while the PC is off, a tap switches it on; on by
   default), all but `sections` also in the card editor. English and German. The
   integration serves the card itself and loads it into the frontend (no resource entry, no HACS
-  frontend repository); `frontend` and `http` are new dependencies in `manifest.json`. The card finds
+  frontend repository); `frontend`, `http` and `websocket_api` are new dependencies in
+  `manifest.json`. The card finds
   its entities with `steam_engine/entities`, so renamed entities work. No new entities.
 - The card's PC section also shows a short status list (Steam running, Steam busy, last input,
   network throughput, safe to shut down with the planned auto off time, a busy plugin), the switch

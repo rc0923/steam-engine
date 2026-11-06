@@ -10,6 +10,9 @@ on and off for it.
 - Asks by push notification whether to shut down a PC that someone started by hand and then left
   idle, and never shuts down while Steam downloads, a game runs or a plugin needs the PC.
 - Pushes with buttons: install all updates, delete a large game when space runs out, shut down.
+- A dashboard card of its own: your Steam library with its artwork, updates, installs and the PC's
+  buttons, with no extra download.
+- Optional active hours: automatic updates and installs only at a time of day you choose.
 - One settings page in Home Assistant for all wait times.
 
 > **Status: early beta.** It runs on one setup so far. Names and notifications are in English or
@@ -147,7 +150,8 @@ powershell -ExecutionPolicy Bypass -File pc\setup\Install-SteamEngine.ps1 -Updat
 
 ### Updating
 
-Update the integration in HACS and restart Home Assistant. Then update the PC side with the scripts
+Update the integration in HACS and restart Home Assistant (then reload the browser page so the
+dashboard card is the new one too). Then update the PC side with the scripts
 of the same version: extract the new `SteamEngine-PC-<version>.zip` and double-click `Install.cmd`
 (it keeps your settings and MQTT login), or run:
 
