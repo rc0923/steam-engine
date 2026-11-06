@@ -271,7 +271,7 @@ The MQTT details are in [PROTOCOL.md](PROTOCOL.md).
 ## Dashboard card
 
 The integration brings a card for the dashboard, **Steam Engine** (`custom:steam-engine-card`). It
-looks like Home Assistant's own tile cards: round coloured icons, chips and pill buttons, with
+looks like Home Assistant's own tile cards: chips, coloured tags and pill buttons, with
 colour only for state (green running or on, blue a job or something to do, amber attention, red
 danger). From top to bottom:
 
@@ -281,26 +281,30 @@ danger). From top to bottom:
   percent, progress bar, phase and the queue. *Check for updates* is here while the *Updates* tab is
   not shown.
 - **PC** (always shown): PC on or off and the agent online or offline, buttons to switch the PC on,
-  shut it down, restart and lock it and to close the running games (see *PC buttons* below), a
-  short status list as small tiles (Steam running, Steam busy, last input at the PC, network
-  throughput, safe to shut down, the planned auto off time while one is set, a plugin that keeps the
-  PC busy; a line whose sensor has no value is left out, what keeps the PC on is marked), the switch
-  *Auto off when idle* (`switch.steam_engine_auto_off`) and, set apart at the bottom, *Shut down
-  anyway*.
-- **Tabs** for the lists below; the tab you pick is remembered in this browser:
+  shut it down, restart and lock it and to close the running games (see *PC buttons* below), the
+  switch *Auto off when idle* (`switch.steam_engine_auto_off`) and, set apart at the bottom, *Shut
+  down anyway*. While a Steam Engine job, a download of Steam or a plugin keeps the PC from shutting
+  down, one short line under the PC state names it. *Details* opens a short status list as small
+  tiles (Steam running, Steam busy, last input at the PC, network throughput, safe to shut down, the
+  planned auto off time while one is set, a plugin that keeps the PC busy; a line whose sensor has
+  no value is left out, what keeps the PC on is marked); it is closed at first, and whether it is
+  open is remembered in this browser.
+- **Tabs** for the lists below, *Space* first so the card does not open on the long list of
+  installed games; the tab you pick is remembered in this browser. The rows have no icon: their
+  state shows as small coloured tags.
+  - **Space** (`free_space`): free space and use of each Steam library on the PC.
   - **Updates** (only while there are any, with their number): each game with its size and an
     *Update* button, a mark for games with automatic updates, *Install all* and *Check for updates*.
   - **Installed**: all installed games sorted by name, with size, last played, a switch for
-    automatic updates, *Start* and *Uninstall*. The icon shows the state: running, in the job (with
-    percent), queued, update available. The running game has no *Start* and *Uninstall*; a game on
+    automatic updates, *Start* and *Uninstall*. Tags show the state: running, downloading in the
+    job, queued, update available. The running game has no *Start* and *Uninstall*; a game on
     a drive that is not there is greyed out without buttons.
   - **History** (`history`): the last 10 installs, updates and uninstalls the PC recorded, newest
-    first, each with date and time, the build change of an update and whether Steam Engine or the
-    Steam client did it.
+    first, each with what happened (a coloured tag), date and time, the build change of an update and
+    whether Steam Engine or the Steam client did it.
   - **Owned** (`not_installed`): each game with *Install*, new purchases marked, and the switch
     *Install new purchases automatically* at the top. Without a Steam Web API key and Steam ID it
     shows a hint to the settings instead.
-  - **Space** (`free_space`): free space and use of each Steam library on the PC.
 
 Texts follow the language of your Home Assistant user (English and German), numbers and dates its
 locale. Colours come from the theme, so light and dark themes both work.
@@ -327,7 +331,7 @@ pop-up): add it to the pop-up's cards like any other card.
 | Option | Default | Meaning |
 |---|---|---|
 | `title` | none | Title above the card |
-| `sections` | all, in this order: `status`, `pc`, `updates`, `installed`, `history`, `not_installed`, `free_space` | Which parts the card shows. `status` and `pc` are the top area (in their order here; left out, they are hidden), the others are the tabs, in this order |
+| `sections` | all, in this order: `status`, `pc`, `free_space`, `updates`, `installed`, `history`, `not_installed` | Which parts the card shows. `status` and `pc` are the top area (in their order here; left out, they are hidden), the others are the tabs, in this order |
 | `collapsed` | – | **Deprecated**: the lists are tabs now. The option is still accepted and ignored, so older cards keep working; remove it when you edit the card |
 | `show_images` | `true` | Header image of the game from the Steam CDN, for the running game and in the confirmations (the lists have no images) |
 | `actions_when_pc_off` | `true` | Show *Start*, *Uninstall*, *Install*, *Update* and *Install all* while the PC is off (see below); the PC area's *Switch the PC on* always shows while the PC is off |

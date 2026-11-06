@@ -81,11 +81,14 @@ games, and installs, updates, starts and uninstalls the game of the row you tap.
   (`close_games_button`); the card shows that button only once the PC side is on 0.5.0 (see
   *Changes (PC side)*).
 - The card looks like Home Assistant's own tile cards instead of a column of fold-out sections:
-  round coloured icons for the state of each game, status chips (PC, download, updates, free space),
-  the running game with its header image, the job as a tile with a progress bar, and the PC area
-  with tinted buttons and small status tiles; both are always shown at the top. The lists (updates,
-  installed, history, owned, free space) are tabs below, in the order of `sections`; the tab you
-  pick is remembered in the browser, the updates tab only shows while there are updates. Colours,
+  coloured tags for the state of each game (no icon per row), status chips (PC, download, updates,
+  free space), the running game with its header image, the job as a tile with a progress bar, and
+  the PC area with tinted buttons; both are always shown at the top. The PC's status tiles are
+  behind *Details* (closed at first, remembered in the browser); while a job, a download of Steam
+  or a plugin keeps the PC from shutting down, one line under the PC state says so. The lists (free
+  space, updates, installed, history, owned) are tabs below, in the order of `sections`, which now
+  starts with `free_space` so the card does not open on the long installed list; the tab you pick
+  is remembered in the browser, the updates tab only shows while there are updates. Colours,
   radii and fonts come from the theme, so light, dark and own themes fit. The option `collapsed` is
   deprecated: it is still accepted and ignored. Inside, the card is split into a logic part and a
   render part, so another look can be added later without touching the logic.

@@ -23,13 +23,16 @@
 export const CARD_TYPE = 'steam-engine-card';
 export const EDITOR_TYPE = 'steam-engine-card-editor';
 export const DOMAIN = 'steam_engine';
-export const SECTIONS = ['status', 'pc', 'updates', 'installed', 'history', 'not_installed', 'free_space'];
+// Also the default order. Free space is the first tab: it is short, so opening the card does not
+// start with the long list of installed games.
+export const SECTIONS = ['status', 'pc', 'free_space', 'updates', 'installed', 'history', 'not_installed'];
 // Status and PC are always shown at the top (when listed in sections), the lists below as tabs
 export const TOP_SECTIONS = ['status', 'pc'];
-export const LIST_SECTIONS = ['updates', 'installed', 'history', 'not_installed', 'free_space'];
+export const LIST_SECTIONS = ['free_space', 'updates', 'installed', 'history', 'not_installed'];
 export const HISTORY_LIMIT = 10; // entries of the update history the card shows
 export const PICTURE_URL = 'https://cdn.cloudflare.steamstatic.com/steam/apps/{appid}/header.jpg';
 const TAB_STORAGE_KEY = 'steam-engine-card.tab';
+const DETAILS_STORAGE_KEY = 'steam-engine-card.pc-details'; // '1' while the PC details are open
 const REFETCH_MS = 60 * 1000; // at most one steam_engine/entities request per minute
 const UNINSTALL_WATCH_MS = 15 * 60 * 1000; // watch for the game to leave the library
 const JOB_WATCH_MS = 12 * 60 * 60 * 1000; // watch for the end of an install or update job
@@ -97,6 +100,10 @@ export const TEXTS = {
     fact_safe: 'Safe to shut down',
     fact_off_at: 'Auto off',
     fact_plugin: 'Busy by plugin',
+    pc_details: 'Details',
+    pc_details_label: 'Status details of the PC',
+    hold: 'Keeps the PC awake: {reasons}',
+    hold_plugin: 'a plugin',
     value_running: 'running',
     value_not_running: 'not running',
     value_job: 'job running',
@@ -271,6 +278,10 @@ export const TEXTS = {
     fact_safe: 'Sicher zum Abschalten',
     fact_off_at: 'Auto-Aus',
     fact_plugin: 'Durch Plugin belegt',
+    pc_details: 'Details',
+    pc_details_label: 'Statusdetails des PCs',
+    hold: 'Hält den PC wach: {reasons}',
+    hold_plugin: 'ein Plugin',
     value_running: 'läuft',
     value_not_running: 'läuft nicht',
     value_job: 'Auftrag läuft',
@@ -976,6 +987,24 @@ export function pcFactItems(lang, m, locale, now = new Date()) {
   return facts;
 }
 
+/** One short line for the PC area while something keeps the PC from being shut down, so a refused
+ * shut down does not surprise while the status details are closed: a job of the integration, Steam
+ * downloading by itself, busy plugins (what the PC switch waits for). '' while the PC is off or
+ * nothing holds it. Not "safe to shut down" alone: that is also off after any recent input. */
+export function pcHold(lang, m) {
+  if (!m || !m.pcOn) return '';
+  const reasons = [];
+  if (m.jobRunning) reasons.push(t(lang, 'value_job'));
+  else if (m.steamDownloading) reasons.push(t(lang, 'chip_steam_downloading'));
+  if (m.pluginBusy) reasons.push(...(m.pluginBusyBy && m.pluginBusyBy.length ? m.pluginBusyBy : [t(lang, 'hold_plugin')]));
+  return reasons.length ? t(lang, 'hold', { reasons: reasons.join(', ') }) : '';
+}
+
+/** The PC status details are open: remembered in this browser as '1', closed otherwise. */
+export function detailsOpen(stored) {
+  return stored === '1';
+}
+
 /** The icon of each PC action (buttons and confirmations). */
 export const PC_ICONS = {
   wake: 'mdi:power',
@@ -1008,9 +1037,10 @@ export function statusChips(lang, m, locale) {
   return chips;
 }
 
-/** How a game row looks: { tone, icon, tags } for the list installed, updates or not_installed.
+/** The state tags of a game row: { tone, tags } for the list installed, updates or not_installed.
  * The tone follows the most important state (playing, in the running job, queued, has an update,
- * new purchase); tags are { key, tone, vars } of text keys. A game on a missing drive is neutral. */
+ * new purchase); tags are { key, tone, vars } of text keys and are what the row shows. A game on a
+ * missing drive is neutral without tags (its row is dimmed and says so). */
 export function rowState(list, game, m) {
   const tags = [];
   const tag = (key, tone, vars) => tags.push({ key, tone, vars });
@@ -1019,33 +1049,31 @@ export function rowState(list, game, m) {
   const running = !!job.active && job.appid === game.appid;
   const queued = open.has(game.appid) && !running;
   let tone = 'neutral';
-  let icon = list === 'not_installed' ? 'mdi:cart-outline' : 'mdi:gamepad-variant-outline';
-  if (list === 'installed' && game.unavailable) return { tone, icon: 'mdi:harddisk-remove', tags };
+  if (list === 'installed' && game.unavailable) return { tone, tags };
   if (list === 'installed' && m && game.appid === m.playing) {
     tone = 'green';
-    icon = 'mdi:play';
     tag('badge_playing', 'green');
   }
   if (running) {
-    if (tone === 'neutral') { tone = 'blue'; icon = 'mdi:download'; }
+    if (tone === 'neutral') tone = 'blue';
     // No percent here: the row would change on every progress tick and the panel would be
     // rebuilt under the finger (lost tap). The percent lives in the header job tile and chip.
     tag('tag_downloading', 'blue');
   } else if (queued) {
-    if (tone === 'neutral') { tone = 'blue'; icon = 'mdi:tray-full'; }
+    if (tone === 'neutral') tone = 'blue';
     tag('badge_queued', 'neutral');
   }
   if (list === 'updates') {
-    if (tone === 'neutral') { tone = 'amber'; icon = 'mdi:update'; }
+    if (tone === 'neutral') tone = 'amber';
     if (game.auto) tag('badge_auto', 'green');
   } else if (list === 'installed' && m && m.updates.some((g) => g.appid === game.appid)) {
-    if (tone === 'neutral') { tone = 'amber'; icon = 'mdi:update'; }
+    if (tone === 'neutral') tone = 'amber';
     if (!running && !queued) tag('tag_update', 'amber');
   } else if (list === 'not_installed' && game.new) {
-    if (tone === 'neutral') { tone = 'blue'; icon = 'mdi:new-box'; }
+    if (tone === 'neutral') tone = 'blue';
     tag('badge_new', 'blue');
   }
-  return { tone, icon, tags };
+  return { tone, tags };
 }
 
 /** The content of a confirmation: { title, text, warnings, ok, cancel, tone, icon, okTone, okIcon,
@@ -1191,20 +1219,20 @@ export function completionMessage(lang, tracked, libraryState, status) {
   return { type, text: t(lang, key, { name: tracked.name }) };
 }
 
-function storedTab() {
+function stored(key) {
   try {
-    const value = window.localStorage.getItem(TAB_STORAGE_KEY);
+    const value = window.localStorage.getItem(key);
     return typeof value === 'string' ? value : '';
   } catch (e) {
     return '';
   }
 }
 
-function storeTab(value) {
+function store(key, value) {
   try {
-    window.localStorage.setItem(TAB_STORAGE_KEY, value);
+    window.localStorage.setItem(key, value);
   } catch (e) {
-    // private mode or blocked storage: the tab lasts until the page is reloaded
+    // private mode or blocked storage: the choice lasts until the page is reloaded
   }
 }
 
@@ -1225,7 +1253,8 @@ function errorText(err) {
 //                      #dialog-text, buttons data-dialog="cancel" and data-dialog="ok"
 //   message(view, msg) one message { id, type, text } with a dismiss button (data-action="dismiss")
 //   cardSize(config)   the size for getCardSize
-// view: { lang, locale, config, m (buildModel), tab (the selected tab), busy(key), wakeBusy }.
+// view: { lang, locale, config, m (buildModel), tab (the selected tab), details (the PC status
+// details are open), busy(key), wakeBusy }.
 // Controls carry data-action (and data-appid, data-name, data-size, data-pc, data-tab, data-id as
 // the action needs) and data-key, which the controller uses for busy locks and to keep the focus.
 
@@ -1386,6 +1415,19 @@ ul, ol { list-style: none; margin: 0; padding: 0; }
 }
 .stat.warn ha-icon, .stat.warn .v { color: color-mix(in srgb, var(--se-warning) 72%, var(--se-text)); }
 .auto-off { margin-top: 6px; }
+.disc {
+  appearance: none; border: 0; cursor: pointer; flex: none; display: inline-flex; align-items: center; gap: 2px;
+  min-height: 44px; padding: 0 6px 0 12px; border-radius: var(--se-r-pill); background: transparent;
+  color: var(--se-text2); font-size: 0.75rem; font-weight: 500; --mdc-icon-size: 18px;
+  transition: background var(--se-fast), color var(--se-fast);
+}
+.disc:hover { background: var(--se-surface-2); color: var(--se-text); }
+.disc[aria-expanded="true"] { color: var(--se-text); }
+.s.hold {
+  display: flex; align-items: flex-start; gap: 4px; margin-top: 2px; --mdc-icon-size: 14px;
+  color: color-mix(in srgb, var(--se-warning) 72%, var(--se-text));
+}
+.s.hold ha-icon { margin-top: 2px; }
 .force {
   display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 8px;
   margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--se-border);
@@ -1468,21 +1510,12 @@ ul, ol { list-style: none; margin: 0; padding: 0; }
 /* game rows */
 .list { display: flex; flex-direction: column; gap: 6px; }
 .game {
-  display: flex; align-items: center; gap: 10px; min-height: 56px; padding: 6px 6px 6px 8px;
+  display: flex; align-items: center; gap: 10px; min-height: 56px; padding: 6px 6px 6px 14px;
   border-radius: var(--se-r-lg); background: var(--se-surface); transition: background var(--se-fast);
 }
 .game:hover { background: var(--se-surface-2); }
 .game.off { opacity: 0.55; }
 .acts { display: flex; align-items: center; gap: 4px; flex: none; }
-
-/* history timeline */
-.tl { position: relative; }
-.tl::before {
-  content: ""; position: absolute; inset-inline-start: 19px; top: 20px; bottom: 20px; width: 2px;
-  background: var(--se-track); border-radius: 1px;
-}
-.tl li { position: relative; display: flex; gap: 10px; align-items: center; padding: 6px 0; }
-.tl .bub { background: var(--se-card); }
 
 /* free space */
 .used { font-size: 0.75rem; font-weight: 500; color: var(--se-text2); white-space: nowrap; }
@@ -1502,7 +1535,7 @@ ul, ol { list-style: none; margin: 0; padding: 0; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) {
   .spin { animation: none; }
-  .bar > i, .sw .track, .sw .track::after, .cb, .pill, .ib, .tab, .game { transition: none; }
+  .bar > i, .sw .track, .sw .track::after, .cb, .pill, .ib, .tab, .game, .disc { transition: none; }
 }
 
 /* dialog */
@@ -1570,9 +1603,10 @@ function hint(text) {
   return `<p class="hint">${escapeHtml(text)}</p>`;
 }
 
+// No leading icon: it could not be tapped and only repeated the state, which the tags show
 function gameRow(view, list, game, name, metaParts, controls, extraClass = '') {
   const state = rowState(list, game, view.m);
-  return `<li class="game${extraClass}">${bubble(state.tone, state.icon)}
+  return `<li class="game${extraClass}">
     <div class="info"><div class="p" title="${escapeHtml(name)}">${escapeHtml(name)}</div>
     ${metaLine(tags(view, state.tags), metaParts)}</div>
     ${controls.length ? `<div class="acts">${controls.join('')}</div>` : ''}</li>`;
@@ -1708,16 +1742,30 @@ const TILES = {
       safe: 'mdi:shield-check-outline', off_at: 'mdi:timer-outline', plugin: 'mdi:puzzle-outline',
     };
     const facts = pcFactItems(lang, m, locale);
+    const hold = pcHold(lang, m);
+    const open = !!view.details;
+    // The status details sit behind a disclosure (closed by default, remembered in the browser);
+    // only what keeps the PC from being shut down stays visible, as one line under the state
+    const toggle = facts.length
+      ? `<button type="button" class="disc" data-action="details" data-key="pc:details" aria-expanded="${open ? 'true' : 'false'}"
+        aria-controls="pc-details" aria-label="${escapeHtml(t(lang, 'pc_details_label'))}">
+        <span>${escapeHtml(t(lang, 'pc_details'))}</span>${icon(open ? 'mdi:chevron-up' : 'mdi:chevron-down')}</button>`
+      : '';
     const inner = [];
     inner.push(`<div class="trow">${bubble(m.pcOn ? 'green' : 'neutral', 'mdi:monitor')}
       <div class="info"><div class="p">${escapeHtml(t(lang, m.pcOn ? 'pc_on' : 'pc_off'))}</div>
-      <div class="s">${escapeHtml(t(lang, m.agentOnline ? 'agent_online' : 'agent_offline'))}</div></div></div>`);
-    if (buttons.length) inner.push(`<div class="feat">${buttons.join('')}</div>`);
-    if (facts.length) {
-      inner.push(`<div class="stats">${facts.map((f) => `<div class="stat${f.warn ? ' warn' : ''}">
+      <div class="s">${escapeHtml(t(lang, m.agentOnline ? 'agent_online' : 'agent_offline'))}</div>
+      ${hold ? `<div class="s hold">${icon('mdi:alert-outline')}<span>${escapeHtml(hold)}</span></div>` : ''}</div>${toggle}</div>`);
+    // While closed only an empty target is emitted (keeps aria-controls valid): the facts change
+    // often (network, last input), and rebuilding the part would swallow taps on its buttons
+    if (facts.length && !open) inner.push('<div class="stats" id="pc-details" hidden></div>');
+    if (facts.length && open) {
+      inner.push(`<div class="stats" id="pc-details" role="group" aria-label="${escapeHtml(t(lang, 'pc_details_label'))}">
+        ${facts.map((f) => `<div class="stat${f.warn ? ' warn' : ''}">
         ${icon(f.warn && f.key === 'safe' ? 'mdi:alert-outline' : factIcons[f.key])}
         <dl><dt class="k">${escapeHtml(f.label)}</dt><dd class="v">${escapeHtml(f.value)}</dd></dl></div>`).join('')}</div>`);
     }
+    if (buttons.length) inner.push(`<div class="feat">${buttons.join('')}</div>`);
     if (m.autoOffKnown) {
       inner.push(`<div class="trow auto-off">${bubble('blue', 'mdi:timer-cog-outline')}
         <div class="info"><div class="p" aria-hidden="true">${escapeHtml(t(lang, 'auto_off'))}</div></div>
@@ -1813,24 +1861,25 @@ const TILES = {
     if (!m.history.known) return hint(t(lang, 'history_unknown'));
     if (!m.history.entries.length) return hint(t(lang, 'history_empty'));
     const kinds = {
-      installed: ['history_installed', 'green', 'mdi:download'],
-      updated: ['history_updated', 'blue', 'mdi:update'],
-      removed: ['history_removed', 'red', 'mdi:delete-outline'],
+      installed: ['history_installed', 'green'],
+      updated: ['history_updated', 'blue'],
+      removed: ['history_removed', 'red'],
     };
     const sources = { ha: 'history_by_ha', steam: 'history_by_steam' };
     const rows = m.history.entries.map((entry) => {
       const name = entry.name || (entry.appid ? gameName(lang, m.names, entry.appid) : '');
-      const kind = kinds[entry.kind] || [null, 'neutral', 'mdi:history'];
-      const meta = [kind[0] ? t(lang, kind[0]) : entry.kind, formatSince(entry.time, locale)];
+      const kind = kinds[entry.kind] || [null, 'neutral'];
+      const label = kind[0] ? t(lang, kind[0]) : entry.kind;
+      const meta = [formatSince(entry.time, locale)];
       if (entry.kind === 'updated' && entry.oldBuild && entry.newBuild && entry.oldBuild !== entry.newBuild) {
         meta.push(t(lang, 'history_build', { old: entry.oldBuild, new: entry.newBuild }));
       }
-      const source = sources[entry.source] ? ` <span class="tag neutral">${escapeHtml(t(lang, sources[entry.source]))}</span>` : '';
-      const text = meta.filter(Boolean).map(escapeHtml).join(' · ');
-      return `<li>${bubble(kind[1], kind[2])}<div class="info"><div class="p" title="${escapeHtml(name)}">${escapeHtml(name)}</div>
-        <div class="s">${text}${source}</div></div></li>`;
+      if (sources[entry.source]) meta.push(t(lang, sources[entry.source]));
+      const kindTag = label ? `<span class="tag ${kind[1]}">${escapeHtml(label)}</span>` : '';
+      return `<li class="game"><div class="info"><div class="p" title="${escapeHtml(name)}">${escapeHtml(name)}</div>
+        ${metaLine(kindTag, meta)}</div></li>`;
     });
-    return `<ol class="tl">${rows.join('')}</ol>`;
+    return `<ol class="list">${rows.join('')}</ol>`;
   },
 
   notInstalled(view) {
@@ -1938,7 +1987,8 @@ function defineElements() {
       this._tracked = new Map();
       this._sending = new Set();
       this._confirm = null;
-      this._tab = storedTab();
+      this._tab = stored(TAB_STORAGE_KEY);
+      this._details = detailsOpen(stored(DETAILS_STORAGE_KEY));
       this._built = false;
       this._lastBody = '';
       this._parts = [];
@@ -2098,6 +2148,7 @@ function defineElements() {
         config: this._config,
         m,
         tab: m ? selectedTab(cardTabs(this._config, m), this._tab) : '',
+        details: this._details,
         busy: (key) => this._busy.has(key),
         wakeBusy: !!m && wakeHeld(m, this._wakeUntil, Date.now()),
       };
@@ -2252,7 +2303,7 @@ function defineElements() {
     /** Shows a tab and remembers it in this browser; focus moves along when asked (arrow keys). */
     _selectTab(tab, focus) {
       this._tab = tab;
-      storeTab(tab);
+      store(TAB_STORAGE_KEY, tab);
       this._renderBody();
       if (focus) {
         const button = this.shadowRoot.querySelector(`[data-key="tab:${tab}"]`);
@@ -2281,6 +2332,11 @@ function defineElements() {
       switch (action) {
         case 'tab':
           this._selectTab(target.dataset.tab, false);
+          break;
+        case 'details':
+          this._details = !this._details;
+          store(DETAILS_STORAGE_KEY, this._details ? '1' : '0');
+          this._renderBody();
           break;
         case 'dismiss':
           this._dropMessage(Number(target.dataset.id));

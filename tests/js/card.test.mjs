@@ -65,7 +65,7 @@ test('sizes and dates are written as the locale does', () => {
 
 test('the configuration gets its defaults and refuses unknown sections', () => {
   const config = card.normalizeConfig({ type: 'custom:steam-engine-card' });
-  assert.deepEqual(config.sections, ['status', 'pc', 'updates', 'installed', 'history', 'not_installed', 'free_space']);
+  assert.deepEqual(config.sections, ['status', 'pc', 'free_space', 'updates', 'installed', 'history', 'not_installed']);
   assert.equal(config.show_images, true);
   assert.equal(config.actions_when_pc_off, true);
   assert.equal(config.title, '');
@@ -98,9 +98,10 @@ const tabModel = (updates = 2) => ({
 test('status and PC are the top area, the lists are tabs in the order of sections', () => {
   const all = card.normalizeConfig({});
   assert.deepEqual(card.topSections(all), ['status', 'pc']);
-  assert.deepEqual(card.cardTabs(all, tabModel()), ['updates', 'installed', 'history', 'not_installed', 'free_space']);
+  // Free space first, so the card does not open on the long installed list
+  assert.deepEqual(card.cardTabs(all, tabModel()), ['free_space', 'updates', 'installed', 'history', 'not_installed']);
   // Updates only while there are any; Check for updates is then in the status area
-  assert.deepEqual(card.cardTabs(all, tabModel(0)), ['installed', 'history', 'not_installed', 'free_space']);
+  assert.deepEqual(card.cardTabs(all, tabModel(0)), ['free_space', 'installed', 'history', 'not_installed']);
   assert.equal(card.checkInStatus(all, tabModel(0)), true);
   assert.equal(card.checkInStatus(all, tabModel(2)), false);
   const own = card.normalizeConfig({ sections: ['history', 'pc', 'installed'] });
@@ -108,7 +109,10 @@ test('status and PC are the top area, the lists are tabs in the order of section
   assert.deepEqual(card.cardTabs(own, tabModel()), ['history', 'installed']);
   assert.equal(card.checkInStatus(own, tabModel()), true);
   assert.deepEqual(card.cardTabs(card.normalizeConfig({ sections: ['status'] }), tabModel()), []);
-  assert.deepEqual(card.cardTabs(all, null), ['installed', 'history', 'not_installed', 'free_space']);
+  assert.deepEqual(card.cardTabs(all, null), ['free_space', 'installed', 'history', 'not_installed']);
+  // An own order is kept, free space included
+  const ownOrder = card.normalizeConfig({ sections: ['installed', 'free_space', 'updates'] });
+  assert.deepEqual(card.cardTabs(ownOrder, tabModel()), ['installed', 'free_space', 'updates']);
 });
 
 test('the remembered tab is used while it is shown, otherwise the first', () => {
@@ -118,6 +122,13 @@ test('the remembered tab is used while it is shown, otherwise the first', () => 
   assert.equal(card.selectedTab(tabs, 'free_space'), 'updates');
   assert.equal(card.selectedTab(['installed'], 'updates'), 'installed');
   assert.equal(card.selectedTab([], 'updates'), '');
+  // Default tabs: nothing or something invalid remembered opens free space
+  const defaults = card.cardTabs(card.normalizeConfig({}), tabModel());
+  assert.equal(card.selectedTab(defaults, ''), 'free_space');
+  assert.equal(card.selectedTab(defaults, 'nonsense'), 'free_space');
+  assert.equal(card.selectedTab(defaults, 'installed'), 'installed');
+  // A remembered updates tab while there are none falls back to the first
+  assert.equal(card.selectedTab(card.cardTabs(card.normalizeConfig({}), tabModel(0)), 'updates'), 'free_space');
 });
 
 test('arrow keys, Home and End move between the tabs', () => {
@@ -685,6 +696,25 @@ test('the status lines carry a key and mark what keeps the PC on', () => {
   assert.equal(card.pcFactItems('en', { ...m, safe: true, pluginBusy: false }, 'en').some((f) => f.warn), false);
 });
 
+test('one line names what keeps the PC from shutting down while the details are closed', () => {
+  const m = { pcOn: true, safe: false, jobRunning: false, steamDownloading: false, pluginBusy: false, pluginBusyBy: [] };
+  // Not safe only because of recent input: nothing holds the shut down, no line
+  assert.equal(card.pcHold('en', m), '');
+  assert.equal(card.pcHold('en', { ...m, steamDownloading: true }), 'Keeps the PC awake: Steam downloading');
+  assert.equal(card.pcHold('en', { ...m, jobRunning: true, steamDownloading: true }), 'Keeps the PC awake: job running');
+  assert.equal(card.pcHold('de', { ...m, pluginBusy: true, pluginBusyBy: ['Backup', 'ESPHome'] }), 'Hält den PC wach: Backup, ESPHome');
+  assert.equal(card.pcHold('en', { ...m, steamDownloading: true, pluginBusy: true }), 'Keeps the PC awake: Steam downloading, a plugin');
+  assert.equal(card.pcHold('en', { ...m, pcOn: false, steamDownloading: true }), '');
+  assert.equal(card.pcHold('en', null), '');
+});
+
+test('the PC details are open only when remembered as open', () => {
+  assert.equal(card.detailsOpen('1'), true);
+  assert.equal(card.detailsOpen('0'), false);
+  assert.equal(card.detailsOpen(''), false);
+  assert.equal(card.detailsOpen('true'), false);
+});
+
 const chipModel = (extra = {}) => ({
   pcOn: true, updates: [{ appid: '1' }, { appid: '2' }], steamDownloading: false,
   job: { appid: '', percent: 0 }, free: { free: 412.4, libraries: [] }, ...extra,
@@ -714,7 +744,7 @@ const rowModel = {
   open: new Set(['2', '3']),
 };
 
-test('a row shows the state of its game with colour, icon and tags', () => {
+test('a row shows the state of its game as tags, without an icon', () => {
   const keys = (r) => r.tags.map((x) => x.key);
   const playing = card.rowState('installed', { appid: '1' }, rowModel);
   assert.equal(playing.tone, 'green');
@@ -723,7 +753,7 @@ test('a row shows the state of its game with colour, icon and tags', () => {
   assert.equal(running.tone, 'blue');
   assert.deepEqual(running.tags, [{ key: 'tag_downloading', tone: 'blue', vars: undefined }]);
   const queued = card.rowState('installed', { appid: '3' }, rowModel);
-  assert.equal(queued.icon, 'mdi:tray-full');
+  assert.equal('icon' in queued, false);
   assert.deepEqual(keys(queued), ['badge_queued']);
   const update = card.rowState('installed', { appid: '4' }, rowModel);
   assert.equal(update.tone, 'amber');
