@@ -792,15 +792,15 @@ test('the confirmations: game picture, colours and the PC switched on for it', (
 
 // --- library style ---
 
-test('the style: tiles by default, library on request, anything else falls back to tiles', () => {
-  assert.deepEqual(card.STYLES, ['tiles', 'library']);
-  assert.equal(card.normalizeConfig({}).style, 'tiles');
+test('the style: library by default, tiles on request, anything else falls back to library', () => {
+  assert.deepEqual(card.STYLES, ['library', 'tiles']);
+  assert.equal(card.normalizeConfig({}).style, 'library');
+  assert.equal(card.normalizeConfig({ style: 'tiles' }).style, 'tiles');
   assert.equal(card.normalizeConfig({ style: 'library' }).style, 'library');
-  assert.equal(card.normalizeConfig({ style: 'Library' }).style, 'tiles');
-  assert.equal(card.normalizeConfig({ style: 'grid' }).style, 'tiles');
-  assert.equal(card.normalizeConfig({ style: null }).style, 'tiles');
-  assert.equal(card.normalizeStyle(42), 'tiles');
-  // The editor's labels exist in both languages
+  assert.equal(card.normalizeConfig({ style: 'Tiles' }).style, 'library');
+  assert.equal(card.normalizeConfig({ style: 'grid' }).style, 'library');
+  assert.equal(card.normalizeConfig({ style: null }).style, 'library');
+  assert.equal(card.normalizeStyle(42), 'library');
   for (const style of card.STYLES) {
     assert.notEqual(card.t('en', `style_${style}`), `style_${style}`);
     assert.notEqual(card.t('de', `style_${style}`), `style_${style}`);

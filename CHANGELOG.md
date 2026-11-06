@@ -92,8 +92,8 @@ games, and installs, updates, starts and uninstalls the game of the row you tap.
   radii and fonts come from the theme, so light, dark and own themes fit. The option `collapsed` is
   deprecated: it is still accepted and ignored. Inside, the card is split into a logic part and a
   render part, so another look can be added later without touching the logic.
-- The card has a second look, `style: library` (also in the card editor; `tiles` stays the default,
-  an unknown value shows tiles): the running game, or the download while no game runs, as a large
+- The card has a second look, `style: library`, which is the default (also in the card editor;
+  `style: tiles` keeps the tiles look, an unknown value shows the library): the running game, or the download while no game runs, as a large
   header image with the progress, the PC as a slim bar with the same buttons, *Details* and the
   awake line, and the lists as segments in the same order (free space first, choice remembered).
   Installed, updates and owned games are a grid of Steam capsule images with small state badges;

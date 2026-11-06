@@ -271,11 +271,11 @@ The MQTT details are in [PROTOCOL.md](PROTOCOL.md).
 ## Dashboard card
 
 The integration brings a card for the dashboard, **Steam Engine** (`custom:steam-engine-card`). It
-comes in two styles (option `style`): **tiles**, the default described first, and **library**, which
-puts the game artwork first (see [Style library](#style-library)). Both show the same parts and do
-the same actions.
+comes in two styles (option `style`): **library**, the default, which puts the game artwork first
+(see [Style library](#style-library)), and **tiles**, described first below. Both show the same parts
+and do the same actions.
 
-The tiles style looks like Home Assistant's own tile cards: chips, coloured tags and pill buttons,
+The tiles style (`style: tiles`) looks like Home Assistant's own tile cards: chips, coloured tags and pill buttons,
 with colour only for state (green running or on, blue a job or something to do, amber attention, red
 danger). From top to bottom:
 
@@ -315,7 +315,7 @@ locale. Colours come from the theme, so light and dark themes both work.
 
 ### Style library
 
-With `style: library` the card looks like a game library:
+With `style: library` (the default) the card looks like a game library:
 
 - **Hero**: the running game as a large header image with its name and since when. While no game
   runs but a job downloads, the hero shows that game with the percent and a progress bar along its
@@ -369,7 +369,7 @@ pop-up): add it to the pop-up's cards like any other card.
 | Option | Default | Meaning |
 |---|---|---|
 | `title` | none | Title above the card |
-| `style` | `tiles` | `tiles` (rows and tiles) or `library` (game artwork, see [Style library](#style-library)). Another value shows the tiles style |
+| `style` | `library` | `library` (game artwork, see [Style library](#style-library)) or `tiles` (rows and tiles). Another value shows the library style |
 | `sections` | all, in this order: `status`, `pc`, `free_space`, `updates`, `installed`, `history`, `not_installed` | Which parts the card shows. `status` and `pc` are the top area (in their order here; left out, they are hidden), the others are the tabs, in this order |
 | `collapsed` | – | **Deprecated**: the lists are tabs now. The option is still accepted and ignored, so older cards keep working; remove it when you edit the card |
 | `show_images` | `true` | Images of the games from the Steam CDN: in the tiles style the header image of the running game and in the confirmations (the lists have no images); in the library style also the hero, the capsules of the grid and the sheet. Off, the library style shows tinted tiles with the names |

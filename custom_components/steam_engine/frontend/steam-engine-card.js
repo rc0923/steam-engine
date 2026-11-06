@@ -15,9 +15,9 @@
 //   entity IDs, busy locks, dialogs, messages, service calls).
 // - The render layer turns a view (the model plus the card's own state) into HTML. It never calls
 //   Home Assistant; the controller finds its controls by their data-action / data-key attributes.
-//   There are two styles (see RENDERERS), chosen by the option style: "tiles" (Home Assistant
-//   tiles and rows) and "library" (game artwork: a grid of capsule images and a detail sheet per
-//   game). Both share the logic layer.
+//   There are two styles (see RENDERERS), chosen by the option style: "library" (the default; game
+//   artwork: a grid of capsule images and a detail sheet per game) and "tiles" (Home Assistant
+//   tiles and rows). Both share the logic layer.
 // The custom elements are only defined where a browser provides them, so the module can be
 // imported in node.
 
@@ -35,7 +35,7 @@ export const PICTURE_URL = 'https://cdn.cloudflare.steamstatic.com/steam/apps/{a
 // The small capsule image (231 x 87, about 10 KB) of the library style's grid
 export const CAPSULE_URL = 'https://cdn.cloudflare.steamstatic.com/steam/apps/{appid}/capsule_231x87.jpg';
 // The card's styles, the first is the default
-export const STYLES = ['tiles', 'library'];
+export const STYLES = ['library', 'tiles'];
 const TAB_STORAGE_KEY = 'steam-engine-card.tab';
 const DETAILS_STORAGE_KEY = 'steam-engine-card.pc-details'; // '1' while the PC details are open
 const REFETCH_MS = 60 * 1000; // at most one steam_engine/entities request per minute
@@ -568,7 +568,7 @@ function sectionList(value, fallback, option) {
   return [...new Set(value)];
 }
 
-/** The style of the card: one of STYLES, 'tiles' for anything else (a typo or a style of a newer
+/** The style of the card: one of STYLES, the default (STYLES[0]) for anything else (a typo or a style of a newer
  * version shows the card instead of an error). */
 export function normalizeStyle(value) {
   return STYLES.includes(value) ? value : STYLES[0];
@@ -2605,7 +2605,7 @@ const LIBRARY = {
 const RENDERERS = { tiles: TILES, library: LIBRARY };
 
 function rendererFor(config) {
-  return RENDERERS[config.style] || RENDERERS.tiles;
+  return RENDERERS[config.style] || RENDERERS[STYLES[0]];
 }
 
 // --- updating the DOM in place ----------------------------------------------------------------
@@ -3519,7 +3519,7 @@ function defineElements() {
           else delete config.title;
         } else if (field === 'style') {
           const style = normalizeStyle(value.style);
-          if (style === STYLES[0]) delete config.style; // tiles is the default
+          if (style === STYLES[0]) delete config.style; // the default style is not written
           else config.style = style;
         } else if (value[field] === false) {
           config[field] = false;
