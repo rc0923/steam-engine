@@ -8,19 +8,28 @@
 // switch and the agent's shut down, restart, lock and close games buttons; those services answer
 // nothing, so they are called without return_response.
 //
-// The pure functions below (lists, sorting, texts, buttons, answers) are exported for the tests in
-// tests/js (node --test). The custom elements are only defined where a browser provides them, so
-// the module can be imported in node.
+// The file has two layers:
+// - The logic layer (texts, formatting, configuration, the model built from the states, which
+//   buttons show, confirmations, answers, job tracking, tabs) is made of pure functions, exported
+//   for the tests in tests/js (node --test), and the controller part of the custom element (hass,
+//   entity IDs, busy locks, dialogs, messages, service calls).
+// - The render layer turns a view (the model plus the card's own state) into HTML. It never calls
+//   Home Assistant; the controller finds its controls by their data-action / data-key attributes.
+//   Today there is one style, "tiles" (see RENDERERS). A second style plugs in there without
+//   touching the logic.
+// The custom elements are only defined where a browser provides them, so the module can be
+// imported in node.
 
 export const CARD_TYPE = 'steam-engine-card';
 export const EDITOR_TYPE = 'steam-engine-card-editor';
 export const DOMAIN = 'steam_engine';
 export const SECTIONS = ['status', 'pc', 'updates', 'installed', 'history', 'not_installed', 'free_space'];
-// Status starts expanded, all other sections collapsed
-export const DEFAULT_COLLAPSED = ['pc', 'updates', 'installed', 'history', 'not_installed', 'free_space'];
+// Status and PC are always shown at the top (when listed in sections), the lists below as tabs
+export const TOP_SECTIONS = ['status', 'pc'];
+export const LIST_SECTIONS = ['updates', 'installed', 'history', 'not_installed', 'free_space'];
 export const HISTORY_LIMIT = 10; // entries of the update history the card shows
 export const PICTURE_URL = 'https://cdn.cloudflare.steamstatic.com/steam/apps/{appid}/header.jpg';
-const STORAGE_KEY = 'steam-engine-card.collapsed';
+const TAB_STORAGE_KEY = 'steam-engine-card.tab';
 const REFETCH_MS = 60 * 1000; // at most one steam_engine/entities request per minute
 const UNINSTALL_WATCH_MS = 15 * 60 * 1000; // watch for the game to leave the library
 const JOB_WATCH_MS = 12 * 60 * 60 * 1000; // watch for the end of an install or update job
@@ -189,6 +198,22 @@ export const TEXTS = {
     editor_title: 'Title (empty: none)',
     editor_show_images: 'Show game images',
     editor_actions_when_pc_off: 'Show actions while the PC is off (a tap switches it on)',
+    tabs_label: 'Games',
+    tab_updates: 'Updates',
+    tab_installed: 'Installed',
+    tab_history: 'History',
+    tab_not_installed: 'Owned',
+    tab_free_space: 'Space',
+    btn_wake: 'Switch on',
+    btn_shutdown: 'Shut down',
+    btn_restart: 'Restart',
+    btn_lock: 'Lock',
+    btn_close_games: 'Close games',
+    chip_downloading: 'Downloading {percent} %',
+    chip_steam_downloading: 'Steam downloading',
+    tag_downloading: 'downloading',
+    tag_update: 'update',
+    used_percent: '{percent} % used',
   },
   de: {
     card_name: 'Steam Engine',
@@ -347,6 +372,22 @@ export const TEXTS = {
     editor_title: 'Titel (leer: keiner)',
     editor_show_images: 'Spielbilder zeigen',
     editor_actions_when_pc_off: 'Aktionen auch bei ausgeschaltetem PC zeigen (Tippen schaltet ihn ein)',
+    tabs_label: 'Spiele',
+    tab_updates: 'Updates',
+    tab_installed: 'Installiert',
+    tab_history: 'Verlauf',
+    tab_not_installed: 'Gekauft',
+    tab_free_space: 'Speicher',
+    btn_wake: 'Einschalten',
+    btn_shutdown: 'Aus',
+    btn_restart: 'Neustart',
+    btn_lock: 'Sperren',
+    btn_close_games: 'Spiele beenden',
+    chip_downloading: 'Lädt {percent} %',
+    chip_steam_downloading: 'Steam lädt',
+    tag_downloading: 'lädt',
+    tag_update: 'Update',
+    used_percent: '{percent} % belegt',
   },
 };
 
@@ -483,7 +524,10 @@ function sectionList(value, fallback, option) {
   return [...new Set(value)];
 }
 
-/** The card's configuration with defaults; throws on a wrong one (Home Assistant shows the error). */
+/** The card's configuration with defaults; throws on a wrong one (Home Assistant shows the error).
+ * collapsed is deprecated since 0.5.0 (the lists are tabs now): it is still accepted, whatever it
+ * holds, and ignored. A second style would add an option style here (e.g. 'tiles' | 'library'),
+ * checked against the keys of RENDERERS; with only one style there is no option. */
 export function normalizeConfig(config) {
   if (!config || typeof config !== 'object' || Array.isArray(config)) {
     throw new Error('Invalid configuration');
@@ -492,16 +536,61 @@ export function normalizeConfig(config) {
     ...config,
     title: config.title === undefined || config.title === null ? '' : String(config.title),
     sections: sectionList(config.sections, SECTIONS, 'sections'),
-    collapsed: sectionList(config.collapsed, DEFAULT_COLLAPSED, 'collapsed'),
     show_images: config.show_images !== false,
     actions_when_pc_off: config.actions_when_pc_off !== false,
   };
 }
 
-/** Whether a section is collapsed: the state remembered in this browser, otherwise the config. */
-export function isCollapsed(section, config, stored) {
-  if (stored && typeof stored[section] === 'boolean') return stored[section];
-  return config.collapsed.includes(section);
+/** The sections shown at the top (status, PC), in the order of config.sections. */
+export function topSections(config) {
+  return config.sections.filter((s) => TOP_SECTIONS.includes(s));
+}
+
+/** The list sections shown as tabs, in the order of config.sections. Updates only while there are
+ * any: its list and Install all have nothing to show otherwise, and Check for updates is then in
+ * the status area (see checkInStatus). */
+export function cardTabs(config, m) {
+  const updates = !!m && Array.isArray(m.updates) && m.updates.length > 0;
+  return config.sections.filter((s) => LIST_SECTIONS.includes(s) && (s !== 'updates' || updates));
+}
+
+/** The selected tab: the one remembered in this browser while it is shown, otherwise the first. */
+export function selectedTab(tabs, stored) {
+  return tabs.includes(stored) ? stored : (tabs[0] || '');
+}
+
+/** The tab a key moves to in the tab list (arrow keys wrap around, Home and End); '' for other keys. */
+export function nextTab(tabs, current, key) {
+  if (!tabs.length) return '';
+  const index = Math.max(0, tabs.indexOf(current));
+  switch (key) {
+    case 'ArrowRight':
+    case 'ArrowDown':
+      return tabs[(index + 1) % tabs.length];
+    case 'ArrowLeft':
+    case 'ArrowUp':
+      return tabs[(index - 1 + tabs.length) % tabs.length];
+    case 'Home':
+      return tabs[0];
+    case 'End':
+      return tabs[tabs.length - 1];
+    default:
+      return '';
+  }
+}
+
+/** The number a tab shows next to its name ('' for none): updates, installed and owned games. */
+export function tabCount(tab, m) {
+  if (!m) return '';
+  if (tab === 'updates') return m.updates.length ? String(m.updates.length) : '';
+  if (tab === 'installed') return m.library ? String(m.library.length) : '';
+  if (tab === 'not_installed') return m.notInstalled.known ? String(m.notInstalled.games.length) : '';
+  return '';
+}
+
+/** Check for updates is in the updates tab while that one is shown, otherwise in the status area. */
+export function checkInStatus(config, m) {
+  return !cardTabs(config, m).includes('updates');
 }
 
 // --- data from the states --------------------------------------------------------------------
@@ -856,28 +945,138 @@ export function pcConfirm(lang, action, m) {
  * is not known (sensor missing, unknown or unavailable, e.g. while the agent is offline) is left
  * out. Whether the agent is online stays in the section's first line. */
 export function pcFacts(lang, m, locale, now = new Date()) {
+  return pcFactItems(lang, m, locale, now).map((f) => [f.label, f.value]);
+}
+
+/** The same status lines as pcFacts, each as { key, label, value, warn }: key names the line
+ * (steam, steam_busy, last_input, network, safe, off_at, plugin) for a style that shows an icon
+ * per line; warn marks what keeps the PC from shutting down (not safe, a busy plugin). */
+export function pcFactItems(lang, m, locale, now = new Date()) {
   const facts = [];
-  const yesNo = (value) => t(lang, value ? 'value_yes' : 'value_no');
+  const add = (key, labelKey, value, warn = false) => facts.push({ key, label: t(lang, labelKey), value, warn });
   if (m.steamRunning !== null && m.steamRunning !== undefined) {
-    facts.push([t(lang, 'fact_steam'), t(lang, m.steamRunning ? 'value_running' : 'value_not_running')]);
+    add('steam', 'fact_steam', t(lang, m.steamRunning ? 'value_running' : 'value_not_running'));
   }
   if (m.agentOnline || m.steamBusy) {
     const busy = m.jobRunning ? 'value_job' : (m.steamDownloading || m.steamBusy ? 'value_downloading' : 'value_no');
-    facts.push([t(lang, 'fact_steam_busy'), t(lang, busy)]);
+    add('steam_busy', 'fact_steam_busy', t(lang, busy));
   }
   const input = formatRelative(m.lastInput, locale, now);
-  if (input) facts.push([t(lang, 'fact_last_input'), input]);
+  if (input) add('last_input', 'fact_last_input', input);
   const rate = m.network ? formatRate(m.network.value, m.network.unit, locale) : '';
-  if (rate) facts.push([t(lang, 'fact_network'), rate]);
-  if (m.safe !== null && m.safe !== undefined) facts.push([t(lang, 'fact_safe'), yesNo(m.safe)]);
+  if (rate) add('network', 'fact_network', rate);
+  if (m.safe !== null && m.safe !== undefined) add('safe', 'fact_safe', t(lang, m.safe ? 'value_yes' : 'value_no'), !m.safe);
   const offAt = formatSince(m.offAt, locale, now);
   if (offAt) {
-    facts.push([t(lang, 'fact_off_at'), t(lang, 'off_at_value', { time: offAt, relative: formatRelative(m.offAt, locale, now) })]);
+    add('off_at', 'fact_off_at', t(lang, 'off_at_value', { time: offAt, relative: formatRelative(m.offAt, locale, now) }));
   }
   if (m.pluginBusy) {
-    facts.push([t(lang, 'fact_plugin'), m.pluginBusyBy && m.pluginBusyBy.length ? m.pluginBusyBy.join(', ') : t(lang, 'value_yes')]);
+    add('plugin', 'fact_plugin', m.pluginBusyBy && m.pluginBusyBy.length ? m.pluginBusyBy.join(', ') : t(lang, 'value_yes'), true);
   }
   return facts;
+}
+
+/** The icon of each PC action (buttons and confirmations). */
+export const PC_ICONS = {
+  wake: 'mdi:power',
+  shutdown: 'mdi:power-off',
+  restart: 'mdi:restart',
+  lock: 'mdi:lock-outline',
+  close_games: 'mdi:close-box-multiple-outline',
+  force_shutdown: 'mdi:power-plug-off-outline',
+};
+
+/** The status chips: PC on or off, the download (of the job, or of Steam by itself), the number
+ * of updates and the free space. Each as { key, tone, icon, text }; tone is one of green (on,
+ * fine), blue (a job, something to do), amber (attention), red (danger), neutral. */
+export function statusChips(lang, m, locale) {
+  const chips = [];
+  chips.push(m.pcOn
+    ? { key: 'pc', tone: 'green', icon: 'mdi:power', text: t(lang, 'pc_on') }
+    : { key: 'pc', tone: 'neutral', icon: 'mdi:power-off', text: t(lang, 'pc_off') });
+  if (m.job && m.job.appid) {
+    chips.push({ key: 'download', tone: 'blue', icon: 'mdi:download', text: t(lang, 'chip_downloading', { percent: m.job.percent }) });
+  } else if (m.steamDownloading) {
+    chips.push({ key: 'download', tone: 'blue', icon: 'mdi:download', text: t(lang, 'chip_steam_downloading') });
+  }
+  chips.push(m.updates.length
+    ? { key: 'updates', tone: 'blue', icon: 'mdi:update', text: tn(lang, 'updates_count', m.updates.length) }
+    : { key: 'updates', tone: 'green', icon: 'mdi:check-circle-outline', text: t(lang, 'all_up_to_date') });
+  if (m.free && Number.isFinite(m.free.free)) {
+    chips.push({ key: 'free', tone: 'neutral', icon: 'mdi:harddisk', text: t(lang, 'free_most', { free: formatGb(m.free.free, locale) }) });
+  }
+  return chips;
+}
+
+/** How a game row looks: { tone, icon, tags } for the list installed, updates or not_installed.
+ * The tone follows the most important state (playing, in the running job, queued, has an update,
+ * new purchase); tags are { key, tone, vars } of text keys. A game on a missing drive is neutral. */
+export function rowState(list, game, m) {
+  const tags = [];
+  const tag = (key, tone, vars) => tags.push({ key, tone, vars });
+  const job = (m && m.job) || {};
+  const open = (m && m.open) || new Set();
+  const running = !!job.active && job.appid === game.appid;
+  const queued = open.has(game.appid) && !running;
+  let tone = 'neutral';
+  let icon = list === 'not_installed' ? 'mdi:cart-outline' : 'mdi:gamepad-variant-outline';
+  if (list === 'installed' && game.unavailable) return { tone, icon: 'mdi:harddisk-remove', tags };
+  if (list === 'installed' && m && game.appid === m.playing) {
+    tone = 'green';
+    icon = 'mdi:play';
+    tag('badge_playing', 'green');
+  }
+  if (running) {
+    if (tone === 'neutral') { tone = 'blue'; icon = 'mdi:download'; }
+    // No percent here: the row would change on every progress tick and the panel would be
+    // rebuilt under the finger (lost tap). The percent lives in the header job tile and chip.
+    tag('tag_downloading', 'blue');
+  } else if (queued) {
+    if (tone === 'neutral') { tone = 'blue'; icon = 'mdi:tray-full'; }
+    tag('badge_queued', 'neutral');
+  }
+  if (list === 'updates') {
+    if (tone === 'neutral') { tone = 'amber'; icon = 'mdi:update'; }
+    if (game.auto) tag('badge_auto', 'green');
+  } else if (list === 'installed' && m && m.updates.some((g) => g.appid === game.appid)) {
+    if (tone === 'neutral') { tone = 'amber'; icon = 'mdi:update'; }
+    if (!running && !queued) tag('tag_update', 'amber');
+  } else if (list === 'not_installed' && game.new) {
+    if (tone === 'neutral') { tone = 'blue'; icon = 'mdi:new-box'; }
+    tag('badge_new', 'blue');
+  }
+  return { tone, icon, tags };
+}
+
+/** The content of a confirmation: { title, text, warnings, ok, cancel, tone, icon, okTone, okIcon,
+ * image }. request is the dialog's request: { action: 'uninstall' | 'install', appid, name, size }
+ * of the row tapped, or { action: 'pc_<action>' }. The image is the game's header picture when
+ * images are on. A game's text says when the PC is switched on for it. */
+export function confirmContent(lang, request, m, config, locale) {
+  const cancel = t(lang, 'cancel');
+  const pc = pcDialogAction(request.action);
+  if (pc) {
+    const texts = pcConfirm(lang, pc, m || {});
+    return { ...texts, cancel, tone: 'red', icon: PC_ICONS[pc], okTone: 'danger', okIcon: PC_ICONS[pc], image: '' };
+  }
+  const uninstall = request.action === 'uninstall';
+  const size = formatSize(request.size, locale);
+  let text = uninstall
+    ? (size ? t(lang, 'confirm_uninstall_text', { size }) : t(lang, 'confirm_uninstall_text_nosize'))
+    : t(lang, 'confirm_install_text');
+  if (m && !m.pcOn) text += ` ${t(lang, 'confirm_pc_off')}`;
+  return {
+    title: t(lang, uninstall ? 'confirm_uninstall_title' : 'confirm_install_title', { name: request.name }),
+    text,
+    warnings: [],
+    ok: t(lang, uninstall ? 'action_uninstall' : 'action_install'),
+    cancel,
+    tone: uninstall ? 'red' : 'blue',
+    icon: uninstall ? 'mdi:delete-outline' : 'mdi:download',
+    okTone: uninstall ? 'danger' : 'fill',
+    okIcon: uninstall ? 'mdi:delete-outline' : 'mdi:download',
+    image: config && config.show_images && request.appid ? pictureUrl(request.appid) : '',
+  };
 }
 
 /** The service call of a PC action: the integration's PC switch for wake and shut down (it refuses
@@ -992,21 +1191,20 @@ export function completionMessage(lang, tracked, libraryState, status) {
   return { type, text: t(lang, key, { name: tracked.name }) };
 }
 
-function storedCollapse() {
+function storedTab() {
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    const value = raw ? JSON.parse(raw) : {};
-    return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+    const value = window.localStorage.getItem(TAB_STORAGE_KEY);
+    return typeof value === 'string' ? value : '';
   } catch (e) {
-    return {};
+    return '';
   }
 }
 
-function storeCollapse(value) {
+function storeTab(value) {
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(value));
+    window.localStorage.setItem(TAB_STORAGE_KEY, value);
   } catch (e) {
-    // private mode or blocked storage: the state lasts until the page is reloaded
+    // private mode or blocked storage: the tab lasts until the page is reloaded
   }
 }
 
@@ -1016,153 +1214,706 @@ function errorText(err) {
   return String(err.message || err.code || err);
 }
 
-// --- styles ----------------------------------------------------------------------------------
-
-const STYLES = `
-:host { display: block; }
-ha-card { overflow: hidden; }
-.header {
-  padding: 16px 16px 0;
-  font-size: var(--ha-card-header-font-size, 1.5rem);
-  color: var(--ha-card-header-color, var(--primary-text-color));
-  line-height: 1.3;
-}
-.body { padding: 4px 16px 8px; }
-.section + .section { border-top: 1px solid var(--divider-color, rgba(127, 127, 127, 0.25)); }
-h2 { margin: 0; font: inherit; }
-button { font: inherit; color: inherit; }
-button:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
-.toggle {
-  display: flex; align-items: center; gap: 8px; width: 100%; min-height: 48px; padding: 0;
-  background: none; border: 0; cursor: pointer; text-align: start;
-  color: var(--primary-text-color); font-weight: 500; font-size: 1rem;
-}
-.toggle ha-icon { color: var(--secondary-text-color); transition: transform 0.2s; flex: none; }
-.toggle[aria-expanded="false"] ha-icon { transform: rotate(-90deg); }
-.toggle .title { flex: 1; min-width: 0; }
-.count { color: var(--secondary-text-color); font-weight: 400; font-size: 0.875rem; }
-.section-body { padding-bottom: 12px; }
-.line { margin: 4px 0; color: var(--primary-text-color); }
-.muted, .meta, .hint { color: var(--secondary-text-color); }
-.hint { margin: 4px 0 8px; font-size: 0.875rem; }
-.meta { font-size: 0.875rem; display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
-ul { list-style: none; margin: 0; padding: 0; }
-.row {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 6px 0;
-  border-bottom: 1px solid var(--divider-color, rgba(127, 127, 127, 0.15));
-}
-.row:last-child { border-bottom: 0; }
-.row .info { flex: 1 1 160px; min-width: 0; }
-.row .name { overflow-wrap: anywhere; }
-.row.unavailable { opacity: 0.55; }
-.controls { display: flex; align-items: center; gap: 2px; margin-inline-start: auto; }
-.toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 8px; align-items: center; }
-.toolbar .switch-label { flex: 1 1 180px; }
-.badge {
-  display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 0.75rem; line-height: 1.5;
-  background: var(--secondary-background-color, rgba(127, 127, 127, 0.15)); color: var(--secondary-text-color);
-}
-.badge.accent { background: var(--primary-color); color: var(--text-primary-color, #fff); }
-.icon-btn {
-  position: relative; display: inline-flex; align-items: center; justify-content: center;
-  width: 44px; height: 44px; min-width: 44px; padding: 0; border: 0; border-radius: 50%;
-  background: none; cursor: pointer; color: var(--primary-color);
-}
-.icon-btn.danger { color: var(--error-color, #db4437); }
-.icon-btn::before, .text-btn::before {
-  content: ""; position: absolute; inset: 0; border-radius: inherit; background: currentColor; opacity: 0;
-  transition: opacity 0.15s;
-}
-.icon-btn:hover::before, .text-btn:hover::before { opacity: 0.1; }
-.icon-btn:disabled, .text-btn:disabled, .switch:disabled { cursor: default; opacity: 0.5; }
-.icon-btn:disabled::before, .text-btn:disabled::before { opacity: 0; }
-.text-btn {
-  position: relative; display: inline-flex; align-items: center; gap: 6px; min-height: 44px;
-  padding: 0 16px; border-radius: 22px; cursor: pointer; background: none;
-  border: 1px solid var(--divider-color, rgba(127, 127, 127, 0.4)); color: var(--primary-color);
-}
-.text-btn.primary { background: var(--primary-color); color: var(--text-primary-color, #fff); border-color: transparent; }
-.text-btn.danger { background: var(--error-color, #db4437); color: #fff; border-color: transparent; }
-.switch {
-  display: inline-flex; align-items: center; justify-content: center; min-width: 52px; height: 44px;
-  padding: 0 4px; border: 0; background: none; cursor: pointer;
-}
-.switch .track {
-  position: relative; width: 36px; height: 20px; border-radius: 10px;
-  background: var(--switch-unchecked-track-color, var(--disabled-color, #9e9e9e)); transition: background 0.2s;
-}
-.switch .thumb {
-  position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%;
-  background: var(--switch-unchecked-button-color, #fafafa); transition: transform 0.2s;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
-}
-.switch[aria-checked="true"] .track { background: var(--switch-checked-track-color, var(--primary-color)); }
-.switch[aria-checked="true"] .thumb {
-  transform: translateX(16px); background: var(--switch-checked-button-color, #fff);
-}
-.current { display: flex; gap: 12px; align-items: center; margin: 4px 0 8px; }
-.current img {
-  width: 120px; aspect-ratio: 460 / 215; object-fit: cover; border-radius: 8px; flex: none;
-  background: var(--secondary-background-color);
-}
-.current .name { font-weight: 500; overflow-wrap: anywhere; }
-.job { margin: 4px 0 8px; }
-.bar {
-  height: 6px; border-radius: 3px; overflow: hidden; margin: 6px 0 2px;
-  background: var(--secondary-background-color, rgba(127, 127, 127, 0.2));
-}
-.bar > span { display: block; height: 100%; background: var(--primary-color); }
-.summary { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.summary .line { flex: 1 1 160px; }
-.library { margin: 6px 0; }
-.facts {
-  display: grid; grid-template-columns: minmax(0, max-content) minmax(0, 1fr); gap: 2px 12px;
-  margin: 4px 0 8px; font-size: 0.875rem;
-}
-.facts dt { color: var(--secondary-text-color); overflow-wrap: anywhere; }
-.facts dd { margin: 0; color: var(--primary-text-color); overflow-wrap: anywhere; }
-.force {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-top: 8px; padding-top: 8px;
-  border-top: 1px dashed var(--divider-color, rgba(127, 127, 127, 0.25));
-}
-.force .hint { margin: 0; flex: 1 1 160px; }
-.text-btn.quiet-danger { color: var(--error-color, #db4437); }
-.messages { padding: 0 16px; }
-.messages:not(:empty) { padding-bottom: 12px; }
-.message {
-  display: flex; align-items: center; gap: 8px; margin-top: 8px; padding: 4px 4px 4px 12px;
-  border-radius: 8px; border-inline-start: 4px solid var(--info-color, var(--primary-color));
-  background: var(--secondary-background-color, rgba(127, 127, 127, 0.12)); color: var(--primary-text-color);
-}
-.message.success { border-inline-start-color: var(--success-color, #43a047); }
-.message.error { border-inline-start-color: var(--error-color, #db4437); }
-.message .text { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 0.875rem; }
-.message .icon-btn { color: var(--secondary-text-color); }
-.spin { animation: spin 1s linear infinite; }
-@keyframes spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .spin { animation: none; } .toggle ha-icon, .switch * { transition: none; } }
-dialog {
-  width: min(420px, calc(100vw - 32px)); max-width: calc(100vw - 32px); box-sizing: border-box;
-  padding: 0; border: 0; border-radius: var(--ha-card-border-radius, 12px);
-  background: var(--card-background-color, var(--ha-card-background, #fff)); color: var(--primary-text-color);
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.35);
-}
-dialog::backdrop { background: rgba(0, 0, 0, 0.5); }
-dialog.fallback[open] { position: fixed; inset: 0; margin: auto; height: fit-content; z-index: 10; }
-.dialog-body { padding: 16px; }
-.dialog-body img { display: block; width: 100%; aspect-ratio: 460 / 215; object-fit: cover; border-radius: 8px; margin-bottom: 12px; }
-.dialog-body img[hidden] { display: none; }
-.dialog-body h2 { font-size: 1.25rem; font-weight: 500; margin-bottom: 8px; overflow-wrap: anywhere; }
-.dialog-body p { margin: 0 0 4px; color: var(--secondary-text-color); }
-.dialog-body p.warning { color: var(--warning-color, var(--error-color, #db4437)); }
-.dialog-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding: 0 16px 16px; }
-`;
-
-// --- custom elements -------------------------------------------------------------------------
+// --- render layer ----------------------------------------------------------------------------
+// A renderer is an object with:
+//   styles             CSS of the card's shadow root
+//   shell()            HTML of the card: elements .title, .body, .messages and a <dialog>
+//   parts(view)        the body as [[key, html], ...], each html exactly one element; the
+//                      controller replaces only parts whose HTML changed (a progress tick must
+//                      not rebuild the buttons of a list and swallow a tap)
+//   dialog(view, c)    the inside of the <dialog> for confirmContent c: elements #dialog-title and
+//                      #dialog-text, buttons data-dialog="cancel" and data-dialog="ok"
+//   message(view, msg) one message { id, type, text } with a dismiss button (data-action="dismiss")
+//   cardSize(config)   the size for getCardSize
+// view: { lang, locale, config, m (buildModel), tab (the selected tab), busy(key), wakeBusy }.
+// Controls carry data-action (and data-appid, data-name, data-size, data-pc, data-tab, data-id as
+// the action needs) and data-key, which the controller uses for busy locks and to keep the focus.
 
 function icon(name, spin) {
   return `<ha-icon icon="${escapeHtml(name)}"${spin ? ' class="spin"' : ''}></ha-icon>`;
 }
+
+function busyAttr(busy) {
+  return busy ? ' disabled aria-busy="true"' : '';
+}
+
+// --- style "tiles": Home Assistant tiles, chips and feature buttons ---------------------------
+
+const TILES_STYLES = `
+:host {
+  display: block;
+  --se-primary: var(--primary-color, #03a9f4);
+  --se-on-primary: var(--text-primary-color, #fff);
+  --se-success: var(--success-color, #43a047);
+  --se-warning: var(--warning-color, #ffa600);
+  --se-danger: var(--error-color, #db4437);
+  --se-neutral: var(--secondary-text-color, #787c86);
+  --se-text: var(--primary-text-color, #1c1d21);
+  --se-text2: var(--secondary-text-color, #6b6f78);
+  --se-card: var(--ha-card-background, var(--card-background-color, #fff));
+  --se-border: var(--divider-color, rgba(0, 0, 0, 0.09));
+  --se-surface: color-mix(in srgb, var(--se-text) 4%, transparent);
+  --se-surface-2: color-mix(in srgb, var(--se-text) 7%, transparent);
+  --se-track: color-mix(in srgb, var(--se-text) 12%, transparent);
+  --se-r-lg: var(--ha-border-radius-lg, 12px);
+  --se-r-xl: var(--ha-border-radius-xl, 16px);
+  --se-r-pill: var(--ha-border-radius-pill, 9999px);
+  --se-fast: var(--ha-animation-duration-fast, 150ms);
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+ha-card { overflow: hidden; color: var(--se-text); }
+ha-icon { --mdc-icon-size: 20px; display: inline-flex; flex: none; }
+button { font: inherit; color: inherit; }
+button:focus-visible { outline: 2px solid var(--se-primary); outline-offset: 2px; }
+h2 { margin: 0; font: inherit; }
+ul, ol { list-style: none; margin: 0; padding: 0; }
+.green { --tone: var(--se-success); }
+.blue { --tone: var(--se-primary); }
+.amber { --tone: var(--se-warning); }
+.red { --tone: var(--se-danger); }
+.neutral { --tone: var(--se-neutral); }
+.title {
+  padding: 16px 16px 0; line-height: 1.3;
+  font-size: var(--ha-card-header-font-size, 1.5rem); color: var(--ha-card-header-color, var(--se-text));
+}
+.body { padding: 12px 12px 14px; display: flex; flex-direction: column; gap: 14px; }
+.hint { margin: 0; padding: 0 4px; font-size: 0.8125rem; line-height: 1.45; color: var(--se-text2); }
+
+/* hero: the running game */
+.hero {
+  position: relative; aspect-ratio: 460 / 215; border-radius: var(--se-r-lg); overflow: hidden;
+  background: #222; color: #fff;
+}
+.body > .hero:first-child { margin: -12px -12px 0; border-radius: 0; }
+.hero img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.hero::after {
+  content: ""; position: absolute; inset: 0;
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0) 35%, rgba(0, 0, 0, 0.78) 100%);
+}
+.hero-top { position: absolute; top: 10px; inset-inline: 10px; display: flex; justify-content: space-between; gap: 8px; z-index: 1; }
+.glass {
+  display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px;
+  border-radius: var(--se-r-pill); background: rgba(0, 0, 0, 0.45); backdrop-filter: blur(8px);
+  font-size: 0.75rem; font-weight: 500; white-space: nowrap; --mdc-icon-size: 16px;
+}
+.dot { width: 8px; height: 8px; border-radius: 50%; background: #6ee07a; box-shadow: 0 0 0 3px rgba(110, 224, 122, 0.25); }
+.hero-text { position: absolute; inset-inline: 14px; bottom: 12px; z-index: 1; }
+.hero-name { font-size: 1.375rem; font-weight: 700; line-height: 1.2; overflow-wrap: anywhere; text-shadow: 0 1px 3px rgba(0, 0, 0, 0.5); }
+
+/* chips */
+.status { display: flex; flex-direction: column; gap: 12px; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.chip {
+  display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px 0 8px;
+  border-radius: var(--se-r-pill); background: var(--se-card); border: 1px solid var(--se-border);
+  font-size: 0.75rem; font-weight: 500; white-space: nowrap; --mdc-icon-size: 18px;
+}
+.chip ha-icon { color: var(--tone); }
+.chip.blue {
+  background: color-mix(in srgb, var(--se-primary) 14%, transparent); border-color: transparent;
+  color: color-mix(in srgb, var(--se-primary) 80%, var(--se-text));
+}
+.chip.blue ha-icon { color: inherit; }
+.chip.neutral ha-icon { color: var(--se-text2); }
+
+/* tiles and rows */
+.tile { background: var(--se-surface); border-radius: var(--se-r-lg); padding: 10px; }
+.tile.slim { padding: 4px 4px 4px 10px; }
+.trow { display: flex; align-items: center; gap: 10px; min-height: 44px; }
+.bub {
+  position: relative; width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center;
+  flex: none; color: var(--tone); --mdc-icon-size: 22px;
+}
+.bub::before { content: ""; position: absolute; inset: 0; border-radius: inherit; background: var(--tone); opacity: 0.18; }
+.bub ha-icon { position: relative; }
+.info { flex: 1; min-width: 0; }
+.p { font-size: 0.875rem; font-weight: 500; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.p.wrap { white-space: normal; overflow-wrap: anywhere; }
+.s { font-size: 0.75rem; line-height: 1.4; color: var(--se-text2); overflow-wrap: anywhere; }
+.big { font-size: 1.25rem; font-weight: 700; color: var(--se-primary); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.bar { height: 8px; border-radius: var(--se-r-pill); background: var(--se-track); overflow: hidden; margin: 10px 0 8px; }
+.bar > i { display: block; height: 100%; border-radius: inherit; background: var(--se-primary); transition: width 0.4s; }
+.bar.thin { height: 6px; margin: 8px 0 2px; }
+.mini { display: flex; align-items: center; gap: 6px; font-size: 0.75rem; color: var(--se-text2); --mdc-icon-size: 16px; }
+.mini span { min-width: 0; overflow-wrap: anywhere; }
+.tag {
+  display: inline-block; height: 18px; line-height: 18px; padding: 0 7px; border-radius: var(--se-r-pill);
+  font-size: 0.6875rem; font-weight: 600; white-space: nowrap;
+  max-width: 100%; box-sizing: border-box; overflow: hidden; text-overflow: ellipsis; vertical-align: middle;
+  background: color-mix(in srgb, var(--tone) 18%, transparent);
+  color: color-mix(in srgb, var(--tone) 72%, var(--se-text));
+}
+.tag.neutral { color: var(--se-text2); }
+.s .tag { margin-inline-end: 4px; }
+
+/* section label */
+.lab {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 4px -6px;
+  font-size: 0.8125rem; font-weight: 700; letter-spacing: 0.2px;
+}
+.lab .cnt { font-weight: 500; color: var(--se-text2); font-size: 0.75rem; }
+
+/* PC */
+.pc { display: flex; flex-direction: column; gap: 14px; }
+.feat { display: grid; grid-template-columns: repeat(auto-fit, minmax(68px, 1fr)); gap: 8px; margin-top: 10px; }
+.cb {
+  position: relative; appearance: none; border: 0; cursor: pointer; min-height: 58px; padding: 6px 4px;
+  border-radius: var(--se-r-lg); background: color-mix(in srgb, var(--se-neutral) 14%, transparent);
+  color: var(--se-text); display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 4px; font-size: 0.6875rem; font-weight: 500; line-height: 1.2; text-align: center;
+  transition: background var(--se-fast) ease-in-out, transform var(--se-fast); --mdc-icon-size: 22px;
+}
+.cb:hover { background: color-mix(in srgb, var(--se-neutral) 22%, transparent); }
+.cb:active { transform: scale(0.97); }
+.cb.danger { background: color-mix(in srgb, var(--se-danger) 12%, transparent); color: color-mix(in srgb, var(--se-danger) 80%, var(--se-text)); }
+.cb.danger:hover { background: color-mix(in srgb, var(--se-danger) 20%, transparent); }
+.cb.primary { background: color-mix(in srgb, var(--se-primary) 14%, transparent); color: color-mix(in srgb, var(--se-primary) 80%, var(--se-text)); }
+.cb.primary:hover { background: color-mix(in srgb, var(--se-primary) 22%, transparent); }
+.stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; margin-top: 10px; }
+.stat {
+  display: flex; align-items: center; gap: 8px; padding: 8px 10px; min-width: 0;
+  border-radius: var(--se-r-lg); background: var(--se-card); border: 1px solid var(--se-border); --mdc-icon-size: 18px;
+}
+.stat ha-icon { color: var(--se-text2); }
+.stat dl { margin: 0; min-width: 0; }
+.stat dd { margin: 0; }
+.stat .k { font-size: 0.6875rem; color: var(--se-text2); line-height: 1.25; overflow-wrap: anywhere; }
+.stat .v { font-size: 0.8125rem; font-weight: 500; line-height: 1.3; overflow-wrap: anywhere; }
+.stat.warn {
+  border-color: color-mix(in srgb, var(--se-warning) 45%, transparent);
+  background: color-mix(in srgb, var(--se-warning) 8%, var(--se-card));
+}
+.stat.warn ha-icon, .stat.warn .v { color: color-mix(in srgb, var(--se-warning) 72%, var(--se-text)); }
+.auto-off { margin-top: 6px; }
+.force {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 8px;
+  margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--se-border);
+}
+.force .pill { flex: none; }
+.force small { flex: 1 1 100px; font-size: 0.6875rem; color: var(--se-text2); line-height: 1.3; text-align: end; }
+
+/* switch */
+.sw {
+  appearance: none; border: 0; background: none; padding: 0; cursor: pointer; flex: none;
+  min-width: 52px; height: 44px; display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+}
+.sw .track {
+  position: relative; width: 44px; height: 26px; border-radius: var(--se-r-pill);
+  background: var(--switch-unchecked-track-color, var(--se-track)); transition: background var(--se-fast);
+}
+.sw .track::after {
+  content: ""; position: absolute; top: 3px; inset-inline-start: 3px; width: 20px; height: 20px; border-radius: 50%;
+  background: var(--switch-unchecked-button-color, #fff); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+  transition: inset-inline-start var(--se-fast);
+}
+.sw[aria-checked="true"] .track { background: var(--switch-checked-track-color, var(--se-primary)); }
+.sw[aria-checked="true"] .track::after { inset-inline-start: 21px; background: var(--switch-checked-button-color, #fff); }
+.sw.small .track { width: 36px; height: 20px; }
+.sw.small .track::after { top: 2px; inset-inline-start: 2px; width: 16px; height: 16px; }
+.sw.small[aria-checked="true"] .track::after { inset-inline-start: 18px; }
+.sw .cap { font-size: 0.625rem; line-height: 1; color: var(--se-text2); }
+
+/* pill and icon buttons */
+.pill {
+  position: relative; appearance: none; cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+  gap: 6px; min-height: 44px; padding: 0 16px; border-radius: var(--se-r-pill); border: 0;
+  font-size: 0.8125rem; font-weight: 500; transition: filter var(--se-fast), background var(--se-fast); --mdc-icon-size: 18px;
+}
+.pill.fill { background: var(--se-primary); color: var(--se-on-primary); }
+.pill.fill:hover { filter: brightness(1.07); }
+.pill.quiet { background: color-mix(in srgb, var(--se-primary) 12%, transparent); color: color-mix(in srgb, var(--se-primary) 80%, var(--se-text)); }
+.pill.quiet:hover { background: color-mix(in srgb, var(--se-primary) 20%, transparent); }
+.pill.ghost-danger { background: transparent; color: var(--se-danger); padding: 0 10px; font-size: 0.75rem; }
+.pill.ghost-danger:hover { background: color-mix(in srgb, var(--se-danger) 8%, transparent); }
+.pill.danger { background: var(--se-danger); color: #fff; }
+.pill.neutral { background: color-mix(in srgb, var(--se-neutral) 16%, transparent); color: var(--se-text); }
+.pill.grow { flex: 1; }
+.ib {
+  position: relative; appearance: none; border: 0; cursor: pointer; width: 44px; height: 44px; min-width: 44px; padding: 0;
+  border-radius: 50%; display: grid; place-items: center; flex: none; transition: background var(--se-fast);
+  background: color-mix(in srgb, var(--se-primary) 12%, transparent); color: var(--se-primary);
+}
+.ib:hover { background: color-mix(in srgb, var(--se-primary) 22%, transparent); }
+.ib.fill { background: var(--se-primary); color: var(--se-on-primary); }
+.ib.fill:hover { filter: brightness(1.07); }
+.ib.danger { background: color-mix(in srgb, var(--se-danger) 12%, transparent); color: var(--se-danger); }
+.ib.danger:hover { background: color-mix(in srgb, var(--se-danger) 20%, transparent); }
+.ib.plain { background: transparent; color: var(--se-text2); }
+.ib.plain:hover { background: var(--se-surface-2); }
+.pill:disabled, .ib:disabled, .cb:disabled, .sw:disabled { cursor: default; opacity: 0.55; filter: none; transform: none; }
+.toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+
+/* tabs */
+.tabs {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); gap: 4px; padding: 4px; border-radius: 22px; background: var(--se-surface-2);
+}
+.tab {
+  appearance: none; border: 0; background: none; cursor: pointer; min-width: 0;
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 44px; padding: 0 10px;
+  border-radius: var(--se-r-pill); font-size: 0.8125rem; font-weight: 500; color: var(--se-text2); white-space: nowrap;
+  transition: background var(--se-fast), color var(--se-fast);
+}
+.tab:hover { color: var(--se-text); }
+.tab[aria-selected="true"] { background: var(--se-card); color: var(--se-text); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12); }
+.tab:focus-visible { outline-offset: -2px; }
+.tab b {
+  font-weight: 700; font-size: 0.6875rem; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px;
+  display: inline-grid; place-items: center; background: color-mix(in srgb, var(--se-neutral) 20%, transparent);
+}
+.tab b.hot { background: var(--se-primary); color: var(--se-on-primary); }
+.panel { display: flex; flex-direction: column; gap: 8px; margin-top: -4px; }
+.panel:focus-visible { outline: 2px solid var(--se-primary); outline-offset: 2px; border-radius: var(--se-r-lg); }
+
+/* game rows */
+.list { display: flex; flex-direction: column; gap: 6px; }
+.game {
+  display: flex; align-items: center; gap: 10px; min-height: 56px; padding: 6px 6px 6px 8px;
+  border-radius: var(--se-r-lg); background: var(--se-surface); transition: background var(--se-fast);
+}
+.game:hover { background: var(--se-surface-2); }
+.game.off { opacity: 0.55; }
+.acts { display: flex; align-items: center; gap: 4px; flex: none; }
+
+/* history timeline */
+.tl { position: relative; }
+.tl::before {
+  content: ""; position: absolute; inset-inline-start: 19px; top: 20px; bottom: 20px; width: 2px;
+  background: var(--se-track); border-radius: 1px;
+}
+.tl li { position: relative; display: flex; gap: 10px; align-items: center; padding: 6px 0; }
+.tl .bub { background: var(--se-card); }
+
+/* free space */
+.used { font-size: 0.75rem; font-weight: 500; color: var(--se-text2); white-space: nowrap; }
+.drive .bar > i { background: linear-gradient(90deg, var(--se-primary), color-mix(in srgb, var(--se-primary) 70%, transparent)); }
+
+/* messages */
+.messages { padding: 0 12px; display: flex; flex-direction: column; gap: 6px; }
+.messages:not(:empty) { padding-bottom: 12px; }
+.message {
+  display: flex; align-items: center; gap: 10px; padding: 4px 4px 4px 8px; border-radius: var(--se-r-lg);
+  background: var(--se-surface-2);
+}
+.message .bub { width: 32px; height: 32px; --mdc-icon-size: 18px; }
+.message .text { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 0.8125rem; line-height: 1.4; }
+
+.spin { animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .spin { animation: none; }
+  .bar > i, .sw .track, .sw .track::after, .cb, .pill, .ib, .tab, .game { transition: none; }
+}
+
+/* dialog */
+dialog {
+  width: min(420px, calc(100vw - 32px)); max-width: calc(100vw - 32px); padding: 0; border: 0;
+  border-radius: 28px; overflow: hidden; background: var(--se-card); color: var(--se-text);
+  box-shadow: 0 8px 16px -2px rgba(0, 0, 0, 0.25), 0 3px 6px -1px rgba(0, 0, 0, 0.15);
+}
+dialog::backdrop { background: rgba(0, 0, 0, 0.5); }
+dialog.fallback[open] { position: fixed; inset: 0; margin: auto; height: fit-content; z-index: 10; }
+.dimg { position: relative; aspect-ratio: 460 / 215; background: var(--se-surface-2); }
+.dimg img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.dimg::after { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, rgba(0, 0, 0, 0) 55%, var(--se-card) 100%); }
+.dbody { padding: 20px; }
+.dimg:not([hidden]) + .dbody { padding-top: 4px; }
+.dicon { width: 48px; height: 48px; margin-bottom: 8px; position: relative; z-index: 1; border-radius: 50%; background: var(--se-card); display: grid; place-items: center; }
+.dimg:not([hidden]) + .dbody .dicon { margin-top: -30px; }
+.dbody h2 { margin: 0 0 6px; font-size: 1.25rem; font-weight: 700; line-height: 1.3; overflow-wrap: anywhere; }
+.dbody p { margin: 0 0 12px; font-size: 0.875rem; line-height: 1.5; color: var(--se-text2); }
+.dwarn {
+  display: flex; gap: 8px; align-items: flex-start; padding: 10px 12px; margin-bottom: 16px; border-radius: var(--se-r-lg);
+  background: color-mix(in srgb, var(--se-warning) 12%, transparent);
+  color: color-mix(in srgb, var(--se-warning) 72%, var(--se-text)); font-size: 0.8125rem; line-height: 1.4; --mdc-icon-size: 18px;
+}
+.dwarn > span { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.dacts { display: flex; flex-wrap: wrap; gap: 8px; }
+`;
+
+function bubble(tone, mdi, spin) {
+  return `<span class="bub ${tone}" aria-hidden="true">${icon(mdi, spin)}</span>`;
+}
+
+function pill(view, action, label, mdi, busy, variant, attrs = '') {
+  return `<button type="button" class="pill ${variant}" data-action="${action}" data-key="${action}"${attrs}${busyAttr(busy)}>
+    ${icon(busy ? 'mdi:loading' : mdi, busy)}<span>${escapeHtml(label)}</span></button>`;
+}
+
+function iconButton(view, action, appid, name, label, mdi, variant = '', attrs = '') {
+  const key = `${action}:${appid}`;
+  const busy = view.busy(key);
+  const full = t(view.lang, `${label}_for`, { name });
+  return `<button type="button" class="ib ${variant}" data-action="${action}" data-appid="${escapeHtml(appid)}"
+    data-name="${escapeHtml(name)}" data-key="${escapeHtml(key)}" aria-label="${escapeHtml(full)}"
+    title="${escapeHtml(t(view.lang, label))}"${attrs}${busyAttr(busy)}>${icon(busy ? 'mdi:loading' : mdi, busy)}</button>`;
+}
+
+function switchButton(view, action, appid, checked, label, title, { caption = '', attrs = '', small = false } = {}) {
+  const key = `${action}:${appid}`;
+  return `<button type="button" class="sw${small ? ' small' : ''}" role="switch" aria-checked="${checked ? 'true' : 'false'}"
+    data-action="${action}" data-appid="${escapeHtml(appid)}" data-key="${escapeHtml(key)}"${attrs}
+    aria-label="${escapeHtml(label)}" title="${escapeHtml(title)}"${busyAttr(view.busy(key))}>
+    <span class="track"></span>${caption ? `<span class="cap" aria-hidden="true">${escapeHtml(caption)}</span>` : ''}</button>`;
+}
+
+function tags(view, list) {
+  return list.map((tag) => `<span class="tag ${tag.tone}">${escapeHtml(t(view.lang, tag.key, tag.vars))}</span>`).join('');
+}
+
+function metaLine(tagHtml, parts) {
+  const text = parts.filter(Boolean).map(escapeHtml).join(' · ');
+  return tagHtml || text ? `<div class="s">${tagHtml}${text}</div>` : '';
+}
+
+function hint(text) {
+  return `<p class="hint">${escapeHtml(text)}</p>`;
+}
+
+function gameRow(view, list, game, name, metaParts, controls, extraClass = '') {
+  const state = rowState(list, game, view.m);
+  return `<li class="game${extraClass}">${bubble(state.tone, state.icon)}
+    <div class="info"><div class="p" title="${escapeHtml(name)}">${escapeHtml(name)}</div>
+    ${metaLine(tags(view, state.tags), metaParts)}</div>
+    ${controls.length ? `<div class="acts">${controls.join('')}</div>` : ''}</li>`;
+}
+
+function canAct(view) {
+  return view.m.pcOn || view.config.actions_when_pc_off;
+}
+
+function rowActionsFor(view, list, game) {
+  const m = view.m;
+  return rowActions({ list, game, playing: m.playing, pcOn: m.pcOn, actionsWhenPcOff: view.config.actions_when_pc_off, open: m.open });
+}
+
+function checkButton(view) {
+  const busy = view.m.checkRunning || view.busy('check');
+  return pill(view, 'check', t(view.lang, busy ? 'action_checking' : 'action_check'), 'mdi:refresh', busy, 'quiet');
+}
+
+const TILES = {
+  styles: TILES_STYLES,
+
+  shell() {
+    return `<ha-card>
+        <div class="title" hidden></div>
+        <div class="body"></div>
+        <div class="messages" role="status" aria-live="polite"></div>
+      </ha-card>
+      <dialog aria-labelledby="dialog-title" aria-describedby="dialog-text dialog-warning"></dialog>`;
+  },
+
+  cardSize(config) {
+    let size = config.title ? 1 : 0;
+    size += 4 * topSections(config).length;
+    if (config.sections.some((s) => LIST_SECTIONS.includes(s))) size += 6;
+    return Math.max(size, 2);
+  },
+
+  parts(view) {
+    const { config, m } = view;
+    const parts = [];
+    for (const section of topSections(config)) {
+      if (section === 'status') {
+        if (m.current) parts.push(['hero', TILES.hero(view)]);
+        parts.push(['status', TILES.status(view)]);
+      } else if (section === 'pc') {
+        parts.push(['pc', TILES.pc(view)]);
+      }
+    }
+    const tabs = cardTabs(config, m);
+    if (tabs.length) {
+      parts.push(['tabs', tabs.length > 1 ? TILES.tabBar(view, tabs) : TILES.label(view, view.tab)]);
+      parts.push([`panel:${view.tab}`, TILES.panel(view, view.tab, tabs.length > 1)]);
+    }
+    return parts;
+  },
+
+  hero(view) {
+    const { lang, locale, m } = view;
+    const since = formatSince(m.current.started, locale);
+    if (!view.config.show_images) {
+      return `<div class="tile now"><div class="trow">${bubble('green', 'mdi:play')}
+        <div class="info"><div class="s">${escapeHtml(t(lang, 'now_playing'))}</div>
+        <div class="p" title="${escapeHtml(m.current.name)}">${escapeHtml(m.current.name)}</div>
+        ${since ? `<div class="s">${escapeHtml(t(lang, 'playing_since', { time: since }))}</div>` : ''}</div></div></div>`;
+    }
+    return `<div class="hero"><img src="${escapeHtml(m.current.picture)}" alt="" loading="lazy">
+      <div class="hero-top"><span class="glass"><span class="dot"></span>${escapeHtml(t(lang, 'now_playing'))}</span>
+      ${since ? `<span class="glass">${icon('mdi:timer-outline')}${escapeHtml(t(lang, 'playing_since', { time: since }))}</span>` : ''}</div>
+      <div class="hero-text"><div class="hero-name">${escapeHtml(m.current.name)}</div></div></div>`;
+  },
+
+  status(view) {
+    const { lang, locale, m } = view;
+    const parts = [];
+    const chips = statusChips(lang, m, locale).map((c) =>
+      `<span class="chip ${c.tone}">${icon(c.icon)}${escapeHtml(c.text)}</span>`);
+    parts.push(`<div class="chips">${chips.join('')}</div>`);
+    const job = m.job;
+    if (job.show) parts.push(TILES.job(view));
+    if (!m.library) parts.push(hint(t(lang, 'agent_never')));
+    if (checkInStatus(view.config, m)) parts.push(`<div class="toolbar">${checkButton(view)}</div>`);
+    return `<div class="status">${parts.join('')}</div>`;
+  },
+
+  job(view) {
+    const { lang, m } = view;
+    const job = m.job;
+    const lines = [];
+    if (job.appid) {
+      const name = gameName(lang, m.names, job.appid);
+      const isUpdate = !!m.library && m.library.some((g) => g.appid === job.appid);
+      const details = [];
+      if (job.phase && job.phase !== 'download') details.push(`${t(lang, `phase_${job.phase}`)} ${job.phasePercent} %`);
+      else if (job.phase) details.push(t(lang, 'phase_download'));
+      if (job.count > 1 && job.position) details.push(t(lang, 'job_position', { position: job.position, count: job.count }));
+      lines.push(`<div class="trow">${bubble('blue', 'mdi:download')}
+        <div class="info"><div class="p">${escapeHtml(t(lang, isUpdate ? 'job_update' : 'job_install', { name }))}</div>
+        ${details.length ? `<div class="s">${details.map(escapeHtml).join(' · ')}</div>` : ''}</div>
+        <div class="big">${job.percent} %</div></div>
+        <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${job.percent}"
+          aria-label="${escapeHtml(t(lang, 'progress_label', { name }))}"><i style="width:${job.percent}%"></i></div>`);
+    } else {
+      const text = job.active
+        ? t(lang, 'job_starting')
+        : (job.job.length ? t(lang, 'job_waiting', { names: job.job.map((id) => gameName(lang, m.names, id)).join(', ') }) : '');
+      if (text) {
+        lines.push(`<div class="trow">${bubble('blue', job.active ? 'mdi:progress-download' : 'mdi:timer-sand')}
+          <div class="info"><div class="p wrap">${escapeHtml(text)}</div></div></div>`);
+      }
+    }
+    if (job.queue.length) {
+      const names = job.queue.map((id) => gameName(lang, m.names, id)).join(', ');
+      lines.push(`<div class="mini">${icon('mdi:tray-full')}<span>${escapeHtml(t(lang, 'queue', { names }))}</span></div>`);
+    }
+    return `<div class="tile job">${lines.join('')}</div>`;
+  },
+
+  pc(view) {
+    const { lang, locale, m } = view;
+    const shown = pcActions(m);
+    const buttons = ['wake', 'shutdown', 'restart', 'lock', 'close_games'].filter((a) => shown[a]).map((a) => {
+      const key = `pc:${a}`;
+      const busy = view.busy(key) || (a === 'wake' && view.wakeBusy);
+      const label = t(lang, `pc_${a}`);
+      const variant = a === 'wake' ? ' primary' : (a === 'lock' ? '' : ' danger');
+      return `<button type="button" class="cb${variant}" data-action="pc" data-pc="${a}" data-key="${key}"
+        aria-label="${escapeHtml(label)}" title="${escapeHtml(label)}"${busyAttr(busy)}>
+        ${icon(busy ? 'mdi:loading' : PC_ICONS[a], busy)}<span aria-hidden="true">${escapeHtml(t(lang, `btn_${a}`))}</span></button>`;
+    });
+    const factIcons = {
+      steam: 'mdi:steam', steam_busy: 'mdi:progress-download', last_input: 'mdi:keyboard-outline', network: 'mdi:lan',
+      safe: 'mdi:shield-check-outline', off_at: 'mdi:timer-outline', plugin: 'mdi:puzzle-outline',
+    };
+    const facts = pcFactItems(lang, m, locale);
+    const inner = [];
+    inner.push(`<div class="trow">${bubble(m.pcOn ? 'green' : 'neutral', 'mdi:monitor')}
+      <div class="info"><div class="p">${escapeHtml(t(lang, m.pcOn ? 'pc_on' : 'pc_off'))}</div>
+      <div class="s">${escapeHtml(t(lang, m.agentOnline ? 'agent_online' : 'agent_offline'))}</div></div></div>`);
+    if (buttons.length) inner.push(`<div class="feat">${buttons.join('')}</div>`);
+    if (facts.length) {
+      inner.push(`<div class="stats">${facts.map((f) => `<div class="stat${f.warn ? ' warn' : ''}">
+        ${icon(f.warn && f.key === 'safe' ? 'mdi:alert-outline' : factIcons[f.key])}
+        <dl><dt class="k">${escapeHtml(f.label)}</dt><dd class="v">${escapeHtml(f.value)}</dd></dl></div>`).join('')}</div>`);
+    }
+    if (m.autoOffKnown) {
+      inner.push(`<div class="trow auto-off">${bubble('blue', 'mdi:timer-cog-outline')}
+        <div class="info"><div class="p" aria-hidden="true">${escapeHtml(t(lang, 'auto_off'))}</div></div>
+        ${switchButton(view, 'auto_off', 'all', m.autoOffOn, t(lang, 'auto_off'), t(lang, 'auto_off'))}</div>`);
+    }
+    // The forced shut down: apart from the other buttons and less prominent, it does not wait
+    if (shown.force_shutdown) {
+      const busy = view.busy('pc:force_shutdown');
+      inner.push(`<div class="force"><button type="button" class="pill ghost-danger" data-action="pc"
+        data-pc="force_shutdown" data-key="pc:force_shutdown"${busyAttr(busy)}>
+        ${icon(busy ? 'mdi:loading' : PC_ICONS.force_shutdown, busy)}<span>${escapeHtml(t(lang, 'pc_force_shutdown'))}</span></button>
+        <small>${escapeHtml(t(lang, 'force_shutdown_hint'))}</small></div>`);
+    }
+    return `<section class="pc"><h2 class="lab">${escapeHtml(t(lang, 'section_pc'))}</h2>
+      <div class="tile">${inner.join('')}</div></section>`;
+  },
+
+  tabBar(view, tabs) {
+    const lang = view.lang;
+    const buttons = tabs.map((name) => {
+      const selected = name === view.tab;
+      const count = tabCount(name, view.m);
+      const hot = name === 'updates' ? ' hot' : '';
+      return `<button type="button" class="tab" role="tab" id="tab-${name}" aria-selected="${selected ? 'true' : 'false'}"
+        aria-controls="panel" tabindex="${selected ? '0' : '-1'}" data-action="tab" data-tab="${name}" data-key="tab:${name}"
+        title="${escapeHtml(t(lang, `section_${name}`))}">${escapeHtml(t(lang, `tab_${name}`))}${count ? `<b class="${hot.trim()}">${escapeHtml(count)}</b>` : ''}</button>`;
+    });
+    return `<div class="tabs" role="tablist" aria-label="${escapeHtml(t(lang, 'tabs_label'))}">${buttons.join('')}</div>`;
+  },
+
+  label(view, tab) {
+    const count = tabCount(tab, view.m);
+    return `<h2 class="lab" id="tab-${tab}"><span>${escapeHtml(t(view.lang, `section_${tab}`))}</span>
+      ${count ? `<span class="cnt">${escapeHtml(count)}</span>` : ''}</h2>`;
+  },
+
+  panel(view, tab, tabbed) {
+    const bodies = {
+      updates: TILES.updates, installed: TILES.installed, history: TILES.history,
+      not_installed: TILES.notInstalled, free_space: TILES.free,
+    };
+    const role = tabbed ? ' role="tabpanel" tabindex="0"' : ' role="region"';
+    return `<div class="panel" id="panel"${role} aria-labelledby="tab-${tab}">${bodies[tab](view)}</div>`;
+  },
+
+  updates(view) {
+    const { lang, locale, m } = view;
+    const toolbar = [];
+    if (m.updates.some((g) => !m.open.has(g.appid)) && canAct(view)) {
+      toolbar.push(pill(view, 'install_all', t(lang, 'action_install_all'), 'mdi:download-multiple', view.busy('install_all'), 'fill grow'));
+    }
+    toolbar.push(checkButton(view));
+    const rows = m.updates.map((game) => {
+      const name = game.name || gameName(lang, m.names, game.appid);
+      const actions = rowActionsFor(view, 'updates', game);
+      const controls = actions.update ? [iconButton(view, 'update', game.appid, name, 'action_update', 'mdi:update')] : [];
+      return gameRow(view, 'updates', game, name, [formatSize(game.size_mb, locale)], controls);
+    });
+    return `<div class="toolbar">${toolbar.join('')}</div><ul class="list">${rows.join('')}</ul>`;
+  },
+
+  installed(view) {
+    const { lang, locale, m } = view;
+    if (!m.library) return hint(t(lang, 'agent_never'));
+    if (!m.library.length) return hint(t(lang, 'no_games'));
+    const rows = m.library.map((game) => {
+      const name = game.name || gameName(lang, m.names, game.appid);
+      const actions = rowActionsFor(view, 'installed', game);
+      const meta = [formatSize(game.size_mb, locale)];
+      if (game.unavailable) {
+        meta.push(t(lang, 'drive_unavailable'));
+      } else {
+        const date = formatDate(game.last_played, locale);
+        meta.push(date ? t(lang, 'last_played', { date }) : t(lang, 'never_played'));
+      }
+      const controls = [];
+      if (actions.autoUpdate) {
+        controls.push(switchButton(view, 'auto', game.appid, m.autoUpdate.has(game.appid), t(lang, 'auto_update_for', { name }),
+          t(lang, 'auto_update'), { caption: t(lang, 'badge_auto'), attrs: ` data-name="${escapeHtml(name)}"`, small: true }));
+      }
+      if (actions.launch) controls.push(iconButton(view, 'launch', game.appid, name, 'action_launch', 'mdi:play'));
+      if (actions.uninstall) {
+        controls.push(iconButton(view, 'uninstall', game.appid, name, 'action_uninstall', 'mdi:delete-outline', 'danger',
+          ` data-size="${escapeHtml(game.size_mb)}"`));
+      }
+      return gameRow(view, 'installed', game, name, meta, controls, game.unavailable ? ' off' : '');
+    });
+    return `<ul class="list">${rows.join('')}</ul>`;
+  },
+
+  history(view) {
+    const { lang, locale, m } = view;
+    if (!m.history.known) return hint(t(lang, 'history_unknown'));
+    if (!m.history.entries.length) return hint(t(lang, 'history_empty'));
+    const kinds = {
+      installed: ['history_installed', 'green', 'mdi:download'],
+      updated: ['history_updated', 'blue', 'mdi:update'],
+      removed: ['history_removed', 'red', 'mdi:delete-outline'],
+    };
+    const sources = { ha: 'history_by_ha', steam: 'history_by_steam' };
+    const rows = m.history.entries.map((entry) => {
+      const name = entry.name || (entry.appid ? gameName(lang, m.names, entry.appid) : '');
+      const kind = kinds[entry.kind] || [null, 'neutral', 'mdi:history'];
+      const meta = [kind[0] ? t(lang, kind[0]) : entry.kind, formatSince(entry.time, locale)];
+      if (entry.kind === 'updated' && entry.oldBuild && entry.newBuild && entry.oldBuild !== entry.newBuild) {
+        meta.push(t(lang, 'history_build', { old: entry.oldBuild, new: entry.newBuild }));
+      }
+      const source = sources[entry.source] ? ` <span class="tag neutral">${escapeHtml(t(lang, sources[entry.source]))}</span>` : '';
+      const text = meta.filter(Boolean).map(escapeHtml).join(' · ');
+      return `<li>${bubble(kind[1], kind[2])}<div class="info"><div class="p" title="${escapeHtml(name)}">${escapeHtml(name)}</div>
+        <div class="s">${text}${source}</div></div></li>`;
+    });
+    return `<ol class="tl">${rows.join('')}</ol>`;
+  },
+
+  notInstalled(view) {
+    const { lang, m } = view;
+    if (!m.notInstalled.known) return hint(t(lang, 'no_api_key'));
+    const toolbar = m.purchasesKnown
+      ? `<div class="tile slim"><div class="trow">${bubble('blue', 'mdi:cart-arrow-down')}
+        <div class="info"><div class="p wrap" aria-hidden="true">${escapeHtml(t(lang, 'auto_purchases'))}</div></div>
+        ${switchButton(view, 'purchases', 'all', m.purchasesOn, t(lang, 'auto_purchases'), t(lang, 'auto_purchases'))}</div></div>`
+      : '';
+    if (!m.notInstalled.games.length) return `${toolbar}${hint(t(lang, 'nothing_missing'))}`;
+    const rows = m.notInstalled.games.map((game) => {
+      const name = game.name || gameName(lang, m.names, game.appid);
+      const actions = rowActionsFor(view, 'not_installed', game);
+      const controls = actions.install ? [iconButton(view, 'install', game.appid, name, 'action_install', 'mdi:download')] : [];
+      return gameRow(view, 'not_installed', game, name, [], controls);
+    });
+    return `${toolbar}<ul class="list">${rows.join('')}</ul>`;
+  },
+
+  free(view) {
+    const { lang, locale, m } = view;
+    // The agent's free space sensor expires while the PC is off and loses its libraries then
+    if (!m.free) return hint(t(lang, m.pcOn ? 'free_unknown' : 'free_pc_off'));
+    if (!m.free.libraries.length) {
+      return `<div class="tile drive"><div class="trow">${bubble('neutral', 'mdi:harddisk')}
+        <div class="info"><div class="p">${escapeHtml(t(lang, 'free_most', { free: formatGb(m.free.free, locale) }))}</div></div></div></div>`;
+    }
+    return m.free.libraries.map((lib) => {
+      const hasTotal = Number.isFinite(lib.total_gb) && lib.total_gb > 0 && Number.isFinite(lib.free_gb);
+      const used = hasTotal ? Math.max(0, Math.min(100, Math.round(100 - (lib.free_gb / lib.total_gb) * 100))) : 0;
+      const text = hasTotal
+        ? t(lang, 'free_of', { free: formatGb(lib.free_gb, locale), total: formatGb(lib.total_gb, locale) })
+        : t(lang, 'free_most', { free: formatGb(lib.free_gb, locale) });
+      const title = lib.path && lib.path !== lib.label ? ` title="${escapeHtml(lib.path)}"` : '';
+      return `<div class="tile drive"${title}><div class="trow">${bubble(used >= 90 ? 'amber' : 'neutral', 'mdi:harddisk')}
+        <div class="info"><div class="p">${escapeHtml(lib.label)}</div><div class="s">${escapeHtml(text)}</div></div>
+        ${hasTotal ? `<span class="used">${escapeHtml(t(lang, 'used_percent', { percent: used }))}</span>` : ''}</div>
+        ${hasTotal ? `<div class="bar thin" aria-hidden="true"><i style="width:${used}%"></i></div>` : ''}</div>`;
+    }).join('');
+  },
+
+  dialog(view, c) {
+    const image = c.image
+      ? `<div class="dimg" data-img><img src="${escapeHtml(c.image)}" alt=""></div>`
+      : '';
+    const warnings = c.warnings.length
+      ? `<div id="dialog-warning" class="dwarn">${icon('mdi:alert-outline')}<span>${c.warnings.map((w) => `<span>${escapeHtml(w)}</span>`).join('')}</span></div>`
+      : '';
+    return `${image}<div class="dbody">
+        <div class="dicon" aria-hidden="true">${bubble(c.tone, c.icon)}</div>
+        <h2 id="dialog-title">${escapeHtml(c.title)}</h2>
+        <p id="dialog-text">${escapeHtml(c.text)}</p>
+        ${warnings}
+        <div class="dacts">
+          <button type="button" class="pill neutral grow" data-dialog="cancel">${escapeHtml(c.cancel)}</button>
+          <button type="button" class="pill ${c.okTone} grow" data-dialog="ok">${icon(c.okIcon)}<span>${escapeHtml(c.ok)}</span></button>
+        </div></div>`;
+  },
+
+  message(view, msg) {
+    const look = { success: ['green', 'mdi:check-circle-outline'], error: ['red', 'mdi:alert-circle-outline'], info: ['blue', 'mdi:information-outline'] };
+    const [tone, mdi] = look[msg.type] || look.info;
+    const label = t(view.lang, 'action_dismiss');
+    return `<div class="message ${msg.type}" data-id="${msg.id}">${bubble(tone, mdi)}
+      <span class="text">${escapeHtml(msg.text)}</span>
+      <button type="button" class="ib plain" data-action="dismiss" data-id="${msg.id}" data-key="dismiss:${msg.id}"
+        aria-label="${escapeHtml(label)}" title="${escapeHtml(label)}">${icon('mdi:close')}</button></div>`;
+  },
+};
+
+/** The styles the card can render. Only "tiles" today; a second style (e.g. "library": artwork grid
+ * and a detail sheet) is another object with the members described above, added here and chosen by
+ * the option style in normalizeConfig. */
+const RENDERERS = { tiles: TILES };
+
+// No option yet: every card renders as tiles. With a second style this becomes
+// RENDERERS[config.style] (normalizeConfig validates and defaults it).
+function rendererFor(config) {
+  return RENDERERS.tiles;
+}
+
+// --- custom elements (controller) ------------------------------------------------------------
 
 function defineElements() {
   class SteamEngineCard extends HTMLElement {
@@ -1170,6 +1921,7 @@ function defineElements() {
       super();
       this.attachShadow({ mode: 'open' });
       this._config = null;
+      this._renderer = RENDERERS.tiles;
       this._hass = null;
       this._ids = null;
       this._idsError = null;
@@ -1186,7 +1938,7 @@ function defineElements() {
       this._tracked = new Map();
       this._sending = new Set();
       this._confirm = null;
-      this._stored = storedCollapse();
+      this._tab = storedTab();
       this._built = false;
       this._lastBody = '';
       this._parts = [];
@@ -1205,6 +1957,12 @@ function defineElements() {
 
     setConfig(config) {
       this._config = normalizeConfig(config);
+      const renderer = rendererFor(this._config);
+      if (renderer !== this._renderer) {
+        this._renderer = renderer;
+        this._built = false; // a different style builds the card again
+        this._parts = [];
+      }
       this._lastBody = '';
       this._render();
     }
@@ -1243,9 +2001,7 @@ function defineElements() {
     }
 
     getCardSize() {
-      if (!this._config) return 3;
-      const open = this._config.sections.filter((s) => !isCollapsed(s, this._config, this._stored)).length;
-      return 1 + this._config.sections.length + 2 * open;
+      return this._config ? this._renderer.cardSize(this._config) : 3;
     }
 
     getGridOptions() {
@@ -1333,58 +2089,66 @@ function defineElements() {
       return languageOf(this._hass);
     }
 
+    /** What the renderer gets: the model and the card's own state, nothing to call. */
+    _view() {
+      const m = this._model;
+      return {
+        lang: this._lang,
+        locale: this._locale,
+        config: this._config,
+        m,
+        tab: m ? selectedTab(cardTabs(this._config, m), this._tab) : '',
+        busy: (key) => this._busy.has(key),
+        wakeBusy: !!m && wakeHeld(m, this._wakeUntil, Date.now()),
+      };
+    }
+
     // --- rendering -----------------------------------------------------------------------
 
     _build() {
       const root = this.shadowRoot;
-      root.innerHTML = `
-        <style>${STYLES}</style>
-        <ha-card>
-          <div class="header" hidden></div>
-          <div class="body"></div>
-          <div class="messages" role="status" aria-live="polite"></div>
-        </ha-card>
-        <dialog aria-labelledby="dialog-title" aria-describedby="dialog-text dialog-warning">
-          <div class="dialog-body">
-            <img alt="" hidden>
-            <h2 id="dialog-title"></h2>
-            <p id="dialog-text"></p>
-            <p id="dialog-warning" class="warning" hidden></p>
-          </div>
-          <div class="dialog-actions">
-            <button type="button" class="text-btn" data-dialog="cancel"></button>
-            <button type="button" class="text-btn danger" data-dialog="ok"></button>
-          </div>
-        </dialog>`;
-      root.addEventListener('click', (ev) => this._onClick(ev));
-      // Images that do not load (no header image on the CDN) are hidden; error does not bubble
-      root.addEventListener('error', (ev) => {
-        if (ev.target && ev.target.tagName === 'IMG') ev.target.hidden = true;
-      }, true);
+      root.innerHTML = `<style>${this._renderer.styles}</style>${this._renderer.shell()}`;
+      if (!this._listening) {
+        this._listening = true;
+        root.addEventListener('click', (ev) => this._onClick(ev));
+        root.addEventListener('keydown', (ev) => this._onKeydown(ev));
+        // Images that do not load (no header image on the CDN) are hidden, with their frame when
+        // they have one (data-img); error does not bubble
+        root.addEventListener('error', (ev) => {
+          const target = ev.target;
+          if (!target || target.tagName !== 'IMG') return;
+          const frame = target.closest('[data-img]');
+          (frame || target).hidden = true;
+        }, true);
+      }
       const dialog = root.querySelector('dialog');
       dialog.addEventListener('close', () => {
         // The event comes later: a dialog that was opened again since keeps its request
         if (!dialog.open) this._confirm = null;
       });
+      this._parts = [];
+      this._lastBody = '';
       this._built = true;
+      this._renderMessages();
     }
 
     _render() {
       if (!this._config || !this._hass) return;
       if (!this._built) this._build();
       const root = this.shadowRoot;
-      const header = root.querySelector('.header');
-      header.hidden = !this._config.title;
-      header.textContent = this._config.title;
+      const title = root.querySelector('.title');
+      title.hidden = !this._config.title;
+      title.textContent = this._config.title;
       this._renderBody();
       this._renderMessages();
     }
 
-    // The body is one element per shown section; only sections whose HTML changed are replaced, so
-    // a progress tick in the status section does not rebuild (and swallow taps on) the list buttons.
+    // The body is one element per part; only parts whose HTML changed are replaced, so a progress
+    // tick in the status area does not rebuild (and swallow taps on) the list buttons.
     _renderBody() {
+      if (!this._built) return;
       const lang = this._lang;
-      let parts; // [name, html of one element]
+      let parts; // [key, html of one element]
       if (!this._ids) {
         const text = !this._idsError
           ? t(lang, 'loading')
@@ -1395,7 +2159,7 @@ function defineElements() {
       } else {
         this._model = buildModel(this._hass.states, this._ids);
         if (this._model.pcOn) this._wakeUntil = 0; // a pending wake is done once the PC is on
-        parts =this._config.sections.map((s) => [s, this._section(s, this._model)]).filter((p) => p[1]);
+        parts = this._renderer.parts(this._view()).filter((p) => p[1]);
       }
       const html = parts.map((p) => p[1]).join('');
       if (html === this._lastBody) return;
@@ -1427,333 +2191,18 @@ function defineElements() {
       }
     }
 
-    _section(name, m) {
-      const lang = this._lang;
-      let count = '';
-      let content = '';
-      switch (name) {
-        case 'status':
-          content = this._statusBody(m);
-          break;
-        case 'pc':
-          count = t(lang, m.pcOn ? 'state_on' : 'state_off');
-          content = this._pcBody(m);
-          break;
-        case 'updates':
-          if (!m.updates.length) return '';
-          count = String(m.updates.length);
-          content = this._updatesBody(m);
-          break;
-        case 'installed':
-          count = m.library ? String(m.library.length) : '';
-          content = this._installedBody(m);
-          break;
-        case 'history':
-          // The time of the newest entry
-          count = m.history.entries.length ? formatSince(m.history.entries[0].time, this._locale) : '';
-          content = this._historyBody(m);
-          break;
-        case 'not_installed':
-          count = m.notInstalled.known ? String(m.notInstalled.games.length) : '';
-          content = this._notInstalledBody(m);
-          break;
-        case 'free_space':
-          count = m.free && Number.isFinite(m.free.free) ? formatGb(m.free.free, this._locale) : '';
-          content = this._freeBody(m);
-          break;
-        default:
-          return '';
-      }
-      const collapsed = isCollapsed(name, this._config, this._stored);
-      return `<section class="section">
-        <h2><button type="button" class="toggle" data-action="toggle" data-section="${name}"
-          data-key="toggle:${name}" aria-expanded="${collapsed ? 'false' : 'true'}" aria-controls="section-${name}">
-          ${icon('mdi:chevron-down')}<span class="title">${escapeHtml(t(lang, `section_${name}`))}</span>
-          <span class="count">${escapeHtml(count)}</span></button></h2>
-        <div class="section-body" id="section-${name}"${collapsed ? ' hidden' : ''}>${collapsed ? '' : content}</div>
-      </section>`;
-    }
-
-    _iconButton(action, appid, name, label, mdi, extra = '') {
-      const key = `${action}:${appid}`;
-      const busy = this._busy.has(key);
-      const full = t(this._lang, `${label}_for`, { name });
-      return `<button type="button" class="icon-btn ${extra}" data-action="${action}" data-appid="${escapeHtml(appid)}"
-        data-name="${escapeHtml(name)}" data-key="${escapeHtml(key)}" aria-label="${escapeHtml(full)}"
-        title="${escapeHtml(t(this._lang, label))}"${busy ? ' disabled aria-busy="true"' : ''}>
-        ${icon(busy ? 'mdi:loading' : mdi, busy)}</button>`;
-    }
-
-    _textButton(action, label, mdi, busy, classes = '') {
-      return `<button type="button" class="text-btn ${classes}" data-action="${action}" data-key="${action}"
-        ${busy ? ' disabled aria-busy="true"' : ''}>${icon(busy ? 'mdi:loading' : mdi, busy)}
-        <span>${escapeHtml(label)}</span></button>`;
-    }
-
-    _switch(action, appid, checked, label, title, extraData = '') {
-      const key = `${action}:${appid}`;
-      const busy = this._busy.has(key);
-      return `<button type="button" class="switch" role="switch" aria-checked="${checked ? 'true' : 'false'}"
-        data-action="${action}" data-appid="${escapeHtml(appid)}" data-key="${escapeHtml(key)}" ${extraData}
-        aria-label="${escapeHtml(label)}" title="${escapeHtml(title)}"${busy ? ' disabled aria-busy="true"' : ''}>
-        <span class="track"><span class="thumb"></span></span></button>`;
-    }
-
-    _statusBody(m) {
-      const lang = this._lang;
-      const locale = this._locale;
-      const parts = [];
-      if (m.current) {
-        const since = formatSince(m.current.started, locale);
-        const image = this._config.show_images
-          ? `<img src="${escapeHtml(m.current.picture)}" alt="" loading="lazy">`
-          : '';
-        parts.push(`<div class="current">${image}<div>
-          <div class="muted">${escapeHtml(t(lang, 'now_playing'))}</div>
-          <div class="name">${escapeHtml(m.current.name)}</div>
-          ${since ? `<div class="meta">${escapeHtml(t(lang, 'playing_since', { time: since }))}</div>` : ''}
-        </div></div>`);
-      }
-      const job = m.job;
-      if (job.show) {
-        const lines = [];
-        if (job.appid) {
-          const name = gameName(lang, m.names, job.appid);
-          const isUpdate = !!m.library && m.library.some((g) => g.appid === job.appid);
-          lines.push(`<div class="line">${escapeHtml(t(lang, isUpdate ? 'job_update' : 'job_install', { name }))}</div>`);
-          const details = [`${job.percent} %`];
-          if (job.phase && job.phase !== 'download') details.push(`${t(lang, `phase_${job.phase}`)} ${job.phasePercent} %`);
-          if (job.count > 1 && job.position) details.push(t(lang, 'job_position', { position: job.position, count: job.count }));
-          lines.push(`<div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100"
-            aria-valuenow="${job.percent}" aria-label="${escapeHtml(t(lang, 'progress_label', { name }))}">
-            <span style="width:${job.percent}%"></span></div>`);
-          lines.push(`<div class="meta">${details.map(escapeHtml).join(' · ')}</div>`);
-        } else if (job.active) {
-          lines.push(`<div class="line">${escapeHtml(t(lang, 'job_starting'))}</div>`);
-        } else if (job.job.length) {
-          const names = job.job.map((id) => gameName(lang, m.names, id)).join(', ');
-          lines.push(`<div class="line">${escapeHtml(t(lang, 'job_waiting', { names }))}</div>`);
-        }
-        if (job.queue.length) {
-          const names = job.queue.map((id) => gameName(lang, m.names, id)).join(', ');
-          lines.push(`<div class="meta">${escapeHtml(t(lang, 'queue', { names }))}</div>`);
-        }
-        parts.push(`<div class="job">${lines.join('')}</div>`);
-      }
-      const updates = m.updates.length ? tn(lang, 'updates_count', m.updates.length) : t(lang, 'all_up_to_date');
-      const summary = `${t(lang, m.pcOn ? 'pc_on' : 'pc_off')} · ${updates}`;
-      // The check button lives in the updates section while it is shown
-      const showCheck = !(m.updates.length && this._config.sections.includes('updates'));
-      parts.push(`<div class="summary"><div class="line">${escapeHtml(summary)}</div>
-        ${showCheck ? this._checkButton(m) : ''}</div>`);
-      if (!m.library) parts.push(`<p class="hint">${escapeHtml(t(lang, 'agent_never'))}</p>`);
-      return parts.join('');
-    }
-
-    _pcBody(m) {
-      const lang = this._lang;
-      const line = `${t(lang, m.pcOn ? 'pc_on' : 'pc_off')} · ${t(lang, m.agentOnline ? 'agent_online' : 'agent_offline')}`;
-      const shown = pcActions(m);
-      const icons = {
-        wake: 'mdi:power', shutdown: 'mdi:power-off', restart: 'mdi:restart', lock: 'mdi:lock',
-        close_games: 'mdi:close-box-multiple',
-      };
-      const buttons = ['wake', 'shutdown', 'restart', 'lock', 'close_games'].filter((a) => shown[a]).map((a) => {
-        const key = `pc:${a}`;
-        const busy = this._busy.has(key) || (a === 'wake' && wakeHeld(m, this._wakeUntil, Date.now()));
-        const label = t(lang, `pc_${a}`);
-        const danger = a === 'shutdown' || a === 'restart' || a === 'close_games' ? ' danger' : '';
-        return `<button type="button" class="icon-btn${danger}" data-action="pc" data-pc="${a}"
-          data-key="${key}" aria-label="${escapeHtml(label)}" title="${escapeHtml(label)}"${busy ? ' disabled aria-busy="true"' : ''}>
-          ${icon(busy ? 'mdi:loading' : icons[a], busy)}</button>`;
-      });
-      const parts = [`<div class="summary"><div class="line">${escapeHtml(line)}</div>
-        ${buttons.length ? `<div class="controls">${buttons.join('')}</div>` : ''}</div>`];
-      const facts = pcFacts(lang, m, this._locale);
-      if (facts.length) {
-        parts.push(`<dl class="facts">${facts.map(([label, value]) =>
-          `<dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd>`).join('')}</dl>`);
-      }
-      if (m.autoOffKnown) {
-        parts.push(`<div class="toolbar"><span class="switch-label" aria-hidden="true">${escapeHtml(t(lang, 'auto_off'))}</span>
-          ${this._switch('auto_off', 'all', m.autoOffOn, t(lang, 'auto_off'), t(lang, 'auto_off'))}</div>`);
-      }
-      // The forced shut down: apart from the other buttons and less prominent, it does not wait
-      if (shown.force_shutdown) {
-        const busy = this._busy.has('pc:force_shutdown');
-        parts.push(`<div class="force"><button type="button" class="text-btn quiet-danger" data-action="pc"
-          data-pc="force_shutdown" data-key="pc:force_shutdown"${busy ? ' disabled aria-busy="true"' : ''}>
-          ${icon(busy ? 'mdi:loading' : 'mdi:power-plug-off-outline', busy)}
-          <span>${escapeHtml(t(lang, 'pc_force_shutdown'))}</span></button>
-          <p class="hint">${escapeHtml(t(lang, 'force_shutdown_hint'))}</p></div>`);
-      }
-      return parts.join('');
-    }
-
-    _historyBody(m) {
-      const lang = this._lang;
-      const locale = this._locale;
-      if (!m.history.known) return `<p class="hint">${escapeHtml(t(lang, 'history_unknown'))}</p>`;
-      if (!m.history.entries.length) return `<p class="hint">${escapeHtml(t(lang, 'history_empty'))}</p>`;
-      const kinds = { installed: 'history_installed', updated: 'history_updated', removed: 'history_removed' };
-      const sources = { ha: 'history_by_ha', steam: 'history_by_steam' };
-      const rows = m.history.entries.map((entry) => {
-        const name = entry.name || (entry.appid ? gameName(lang, m.names, entry.appid) : '');
-        const meta = [];
-        meta.push(`<span>${escapeHtml(kinds[entry.kind] ? t(lang, kinds[entry.kind]) : entry.kind)}</span>`);
-        const time = formatSince(entry.time, locale);
-        if (time) meta.push(`<span>${escapeHtml(time)}</span>`);
-        if (sources[entry.source]) meta.push(`<span class="badge">${escapeHtml(t(lang, sources[entry.source]))}</span>`);
-        if (entry.kind === 'updated' && entry.oldBuild && entry.newBuild && entry.oldBuild !== entry.newBuild) {
-          meta.push(`<span>${escapeHtml(t(lang, 'history_build', { old: entry.oldBuild, new: entry.newBuild }))}</span>`);
-        }
-        return `<li class="row"><div class="info"><div class="name">${escapeHtml(name)}</div>
-          <div class="meta">${meta.join('')}</div></div></li>`;
-      });
-      return `<ul>${rows.join('')}</ul>`;
-    }
-
-    _checkButton(m) {
-      const busy = m.checkRunning || this._busy.has('check');
-      const label = t(this._lang, busy ? 'action_checking' : 'action_check');
-      return this._textButton('check', label, 'mdi:refresh', busy);
-    }
-
-    _canAct(m) {
-      return m.pcOn || this._config.actions_when_pc_off;
-    }
-
-    _updatesBody(m) {
-      const lang = this._lang;
-      const locale = this._locale;
-      const openable = m.updates.filter((g) => !m.open.has(g.appid));
-      const toolbar = [];
-      if (openable.length && this._canAct(m)) {
-        toolbar.push(this._textButton('install_all', t(lang, 'action_install_all'), 'mdi:download-multiple',
-          this._busy.has('install_all'), 'primary'));
-      }
-      toolbar.push(this._checkButton(m));
-      const rows = m.updates.map((game) => {
-        const name = game.name || gameName(lang, m.names, game.appid);
-        const actions = rowActions({
-          list: 'updates', game, playing: m.playing, pcOn: m.pcOn,
-          actionsWhenPcOff: this._config.actions_when_pc_off, open: m.open,
-        });
-        const meta = [];
-        const size = formatSize(game.size_mb, locale);
-        if (size) meta.push(`<span>${escapeHtml(size)}</span>`);
-        if (game.auto) meta.push(`<span class="badge" title="${escapeHtml(t(lang, 'auto_update'))}">${escapeHtml(t(lang, 'badge_auto'))}</span>`);
-        if (m.open.has(game.appid)) meta.push(`<span class="badge">${escapeHtml(t(lang, 'badge_queued'))}</span>`);
-        const button = actions.update
-          ? this._iconButton('update', game.appid, name, 'action_update', 'mdi:update')
-          : '';
-        return `<li class="row"><div class="info"><div class="name">${escapeHtml(name)}</div>
-          <div class="meta">${meta.join('')}</div></div><div class="controls">${button}</div></li>`;
-      });
-      return `<div class="toolbar">${toolbar.join('')}</div><ul>${rows.join('')}</ul>`;
-    }
-
-    _installedBody(m) {
-      const lang = this._lang;
-      const locale = this._locale;
-      if (!m.library) return `<p class="hint">${escapeHtml(t(lang, 'agent_never'))}</p>`;
-      if (!m.library.length) return `<p class="hint">${escapeHtml(t(lang, 'no_games'))}</p>`;
-      const rows = m.library.map((game) => {
-        const name = game.name || gameName(lang, m.names, game.appid);
-        const actions = rowActions({
-          list: 'installed', game, playing: m.playing, pcOn: m.pcOn,
-          actionsWhenPcOff: this._config.actions_when_pc_off, open: m.open,
-        });
-        const meta = [];
-        const size = formatSize(game.size_mb, locale);
-        if (size) meta.push(`<span>${escapeHtml(size)}</span>`);
-        if (game.unavailable) {
-          meta.push(`<span>${escapeHtml(t(lang, 'drive_unavailable'))}</span>`);
-        } else {
-          const date = formatDate(game.last_played, locale);
-          meta.push(`<span>${escapeHtml(date ? t(lang, 'last_played', { date }) : t(lang, 'never_played'))}</span>`);
-        }
-        if (game.appid === m.playing) meta.push(`<span class="badge accent">${escapeHtml(t(lang, 'badge_playing'))}</span>`);
-        if (m.open.has(game.appid)) meta.push(`<span class="badge">${escapeHtml(t(lang, 'badge_queued'))}</span>`);
-        const controls = [];
-        if (actions.autoUpdate) {
-          controls.push(this._switch('auto', game.appid, m.autoUpdate.has(game.appid),
-            t(lang, 'auto_update_for', { name }), t(lang, 'auto_update'), `data-name="${escapeHtml(name)}"`));
-        }
-        if (actions.launch) controls.push(this._iconButton('launch', game.appid, name, 'action_launch', 'mdi:play'));
-        if (actions.uninstall) {
-          controls.push(this._iconButton('uninstall', game.appid, name, 'action_uninstall', 'mdi:delete-outline', 'danger')
-            .replace('data-action="uninstall"', `data-action="uninstall" data-size="${escapeHtml(game.size_mb)}"`));
-        }
-        return `<li class="row${game.unavailable ? ' unavailable' : ''}"><div class="info">
-          <div class="name">${escapeHtml(name)}</div><div class="meta">${meta.join('')}</div></div>
-          <div class="controls">${controls.join('')}</div></li>`;
-      });
-      return `<ul>${rows.join('')}</ul>`;
-    }
-
-    _notInstalledBody(m) {
-      const lang = this._lang;
-      if (!m.notInstalled.known) return `<p class="hint">${escapeHtml(t(lang, 'no_api_key'))}</p>`;
-      const toolbar = m.purchasesKnown
-        ? `<div class="toolbar"><span class="switch-label" aria-hidden="true">${escapeHtml(t(lang, 'auto_purchases'))}</span>
-          ${this._switch('purchases', 'all', m.purchasesOn, t(lang, 'auto_purchases'), t(lang, 'auto_purchases'))}</div>`
-        : '';
-      if (!m.notInstalled.games.length) return `${toolbar}<p class="hint">${escapeHtml(t(lang, 'nothing_missing'))}</p>`;
-      const rows = m.notInstalled.games.map((game) => {
-        const name = game.name || gameName(lang, m.names, game.appid);
-        const actions = rowActions({
-          list: 'not_installed', game, playing: m.playing, pcOn: m.pcOn,
-          actionsWhenPcOff: this._config.actions_when_pc_off, open: m.open,
-        });
-        const meta = [];
-        if (game.new) meta.push(`<span class="badge accent">${escapeHtml(t(lang, 'badge_new'))}</span>`);
-        if (m.open.has(game.appid)) meta.push(`<span class="badge">${escapeHtml(t(lang, 'badge_queued'))}</span>`);
-        const button = actions.install
-          ? this._iconButton('install', game.appid, name, 'action_install', 'mdi:download')
-          : '';
-        return `<li class="row"><div class="info"><div class="name">${escapeHtml(name)}</div>
-          ${meta.length ? `<div class="meta">${meta.join('')}</div>` : ''}</div>
-          <div class="controls">${button}</div></li>`;
-      });
-      return `${toolbar}<ul>${rows.join('')}</ul>`;
-    }
-
-    _freeBody(m) {
-      const lang = this._lang;
-      const locale = this._locale;
-      // The agent's free space sensor expires while the PC is off and loses its libraries then
-      if (!m.free) return `<p class="hint">${escapeHtml(t(lang, m.pcOn ? 'free_unknown' : 'free_pc_off'))}</p>`;
-      if (!m.free.libraries.length) {
-        return `<div class="line">${escapeHtml(t(lang, 'free_most', { free: formatGb(m.free.free, locale) }))}</div>`;
-      }
-      return m.free.libraries.map((lib) => {
-        const hasTotal = Number.isFinite(lib.total_gb) && lib.total_gb > 0 && Number.isFinite(lib.free_gb);
-        const used = hasTotal ? Math.max(0, Math.min(100, Math.round(100 - (lib.free_gb / lib.total_gb) * 100))) : 0;
-        const text = hasTotal
-          ? t(lang, 'free_of', { free: formatGb(lib.free_gb, locale), total: formatGb(lib.total_gb, locale) })
-          : t(lang, 'free_most', { free: formatGb(lib.free_gb, locale) });
-        return `<div class="library"><div class="line">${escapeHtml(lib.label)}</div>
-          ${hasTotal ? `<div class="bar" aria-hidden="true"><span style="width:${used}%"></span></div>` : ''}
-          <div class="meta"${lib.path && lib.path !== lib.label ? ` title="${escapeHtml(lib.path)}"` : ''}>${escapeHtml(text)}</div></div>`;
-      }).join('');
-    }
-
     // The message box is a live region: messages are added and removed one by one, so a screen
     // reader announces only the new one instead of reading all remaining messages again.
     _renderMessages() {
-      const lang = this._lang;
+      if (!this._built) return;
       const box = this.shadowRoot.querySelector('.messages');
       const ids = new Set(this._messages.map((msg) => String(msg.id)));
       for (const el of [...box.children]) if (!ids.has(el.dataset.id)) el.remove();
       const shown = new Set([...box.children].map((el) => el.dataset.id));
+      const view = this._view();
       for (const msg of this._messages) {
         if (shown.has(String(msg.id))) continue;
-        box.insertAdjacentHTML('beforeend', `<div class="message ${msg.type}" data-id="${msg.id}">
-        <span class="text">${escapeHtml(msg.text)}</span>
-        <button type="button" class="icon-btn" data-action="dismiss" data-id="${msg.id}" data-key="dismiss:${msg.id}"
-          aria-label="${escapeHtml(t(lang, 'action_dismiss'))}" title="${escapeHtml(t(lang, 'action_dismiss'))}">
-          ${icon('mdi:close')}</button></div>`);
+        box.insertAdjacentHTML('beforeend', this._renderer.message(view, msg));
       }
     }
 
@@ -1800,6 +2249,26 @@ function defineElements() {
 
     // --- actions -------------------------------------------------------------------------
 
+    /** Shows a tab and remembers it in this browser; focus moves along when asked (arrow keys). */
+    _selectTab(tab, focus) {
+      this._tab = tab;
+      storeTab(tab);
+      this._renderBody();
+      if (focus) {
+        const button = this.shadowRoot.querySelector(`[data-key="tab:${tab}"]`);
+        if (button) button.focus();
+      }
+    }
+
+    _onKeydown(ev) {
+      const target = ev.target && ev.target.closest ? ev.target.closest('[data-action="tab"]') : null;
+      if (!target || !this._model) return;
+      const next = nextTab(cardTabs(this._config, this._model), target.dataset.tab, ev.key);
+      if (!next) return;
+      ev.preventDefault();
+      this._selectTab(next, true);
+    }
+
     _onClick(ev) {
       const target = ev.target && ev.target.closest ? ev.target.closest('[data-action], [data-dialog]') : null;
       if (!target || target.disabled) return;
@@ -1810,13 +2279,9 @@ function defineElements() {
       const { action, appid, name } = target.dataset;
       const m = this._model;
       switch (action) {
-        case 'toggle': {
-          const section = target.dataset.section;
-          this._stored = { ...this._stored, [section]: !isCollapsed(section, this._config, this._stored) };
-          storeCollapse(this._stored);
-          this._renderBody();
+        case 'tab':
+          this._selectTab(target.dataset.tab, false);
           break;
-        }
         case 'dismiss':
           this._dropMessage(Number(target.dataset.id));
           break;
@@ -1866,45 +2331,11 @@ function defineElements() {
     }
 
     _openDialog(request) {
-      const lang = this._lang;
       const root = this.shadowRoot;
       const dialog = root.querySelector('dialog');
       this._confirm = request; // the app ID and name of the row tapped, whatever the list does next
-      const image = root.querySelector('.dialog-body img');
-      const warning = root.querySelector('#dialog-warning');
-      const ok = root.querySelector('[data-dialog="ok"]');
-      const pc = pcDialogAction(request.action);
-      if (pc) {
-        image.hidden = true;
-        image.removeAttribute('src');
-        const texts = pcConfirm(lang, pc, this._model || {});
-        root.querySelector('#dialog-title').textContent = texts.title;
-        root.querySelector('#dialog-text').textContent = texts.text;
-        warning.textContent = texts.warnings.join(' ');
-        warning.hidden = !texts.warnings.length;
-        ok.textContent = texts.ok;
-        ok.classList.add('danger');
-        ok.classList.remove('primary');
-      } else {
-        warning.hidden = true;
-        warning.textContent = '';
-        image.hidden = !this._config.show_images;
-        if (this._config.show_images) image.src = pictureUrl(request.appid);
-        else image.removeAttribute('src');
-        const uninstall = request.action === 'uninstall';
-        root.querySelector('#dialog-title').textContent = t(lang, uninstall ? 'confirm_uninstall_title' : 'confirm_install_title', { name: request.name });
-        const size = formatSize(request.size, this._locale);
-        let text = uninstall
-          ? (size ? t(lang, 'confirm_uninstall_text', { size }) : t(lang, 'confirm_uninstall_text_nosize'))
-          : t(lang, 'confirm_install_text');
-        if (this._model && !this._model.pcOn) text += ` ${t(lang, 'confirm_pc_off')}`;
-        root.querySelector('#dialog-text').textContent = text;
-        ok.textContent = t(lang, uninstall ? 'action_uninstall' : 'action_install');
-        ok.classList.toggle('danger', uninstall);
-        ok.classList.toggle('primary', !uninstall);
-      }
-      const cancel = root.querySelector('[data-dialog="cancel"]');
-      cancel.textContent = t(lang, 'cancel');
+      const content = confirmContent(this._lang, request, this._model, this._config, this._locale);
+      dialog.innerHTML = this._renderer.dialog(this._view(), content);
       if (typeof dialog.showModal === 'function') {
         // A dialog left open without being modal (its card was detached meanwhile) is reopened modal
         if (dialog.open) dialog.close();
@@ -1913,7 +2344,8 @@ function defineElements() {
         dialog.classList.add('fallback');
         dialog.setAttribute('open', '');
       }
-      cancel.focus();
+      const cancel = dialog.querySelector('[data-dialog="cancel"]');
+      if (cancel) cancel.focus();
     }
 
     /** Closes an open confirm dialog without running its action. */
@@ -2054,8 +2486,8 @@ function defineElements() {
     }
   }
 
-  // The editor: title, game images and actions while the PC is off. sections and collapsed stay
-  // YAML options. Uses ha-form when the frontend has it, plain inputs otherwise.
+  // The editor: title, game images and actions while the PC is off. sections stays a YAML option
+  // (collapsed is deprecated and ignored). Uses ha-form when the frontend has it, plain inputs otherwise.
   const EDITOR_FIELDS = ['title', 'show_images', 'actions_when_pc_off'];
 
   class SteamEngineCardEditor extends HTMLElement {

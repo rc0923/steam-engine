@@ -64,9 +64,9 @@ games, and installs, updates, starts and uninstalls the game of the row you tap.
   *Install* and the switch for new purchases, and free space. Every game button calls the integration's action with the app ID of
   its row, so a list that changes in between can no longer hit the game next to it; uninstall and
   install ask first with the game's name, and the card says with the game's name when a job was
-  started, queued, rejected (with the reason) or done. Options `title`, `sections`, `collapsed`,
-  `show_images` and `actions_when_pc_off` (show the buttons while the PC is off, a tap switches it
-  on; on by default), the first, fourth and fifth also in the card editor. English and German. The
+  started, queued, rejected (with the reason) or done. Options `title`, `sections`, `show_images`
+  and `actions_when_pc_off` (show the buttons while the PC is off, a tap switches it on; on by
+  default), all but `sections` also in the card editor. English and German. The
   integration serves the card itself and loads it into the frontend (no resource entry, no HACS
   frontend repository); `frontend` and `http` are new dependencies in `manifest.json`. The card finds
   its entities with `steam_engine/entities`, so renamed entities work. No new entities.
@@ -76,10 +76,19 @@ games, and installs, updates, starts and uninstalls the game of the row you tap.
   game runs; it asks first and names the game) and, set apart, *Shut down anyway*: it presses the
   agent's shut down button, so the PC shuts down even while Steam downloads, a job runs, a plugin
   needs it or a game runs; its confirmation lists which of these apply right now. New section
-  *Update history* (`history`, collapsed by default) with the last 10 entries of the agent's
+  *Update history* (`history`) with the last 10 entries of the agent's
   history, newest first. `steam_engine/entities` names the agent's new close games button
   (`close_games_button`); the card shows that button only once the PC side is on 0.5.0 (see
   *Changes (PC side)*).
+- The card looks like Home Assistant's own tile cards instead of a column of fold-out sections:
+  round coloured icons for the state of each game, status chips (PC, download, updates, free space),
+  the running game with its header image, the job as a tile with a progress bar, and the PC area
+  with tinted buttons and small status tiles; both are always shown at the top. The lists (updates,
+  installed, history, owned, free space) are tabs below, in the order of `sections`; the tab you
+  pick is remembered in the browser, the updates tab only shows while there are updates. Colours,
+  radii and fonts come from the theme, so light, dark and own themes fit. The option `collapsed` is
+  deprecated: it is still accepted and ignored. Inside, the card is split into a logic part and a
+  render part, so another look can be added later without touching the logic.
 - Settings: emptied text fields (Steam Web API key, Steam ID, the two links) are saved empty; before,
   the old value came back, so owned games could not be switched off again.
 - Settings: the notify service may be entered with or without "notify." in front; a changed one

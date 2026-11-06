@@ -66,14 +66,12 @@ test('sizes and dates are written as the locale does', () => {
 test('the configuration gets its defaults and refuses unknown sections', () => {
   const config = card.normalizeConfig({ type: 'custom:steam-engine-card' });
   assert.deepEqual(config.sections, ['status', 'pc', 'updates', 'installed', 'history', 'not_installed', 'free_space']);
-  assert.deepEqual(config.collapsed, ['pc', 'updates', 'installed', 'history', 'not_installed', 'free_space']);
   assert.equal(config.show_images, true);
   assert.equal(config.actions_when_pc_off, true);
   assert.equal(config.title, '');
 
   const own = card.normalizeConfig({ sections: ['installed', 'status', 'installed'], collapsed: [], show_images: false, actions_when_pc_off: false, title: 'Steam' });
   assert.deepEqual(own.sections, ['installed', 'status']);
-  assert.deepEqual(own.collapsed, []);
   assert.equal(own.show_images, false);
   assert.equal(own.actions_when_pc_off, false);
   assert.equal(own.title, 'Steam');
@@ -84,14 +82,67 @@ test('the configuration gets its defaults and refuses unknown sections', () => {
   assert.throws(() => card.normalizeConfig(null));
 });
 
-test('the collapse state of the browser wins over the configuration', () => {
-  const config = card.normalizeConfig({});
-  assert.equal(card.isCollapsed('status', config, {}), false);
-  assert.equal(card.isCollapsed('installed', config, {}), true);
-  assert.equal(card.isCollapsed('installed', config, { installed: false }), false);
-  assert.equal(card.isCollapsed('status', config, { status: true }), true);
-  assert.equal(card.isCollapsed('pc', config, {}), true);
-  assert.equal(card.isCollapsed('history', config, {}), true);
+test('collapsed is deprecated: accepted whatever it holds, and ignored', () => {
+  assert.doesNotThrow(() => card.normalizeConfig({ collapsed: ['nonsense'] }));
+  assert.doesNotThrow(() => card.normalizeConfig({ collapsed: 'pc' }));
+  assert.deepEqual(card.normalizeConfig({ collapsed: ['installed'] }).sections, card.SECTIONS);
+  assert.equal('isCollapsed' in card, false);
+});
+
+const tabModel = (updates = 2) => ({
+  updates: Array.from({ length: updates }, (_, i) => ({ appid: String(i + 1), name: `G${i}` })),
+  library: [{ appid: '1' }, { appid: '2' }, { appid: '3' }],
+  notInstalled: { known: true, games: [{ appid: '9' }] },
+});
+
+test('status and PC are the top area, the lists are tabs in the order of sections', () => {
+  const all = card.normalizeConfig({});
+  assert.deepEqual(card.topSections(all), ['status', 'pc']);
+  assert.deepEqual(card.cardTabs(all, tabModel()), ['updates', 'installed', 'history', 'not_installed', 'free_space']);
+  // Updates only while there are any; Check for updates is then in the status area
+  assert.deepEqual(card.cardTabs(all, tabModel(0)), ['installed', 'history', 'not_installed', 'free_space']);
+  assert.equal(card.checkInStatus(all, tabModel(0)), true);
+  assert.equal(card.checkInStatus(all, tabModel(2)), false);
+  const own = card.normalizeConfig({ sections: ['history', 'pc', 'installed'] });
+  assert.deepEqual(card.topSections(own), ['pc']);
+  assert.deepEqual(card.cardTabs(own, tabModel()), ['history', 'installed']);
+  assert.equal(card.checkInStatus(own, tabModel()), true);
+  assert.deepEqual(card.cardTabs(card.normalizeConfig({ sections: ['status'] }), tabModel()), []);
+  assert.deepEqual(card.cardTabs(all, null), ['installed', 'history', 'not_installed', 'free_space']);
+});
+
+test('the remembered tab is used while it is shown, otherwise the first', () => {
+  const tabs = ['updates', 'installed', 'history'];
+  assert.equal(card.selectedTab(tabs, 'history'), 'history');
+  assert.equal(card.selectedTab(tabs, ''), 'updates');
+  assert.equal(card.selectedTab(tabs, 'free_space'), 'updates');
+  assert.equal(card.selectedTab(['installed'], 'updates'), 'installed');
+  assert.equal(card.selectedTab([], 'updates'), '');
+});
+
+test('arrow keys, Home and End move between the tabs', () => {
+  const tabs = ['updates', 'installed', 'history'];
+  assert.equal(card.nextTab(tabs, 'updates', 'ArrowRight'), 'installed');
+  assert.equal(card.nextTab(tabs, 'history', 'ArrowRight'), 'updates');
+  assert.equal(card.nextTab(tabs, 'updates', 'ArrowLeft'), 'history');
+  assert.equal(card.nextTab(tabs, 'installed', 'ArrowDown'), 'history');
+  assert.equal(card.nextTab(tabs, 'installed', 'ArrowUp'), 'updates');
+  assert.equal(card.nextTab(tabs, 'installed', 'Home'), 'updates');
+  assert.equal(card.nextTab(tabs, 'installed', 'End'), 'history');
+  assert.equal(card.nextTab(tabs, 'installed', 'Enter'), '');
+  assert.equal(card.nextTab([], 'installed', 'ArrowRight'), '');
+});
+
+test('the tabs count updates, installed and owned games', () => {
+  const m = tabModel();
+  assert.equal(card.tabCount('updates', m), '2');
+  assert.equal(card.tabCount('installed', m), '3');
+  assert.equal(card.tabCount('not_installed', m), '1');
+  assert.equal(card.tabCount('history', m), '');
+  assert.equal(card.tabCount('free_space', m), '');
+  assert.equal(card.tabCount('installed', { ...m, library: null }), '');
+  assert.equal(card.tabCount('not_installed', { ...m, notInstalled: { known: false, games: [] } }), '');
+  assert.equal(card.tabCount('updates', null), '');
 });
 
 test('the library is sorted by name and skips entries without a numeric app ID', () => {
@@ -620,4 +671,91 @@ test('HTML is escaped and image URLs are built from the app ID', () => {
   assert.equal(card.escapeHtml('<a href="x">&\'</a>'), '&lt;a href=&quot;x&quot;&gt;&amp;&#39;&lt;/a&gt;');
   assert.equal(card.escapeHtml(undefined), '');
   assert.equal(card.pictureUrl('440'), 'https://cdn.cloudflare.steamstatic.com/steam/apps/440/header.jpg');
+});
+
+test('the status lines carry a key and mark what keeps the PC on', () => {
+  const m = {
+    agentOnline: true, steamRunning: true, steamBusy: false, jobRunning: false, steamDownloading: false,
+    lastInput: '', network: null, safe: false, offAt: '', pluginBusy: true, pluginBusyBy: ['Backup'],
+  };
+  const items = card.pcFactItems('en', m, 'en');
+  assert.deepEqual(items.map((f) => f.key), ['steam', 'steam_busy', 'safe', 'plugin']);
+  assert.deepEqual(items.map((f) => f.warn), [false, false, true, true]);
+  assert.deepEqual(card.pcFacts('en', m, 'en'), items.map((f) => [f.label, f.value]));
+  assert.equal(card.pcFactItems('en', { ...m, safe: true, pluginBusy: false }, 'en').some((f) => f.warn), false);
+});
+
+const chipModel = (extra = {}) => ({
+  pcOn: true, updates: [{ appid: '1' }, { appid: '2' }], steamDownloading: false,
+  job: { appid: '', percent: 0 }, free: { free: 412.4, libraries: [] }, ...extra,
+});
+
+test('the status chips: PC, download, updates and free space', () => {
+  const chips = card.statusChips('en', chipModel({ job: { appid: '7', percent: 63 } }), 'en');
+  assert.deepEqual(chips.map((c) => [c.key, c.tone, c.text]), [
+    ['pc', 'green', 'PC on'],
+    ['download', 'blue', 'Downloading 63 %'],
+    ['updates', 'blue', '2 updates'],
+    ['free', 'neutral', '412 GB free'],
+  ]);
+  const idle = card.statusChips('de', chipModel({ pcOn: false, updates: [], free: null }), 'de');
+  assert.deepEqual(idle.map((c) => [c.key, c.tone, c.text]), [
+    ['pc', 'neutral', 'PC aus'],
+    ['updates', 'green', 'alles aktuell'],
+  ]);
+  const steam = card.statusChips('en', chipModel({ steamDownloading: true }), 'en');
+  assert.equal(steam[1].text, 'Steam downloading');
+});
+
+const rowModel = {
+  playing: '1',
+  updates: [{ appid: '4' }],
+  job: { active: true, appid: '2', percent: 63 },
+  open: new Set(['2', '3']),
+};
+
+test('a row shows the state of its game with colour, icon and tags', () => {
+  const keys = (r) => r.tags.map((x) => x.key);
+  const playing = card.rowState('installed', { appid: '1' }, rowModel);
+  assert.equal(playing.tone, 'green');
+  assert.deepEqual(keys(playing), ['badge_playing']);
+  const running = card.rowState('installed', { appid: '2' }, rowModel);
+  assert.equal(running.tone, 'blue');
+  assert.deepEqual(running.tags, [{ key: 'tag_downloading', tone: 'blue', vars: undefined }]);
+  const queued = card.rowState('installed', { appid: '3' }, rowModel);
+  assert.equal(queued.icon, 'mdi:tray-full');
+  assert.deepEqual(keys(queued), ['badge_queued']);
+  const update = card.rowState('installed', { appid: '4' }, rowModel);
+  assert.equal(update.tone, 'amber');
+  assert.deepEqual(keys(update), ['tag_update']);
+  const plain = card.rowState('installed', { appid: '5' }, rowModel);
+  assert.equal(plain.tone, 'neutral');
+  assert.deepEqual(plain.tags, []);
+  const missing = card.rowState('installed', { appid: '1', unavailable: true }, rowModel);
+  assert.deepEqual([missing.tone, missing.tags.length], ['neutral', 0]);
+
+  const auto = card.rowState('updates', { appid: '4', auto: true }, rowModel);
+  assert.equal(auto.tone, 'amber');
+  assert.deepEqual(keys(auto), ['badge_auto']);
+  assert.deepEqual(keys(card.rowState('updates', { appid: '3' }, rowModel)), ['badge_queued']);
+
+  const fresh = card.rowState('not_installed', { appid: '8', new: true }, rowModel);
+  assert.deepEqual([fresh.tone, keys(fresh)], ['blue', ['badge_new']]);
+  assert.equal(card.rowState('not_installed', { appid: '9' }, rowModel).tone, 'neutral');
+});
+
+test('the confirmations: game picture, colours and the PC switched on for it', () => {
+  const config = card.normalizeConfig({});
+  const off = card.confirmContent('en', { action: 'uninstall', appid: '648800', name: 'Raft', size: 10035 }, { pcOn: false }, config, 'en');
+  assert.equal(off.title, 'Uninstall Raft?');
+  assert.equal(off.text, 'The game files (9.8 GB) will be deleted from the PC. The PC is switched on for it.');
+  assert.deepEqual([off.tone, off.okTone, off.ok, off.cancel], ['red', 'danger', 'Uninstall', 'Cancel']);
+  assert.equal(off.image, card.pictureUrl('648800'));
+  const install = card.confirmContent('de', { action: 'install', appid: '1', name: 'Hades' }, { pcOn: true },
+    card.normalizeConfig({ show_images: false }), 'de');
+  assert.deepEqual([install.title, install.tone, install.okTone, install.image], ['Hades installieren?', 'blue', 'fill', '']);
+  assert.equal(install.text, card.t('de', 'confirm_install_text'));
+  const pc = card.confirmContent('en', { action: 'pc_restart' }, { gameRunning: true, steamBusy: false }, config, 'en');
+  assert.deepEqual([pc.title, pc.ok, pc.tone, pc.image, pc.icon], ['Restart the PC?', 'Restart', 'red', '', card.PC_ICONS.restart]);
+  assert.deepEqual(pc.warnings, ['A game is running and will be closed.']);
 });

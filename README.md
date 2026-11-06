@@ -271,30 +271,36 @@ The MQTT details are in [PROTOCOL.md](PROTOCOL.md).
 ## Dashboard card
 
 The integration brings a card for the dashboard, **Steam Engine** (`custom:steam-engine-card`). It
-shows, from top to bottom:
+looks like Home Assistant's own tile cards: round coloured icons, chips and pill buttons, with
+colour only for state (green running or on, blue a job or something to do, amber attention, red
+danger). From top to bottom:
 
-- **Status**: the game running on the PC (name, picture, since when), the Steam job (game,
-  percent, phase, queue), whether the PC is on and how many updates there are, and *Check for
-  updates* (in the updates section while that one is shown).
-- **PC**: whether the PC is on and the agent online, and buttons to switch the PC on, shut it down,
-  restart and lock it and to close the running games (see *PC buttons* below). Below them a short
-  status list: Steam running, Steam busy (job running or downloading), last input at the PC (e.g.
-  "5 minutes ago"), network throughput, safe to shut down, the planned auto off time while one is
-  set, and a plugin that keeps the PC busy; a line whose sensor has no value (e.g. while the agent
-  is offline) is left out. Then the switch *Auto off when idle* (`switch.steam_engine_auto_off`) and,
-  set apart at the bottom, *Shut down anyway*.
-- **Updates** (only while there are any): each game with its size and an *Update* button, a mark
-  for games with automatic updates, and *Install all* at the top.
-- **Installed**: all installed games sorted by name, with size, last played, a switch for
-  automatic updates, *Start* and *Uninstall*. The running game has no *Start* and *Uninstall*; a
-  game on a drive that is not there is greyed out without buttons.
-- **Update history** (`history`): the last 10 installs, updates and uninstalls the PC recorded,
-  newest first, each with the date and time, whether Steam Engine or the Steam client did it, and
-  the build change of an update.
-- **Owned, not installed**: each game with *Install*, and the switch *Install new purchases
-  automatically* at the top. Without a Steam Web API key and Steam ID it shows a hint to the
-  settings instead.
-- **Free space**: free space of each Steam library on the PC.
+- **Status** (always shown): the game running on the PC with its header image and since when (a
+  compact tile instead when `show_images` is off), chips for PC on or off, a download running (with
+  percent), the number of updates and the free space, and the Steam job as a tile with game,
+  percent, progress bar, phase and the queue. *Check for updates* is here while the *Updates* tab is
+  not shown.
+- **PC** (always shown): PC on or off and the agent online or offline, buttons to switch the PC on,
+  shut it down, restart and lock it and to close the running games (see *PC buttons* below), a
+  short status list as small tiles (Steam running, Steam busy, last input at the PC, network
+  throughput, safe to shut down, the planned auto off time while one is set, a plugin that keeps the
+  PC busy; a line whose sensor has no value is left out, what keeps the PC on is marked), the switch
+  *Auto off when idle* (`switch.steam_engine_auto_off`) and, set apart at the bottom, *Shut down
+  anyway*.
+- **Tabs** for the lists below; the tab you pick is remembered in this browser:
+  - **Updates** (only while there are any, with their number): each game with its size and an
+    *Update* button, a mark for games with automatic updates, *Install all* and *Check for updates*.
+  - **Installed**: all installed games sorted by name, with size, last played, a switch for
+    automatic updates, *Start* and *Uninstall*. The icon shows the state: running, in the job (with
+    percent), queued, update available. The running game has no *Start* and *Uninstall*; a game on
+    a drive that is not there is greyed out without buttons.
+  - **History** (`history`): the last 10 installs, updates and uninstalls the PC recorded, newest
+    first, each with date and time, the build change of an update and whether Steam Engine or the
+    Steam client did it.
+  - **Owned** (`not_installed`): each game with *Install*, new purchases marked, and the switch
+    *Install new purchases automatically* at the top. Without a Steam Web API key and Steam ID it
+    shows a hint to the settings instead.
+  - **Space** (`free_space`): free space and use of each Steam library on the PC.
 
 Texts follow the language of your Home Assistant user (English and German), numbers and dates its
 locale. Colours come from the theme, so light and dark themes both work.
@@ -321,24 +327,21 @@ pop-up): add it to the pop-up's cards like any other card.
 | Option | Default | Meaning |
 |---|---|---|
 | `title` | none | Title above the card |
-| `sections` | all, in this order: `status`, `pc`, `updates`, `installed`, `history`, `not_installed`, `free_space` | Which sections the card shows, in which order |
-| `collapsed` | `pc`, `updates`, `installed`, `history`, `not_installed`, `free_space` | Sections that start collapsed (status starts expanded) |
+| `sections` | all, in this order: `status`, `pc`, `updates`, `installed`, `history`, `not_installed`, `free_space` | Which parts the card shows. `status` and `pc` are the top area (in their order here; left out, they are hidden), the others are the tabs, in this order |
+| `collapsed` | – | **Deprecated**: the lists are tabs now. The option is still accepted and ignored, so older cards keep working; remove it when you edit the card |
 | `show_images` | `true` | Header image of the game from the Steam CDN, for the running game and in the confirmations (the lists have no images) |
-| `actions_when_pc_off` | `true` | Show *Start*, *Uninstall*, *Install*, *Update* and *Install all* while the PC is off (see below); the PC section's *Switch the PC on* always shows while the PC is off |
+| `actions_when_pc_off` | `true` | Show *Start*, *Uninstall*, *Install*, *Update* and *Install all* while the PC is off (see below); the PC area's *Switch the PC on* always shows while the PC is off |
 
-The card editor sets `title`, `show_images` and `actions_when_pc_off`; `sections` and `collapsed`
-are set in YAML (*Show code editor*). A section you open or close stays that way in this browser
-(it is remembered there and wins over `collapsed`). An example:
+The card editor sets `title`, `show_images` and `actions_when_pc_off`; `sections` is set in YAML
+(*Show code editor*). An example:
 
 ```yaml
 type: custom:steam-engine-card
 title: Steam
 sections:
   - status
-  - updates
   - installed
-  - not_installed
-collapsed:
+  - updates
   - not_installed
 show_images: true
 actions_when_pc_off: false
@@ -368,7 +371,7 @@ next to it. A button stays locked until the action answers.
 
 ### PC buttons
 
-The PC section shows only the buttons that fit the PC's state:
+The PC area shows only the buttons that fit the PC's state:
 
 | Button | Shown | Does |
 |---|---|---|
