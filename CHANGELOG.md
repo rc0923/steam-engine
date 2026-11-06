@@ -55,9 +55,13 @@ games, and installs, updates, starts and uninstalls the game of the row you tap.
 ### Changes (integration)
 
 - New dashboard card **Steam Engine** (`custom:steam-engine-card`, see *Dashboard card* in the
-  README): status (running game, job, queue, PC on or off), updates with *Install all*, installed
-  games with auto-update switch, *Start* and *Uninstall*, owned games with *Install* and the switch
-  for new purchases, and free space. Every button calls the integration's action with the app ID of
+  README): status (running game, job, queue, PC on or off), a PC section (PC on or off, agent online
+  or offline; switch the PC on while it is off, shut it down, restart and lock it, the first only
+  while it is off and the others only while the agent is online; shut down and restart ask first
+  and warn about a running game, the restart also about a busy Steam; a shut down refused because
+  Steam or a plugin keeps the PC busy shows the reason, and the push still comes), updates with
+  *Install all*, installed games with auto-update switch, *Start* and *Uninstall*, owned games with
+  *Install* and the switch for new purchases, and free space. Every game button calls the integration's action with the app ID of
   its row, so a list that changes in between can no longer hit the game next to it; uninstall and
   install ask first with the game's name, and the card says with the game's name when a job was
   started, queued, rejected (with the reason) or done. Options `title`, `sections`, `collapsed`,
@@ -133,8 +137,9 @@ games, and installs, updates, starts and uninstalls the game of the row you tap.
   settings and the owned games use the same request now.
 - The settings page no longer says "You can change them later under Configure" while you are there.
 - New WebSocket command `steam_engine/entities` for dashboard cards: the current entity IDs of the
-  integration's entities (by the key of their unique ID) and of the agent's, so a card keeps working
-  after entities were renamed.
+  integration's entities (by the key of their unique ID) and of the agent's (including its free
+  space sensor and its restart and lock buttons as `library_free`, `restart_button` and
+  `lock_button`), so a card keeps working after entities were renamed.
 - The workflow *Release package* runs all checks of *Validate* first and packs only if they pass;
   *Validate* also compares `strings.json` with `translations/en.json` and the keys and placeholders of
   `translations/de.json`, and checks the dashboard card with Node (`node --check` and the tests in

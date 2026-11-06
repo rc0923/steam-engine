@@ -245,8 +245,8 @@ Entity IDs can be renamed. A custom card or script that needs the current ones g
 WebSocket command `steam_engine/entities`: `{"entities": {"<key>": "<entity ID>"}, "agent": {...}}`,
 the keys being those of the unique IDs (`pc`, `updates`, `not_installed`, `download_progress`,
 `current_game`, ...) and, for the agent, `library`, `install_status`, `history`, `agent_online`,
-`steam_downloading`, `steam_running`, `game_running`, `last_input`, `network`, `shutdown_button` and
-`library_free`.
+`steam_downloading`, `steam_running`, `game_running`, `last_input`, `network`, `shutdown_button`,
+`library_free`, `restart_button` and `lock_button`.
 
 From the agent on the PC (device "Steam PC"; these are the entity IDs of a new install, entities
 that already exist keep theirs):
@@ -275,6 +275,8 @@ shows, from top to bottom:
 - **Status**: the game running on the PC (name, picture, since when), the Steam job (game,
   percent, phase, queue), whether the PC is on and how many updates there are, and *Check for
   updates* (in the updates section while that one is shown).
+- **PC**: whether the PC is on and the agent online, and buttons to switch the PC on, shut it down,
+  restart and lock it (see *PC buttons* below).
 - **Updates** (only while there are any): each game with its size and an *Update* button, a mark
   for games with automatic updates, and *Install all* at the top.
 - **Installed**: all installed games sorted by name, with size, last played, a switch for
@@ -310,10 +312,10 @@ pop-up): add it to the pop-up's cards like any other card.
 | Option | Default | Meaning |
 |---|---|---|
 | `title` | none | Title above the card |
-| `sections` | all, in this order: `status`, `updates`, `installed`, `not_installed`, `free_space` | Which sections the card shows, in which order |
-| `collapsed` | `updates`, `installed`, `not_installed`, `free_space` | Sections that start collapsed (status starts expanded) |
+| `sections` | all, in this order: `status`, `pc`, `updates`, `installed`, `not_installed`, `free_space` | Which sections the card shows, in which order |
+| `collapsed` | `pc`, `updates`, `installed`, `not_installed`, `free_space` | Sections that start collapsed (status starts expanded) |
 | `show_images` | `true` | Header image of the game from the Steam CDN, for the running game and in the confirmations (the lists have no images) |
-| `actions_when_pc_off` | `true` | Show *Start*, *Uninstall*, *Install*, *Update* and *Install all* while the PC is off (see below) |
+| `actions_when_pc_off` | `true` | Show *Start*, *Uninstall*, *Install*, *Update* and *Install all* while the PC is off (see below); the PC section's *Switch the PC on* always shows while the PC is off |
 
 The card editor sets `title`, `show_images` and `actions_when_pc_off`; `sections` and `collapsed`
 are set in YAML (*Show code editor*). A section you open or close stays that way in this browser
@@ -335,7 +337,7 @@ actions_when_pc_off: false
 
 ### Actions
 
-Every button carries the app ID of the game in its row and calls the integration's action
+Every game button carries the app ID of the game in its row and calls the integration's action
 (`steam_engine.install`, `uninstall`, `launch`, `set_auto_update`, `check_updates`) for exactly that
 game, so a list that changes in between (e.g. right after another uninstall) cannot hit the game
 next to it. A button stays locked until the action answers.
@@ -354,6 +356,22 @@ next to it. A button stays locked until the action answers.
   …" meanwhile, and the button stays locked until the action answers, which can take a few minutes
   while the PC starts. With `false` these buttons are hidden while the PC is off; the lists, the auto-update
   switches, *Install new purchases automatically* and *Check for updates* stay.
+
+### PC buttons
+
+The PC section shows only the buttons that fit the PC's state:
+
+| Button | Shown | Does |
+|---|---|---|
+| *Switch the PC on* | PC off | `switch.turn_on` on the integration's PC switch (wakes the PC with the wake entity of the settings). No question. |
+| *Shut down the PC* | agent online | `switch.turn_off` on the PC switch, after a confirmation. While Steam downloads or runs a job, or a plugin keeps the PC busy, the PC stays on: the card shows the reason and the integration sends a push. |
+| *Restart the PC* | agent online | Presses the agent's restart button, after a confirmation. |
+| *Lock the PC* | agent online | Presses the agent's lock button. No question. |
+
+The confirmations warn when a game is running (it is closed), and for a restart also when Steam is
+downloading or running a job (the restart interrupts it; Steam resumes the download later). The card
+says whether the PC took the command. The restart and lock buttons come from
+`steam_engine/entities`; with an older integration that does not name them they are not shown.
 
 ### Renamed entities
 

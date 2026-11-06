@@ -65,8 +65,8 @@ test('sizes and dates are written as the locale does', () => {
 
 test('the configuration gets its defaults and refuses unknown sections', () => {
   const config = card.normalizeConfig({ type: 'custom:steam-engine-card' });
-  assert.deepEqual(config.sections, ['status', 'updates', 'installed', 'not_installed', 'free_space']);
-  assert.deepEqual(config.collapsed, ['updates', 'installed', 'not_installed', 'free_space']);
+  assert.deepEqual(config.sections, ['status', 'pc', 'updates', 'installed', 'not_installed', 'free_space']);
+  assert.deepEqual(config.collapsed, ['pc', 'updates', 'installed', 'not_installed', 'free_space']);
   assert.equal(config.show_images, true);
   assert.equal(config.actions_when_pc_off, true);
   assert.equal(config.title, '');
@@ -89,6 +89,7 @@ test('the collapse state of the browser wins over the configuration', () => {
   assert.equal(card.isCollapsed('installed', config, {}), true);
   assert.equal(card.isCollapsed('installed', config, { installed: false }), false);
   assert.equal(card.isCollapsed('status', config, { status: true }), true);
+  assert.equal(card.isCollapsed('pc', config, {}), true);
 });
 
 test('the library is sorted by name and skips entries without a numeric app ID', () => {
@@ -197,6 +198,40 @@ test('the model reads the entity IDs given by steam_engine/entities', () => {
   assert.equal(card.gameName('en', model.names, '1'), 'One');
   assert.equal(card.gameName('de', model.names, '77'), 'Spiel 77');
 
+  // PC section: the agent's buttons and the busy states
+  assert.equal(model.pcEntity, 'switch.my_pc');
+  assert.equal(model.restartEntity, '');
+  assert.equal(model.agentOnline, false);
+  assert.equal(model.gameRunning, true);
+  assert.equal(model.steamBusy, false);
+  const withAgent = card.buildModel({
+    ...states,
+    'sensor.c': state('unknown', {}),
+    'binary_sensor.online': state('on'),
+    'binary_sensor.dl': state('on'),
+    'binary_sensor.game': state('off'),
+    'button.r': state('unknown'),
+    'button.l': state('2026-01-01T00:00:00+00:00'),
+  }, {
+    entities: { ...ids.entities, steam_busy: 'binary_sensor.busy' },
+    agent: {
+      ...ids.agent, agent_online: 'binary_sensor.online', steam_downloading: 'binary_sensor.dl',
+      game_running: 'binary_sensor.game', restart_button: 'button.r', lock_button: 'button.l',
+    },
+  });
+  assert.equal(withAgent.agentOnline, true);
+  assert.equal(withAgent.steamBusy, true);
+  assert.equal(withAgent.gameRunning, false);
+  assert.equal(withAgent.restartEntity, 'button.r');
+  assert.equal(withAgent.lockEntity, 'button.l');
+  // A button that is missing or unavailable (agent offline) counts as unknown: pressing it does nothing
+  const deadButtons = card.buildModel({ ...states, 'button.r': state('unavailable') }, {
+    entities: ids.entities,
+    agent: { ...ids.agent, restart_button: 'button.r', lock_button: 'button.l' },
+  });
+  assert.equal(deadButtons.restartEntity, '');
+  assert.equal(deadButtons.lockEntity, '');
+
   const empty = card.buildModel({}, ids);
   assert.equal(empty.pcOn, false);
   assert.equal(empty.library, null);
@@ -227,6 +262,52 @@ test('which buttons a row shows', () => {
   assert.equal(card.rowActions({ ...base, list: 'updates', game, open: new Set(['1']) }).update, false);
   assert.equal(card.rowActions({ ...base, list: 'not_installed', game, open: new Set(['1']) }).install, false);
   assert.equal(card.rowActions({ ...base, list: 'not_installed', game }).install, true);
+});
+
+test('a sent wake holds the wake button until the PC is on', () => {
+  const now = 1000000;
+  const until = now + card.WAKE_HOLD_MS;
+  assert.equal(card.wakeHeld({ pcOn: false }, until, now), true);
+  assert.equal(card.wakeHeld({ pcOn: false }, until, until), false);
+  assert.equal(card.wakeHeld({ pcOn: true }, until, now), false);
+  assert.equal(card.wakeHeld({ pcOn: false }, 0, now), false);
+  assert.equal(card.wakeHeld(null, until, now), false);
+});
+
+test('which buttons the PC section shows', () => {
+  const all = { pcEntity: 'switch.pc', restartEntity: 'button.r', lockEntity: 'button.l' };
+  // PC off, agent offline: only wake (actions_when_pc_off plays no part)
+  assert.deepEqual(card.pcActions({ ...all, pcOn: false, agentOnline: false }),
+    { wake: true, shutdown: false, restart: false, lock: false });
+  // PC on, agent online: everything but wake
+  assert.deepEqual(card.pcActions({ ...all, pcOn: true, agentOnline: true }),
+    { wake: false, shutdown: true, restart: true, lock: true });
+  // PC on (reachable) but agent offline: nothing, the agent's buttons are unavailable
+  assert.deepEqual(card.pcActions({ ...all, pcOn: true, agentOnline: false }),
+    { wake: false, shutdown: false, restart: false, lock: false });
+  // A core without the agent buttons in steam_engine/entities: they are hidden
+  assert.deepEqual(card.pcActions({ pcEntity: 'switch.pc', restartEntity: '', lockEntity: '', pcOn: true, agentOnline: true }),
+    { wake: false, shutdown: true, restart: false, lock: false });
+  assert.deepEqual(card.pcActions({ pcEntity: '', pcOn: false, agentOnline: false }),
+    { wake: false, shutdown: false, restart: false, lock: false });
+});
+
+test('PC actions warn about a running game and, for a restart, a busy Steam', () => {
+  assert.deepEqual(card.pcWarnings('restart', { gameRunning: false, steamBusy: false }), []);
+  assert.deepEqual(card.pcWarnings('restart', { gameRunning: true, steamBusy: true }), ['warn_game', 'warn_steam']);
+  assert.deepEqual(card.pcWarnings('restart', { gameRunning: false, steamBusy: true }), ['warn_steam']);
+  // A busy Steam keeps the PC on for a shut down; the dialog text says so
+  assert.deepEqual(card.pcWarnings('shutdown', { gameRunning: false, steamBusy: true }), []);
+  assert.deepEqual(card.pcWarnings('shutdown', { gameRunning: true, steamBusy: false }), ['warn_game']);
+});
+
+test('PC actions call the PC switch and the agent buttons', () => {
+  const m = { pcEntity: 'switch.pc', restartEntity: 'button.r', lockEntity: '' };
+  assert.deepEqual(card.pcServiceCall('wake', m), { domain: 'switch', service: 'turn_on', target: { entity_id: 'switch.pc' } });
+  assert.deepEqual(card.pcServiceCall('shutdown', m), { domain: 'switch', service: 'turn_off', target: { entity_id: 'switch.pc' } });
+  assert.deepEqual(card.pcServiceCall('restart', m), { domain: 'button', service: 'press', target: { entity_id: 'button.r' } });
+  assert.equal(card.pcServiceCall('lock', m), null);
+  assert.equal(card.pcServiceCall('other', m), null);
 });
 
 test('answers of the actions become messages with the game name', () => {

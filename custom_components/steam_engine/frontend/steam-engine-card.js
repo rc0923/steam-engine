@@ -4,7 +4,8 @@
 // itself. Every action carries the app ID of the row that was shown and calls the integration's
 // action (service) directly with return_response, so a list that changes in between cannot hit the
 // neighbouring game. Entity IDs come from the WebSocket command steam_engine/entities (they can be
-// renamed), never from fixed names.
+// renamed), never from fixed names. The PC section uses the integration's PC switch and the agent's
+// restart and lock buttons; those services answer nothing, so they are called without return_response.
 //
 // The pure functions below (lists, sorting, texts, buttons, answers) are exported for the tests in
 // tests/js (node --test). The custom elements are only defined where a browser provides them, so
@@ -13,9 +14,9 @@
 export const CARD_TYPE = 'steam-engine-card';
 export const EDITOR_TYPE = 'steam-engine-card-editor';
 export const DOMAIN = 'steam_engine';
-export const SECTIONS = ['status', 'updates', 'installed', 'not_installed', 'free_space'];
+export const SECTIONS = ['status', 'pc', 'updates', 'installed', 'not_installed', 'free_space'];
 // Decision 4.11.: status starts expanded, all other sections collapsed
-export const DEFAULT_COLLAPSED = ['updates', 'installed', 'not_installed', 'free_space'];
+export const DEFAULT_COLLAPSED = ['pc', 'updates', 'installed', 'not_installed', 'free_space'];
 export const PICTURE_URL = 'https://cdn.cloudflare.steamstatic.com/steam/apps/{appid}/header.jpg';
 const STORAGE_KEY = 'steam-engine-card.collapsed';
 const REFETCH_MS = 60 * 1000; // at most one steam_engine/entities request per minute
@@ -33,12 +34,33 @@ export const TEXTS = {
     card_name: 'Steam Engine',
     card_description: 'Steam games on your PC: running game, job, updates, installed and owned games.',
     section_status: 'Status',
+    section_pc: 'PC',
     section_updates: 'Updates',
     section_installed: 'Installed',
     section_not_installed: 'Owned, not installed',
     section_free_space: 'Free space',
     pc_on: 'PC on',
     pc_off: 'PC off',
+    state_on: 'on',
+    state_off: 'off',
+    agent_online: 'agent online',
+    agent_offline: 'agent offline',
+    pc_wake: 'Switch the PC on',
+    pc_shutdown: 'Shut down the PC',
+    pc_restart: 'Restart the PC',
+    pc_lock: 'Lock the PC',
+    action_shutdown: 'Shut down',
+    action_restart: 'Restart',
+    confirm_shutdown_title: 'Shut down the PC?',
+    confirm_shutdown_text: 'While Steam downloads or runs a job, or a plugin needs the PC, it stays on and you get a push instead.',
+    confirm_restart_title: 'Restart the PC?',
+    confirm_restart_text: 'The PC restarts now.',
+    warn_game: 'A game is running and will be closed.',
+    warn_steam: 'Steam is downloading or running a job. The restart interrupts it; Steam resumes the download later.',
+    msg_pc_wake: 'Waking the PC …',
+    msg_pc_shutdown: 'The PC shuts down',
+    msg_pc_restart: 'The PC restarts',
+    msg_pc_lock: 'The PC is locked',
     all_up_to_date: 'everything up to date',
     updates_count_one: '{count} update',
     updates_count_other: '{count} updates',
@@ -130,12 +152,33 @@ export const TEXTS = {
     card_name: 'Steam Engine',
     card_description: 'Steam-Spiele auf dem PC: laufendes Spiel, Auftrag, Updates, installierte und gekaufte Spiele.',
     section_status: 'Status',
+    section_pc: 'PC',
     section_updates: 'Updates',
     section_installed: 'Installiert',
     section_not_installed: 'Gekauft, nicht installiert',
     section_free_space: 'Freier Platz',
     pc_on: 'PC an',
     pc_off: 'PC aus',
+    state_on: 'an',
+    state_off: 'aus',
+    agent_online: 'Agent online',
+    agent_offline: 'Agent offline',
+    pc_wake: 'PC einschalten',
+    pc_shutdown: 'PC herunterfahren',
+    pc_restart: 'PC neu starten',
+    pc_lock: 'PC sperren',
+    action_shutdown: 'Herunterfahren',
+    action_restart: 'Neu starten',
+    confirm_shutdown_title: 'PC herunterfahren?',
+    confirm_shutdown_text: 'Solange Steam lädt oder einen Auftrag ausführt oder ein Plugin den PC braucht, bleibt er an, und es kommt stattdessen eine Push-Nachricht.',
+    confirm_restart_title: 'PC neu starten?',
+    confirm_restart_text: 'Der PC startet jetzt neu.',
+    warn_game: 'Ein Spiel läuft und wird beendet.',
+    warn_steam: 'Steam lädt gerade oder führt einen Auftrag aus. Der Neustart unterbricht das; Steam setzt den Download später fort.',
+    msg_pc_wake: 'PC wird eingeschaltet …',
+    msg_pc_shutdown: 'PC wird heruntergefahren',
+    msg_pc_restart: 'PC startet neu',
+    msg_pc_lock: 'PC wird gesperrt',
     all_up_to_date: 'alles aktuell',
     updates_count_one: '{count} Update',
     updates_count_other: '{count} Updates',
@@ -506,8 +549,26 @@ export function buildModel(states, ids) {
   if (current && current.name) names.set(current.appid, current.name);
   const pc = st(own.pc);
   const purchases = st(own.auto_install_purchases);
+  const isOn = (id) => {
+    const s = st(id);
+    return !!s && s.state === 'on';
+  };
+  // A button that does not exist or is unavailable (agent offline) would be pressed without effect
+  // and without an error, so it counts as unknown
+  const usable = (id) => {
+    const s = st(id);
+    return !!s && s.state !== 'unavailable' ? id : '';
+  };
   return {
     pcOn: !!pc && pc.state === 'on',
+    agentOnline: isOn(agent.agent_online),
+    steamBusy: job.active || isOn(own.steam_busy) || isOn(agent.steam_downloading),
+    gameRunning: !!current || isOn(agent.game_running),
+    // Entities of the PC section; an empty one (e.g. a core without the buttons, or a button that
+    // is missing or unavailable) hides its button
+    pcEntity: own.pc || '',
+    restartEntity: usable(agent.restart_button),
+    lockEntity: usable(agent.lock_button),
     library,
     updates,
     autoUpdate: autoUpdateSet(updatesState),
@@ -543,6 +604,56 @@ export function rowActions({ list, game, playing, pcOn, actionsWhenPcOff, open }
   if (list === 'updates') return { ...none, update: canAct && !queued };
   if (list === 'not_installed') return { ...none, install: canAct && !queued };
   return none;
+}
+
+/** Which buttons the PC section shows. Wake only while the PC is off (also when actions_when_pc_off
+ * is off); shut down, restart and lock only while the agent is online: it carries them out, and
+ * its buttons are unavailable without it, so a press would be skipped without an error. A button
+ * whose entity is unknown is not shown. */
+export function pcActions(m) {
+  const agentOnline = !!m.agentOnline;
+  return {
+    wake: !!m.pcEntity && !m.pcOn,
+    shutdown: !!m.pcEntity && agentOnline,
+    restart: !!m.restartEntity && agentOnline,
+    lock: !!m.lockEntity && agentOnline,
+  };
+}
+
+/** How long the wake button stays busy after a wake was sent: the PC switch only turns on once the
+ * PC is reachable or its agent reports, often a minute into the boot, and a second press of a
+ * power-button device during the boot could switch the PC off again. */
+export const WAKE_HOLD_MS = 3 * 60 * 1000;
+
+/** True while a wake sent at (until - WAKE_HOLD_MS) is still pending: the PC is not on yet and
+ * the hold has not run out. */
+export function wakeHeld(m, until, now) {
+  return !!m && !m.pcOn && now < until;
+}
+
+/** Text keys of the warnings in the confirmation of a PC action: a running game is closed by a
+ * shut down or restart; a busy Steam keeps the PC on for a shut down (the dialog text says so), but
+ * a restart interrupts it. */
+export function pcWarnings(action, m) {
+  const warnings = [];
+  if (m.gameRunning) warnings.push('warn_game');
+  if (action === 'restart' && m.steamBusy) warnings.push('warn_steam');
+  return warnings;
+}
+
+/** The service call of a PC action: the integration's PC switch for wake and shut down (it refuses
+ * the shut down while Steam or a plugin keeps the PC busy), the agent's buttons for restart and lock.
+ * null when the entity is unknown. */
+export function pcServiceCall(action, m) {
+  const calls = {
+    wake: ['switch', 'turn_on', m.pcEntity],
+    shutdown: ['switch', 'turn_off', m.pcEntity],
+    restart: ['button', 'press', m.restartEntity],
+    lock: ['button', 'press', m.lockEntity],
+  };
+  const call = calls[action];
+  if (!call || !call[2]) return null;
+  return { domain: call[0], service: call[1], target: { entity_id: call[2] } };
 }
 
 const SENT_KEYS = {
@@ -789,6 +900,7 @@ dialog.fallback[open] { position: fixed; inset: 0; margin: auto; height: fit-con
 .dialog-body img[hidden] { display: none; }
 .dialog-body h2 { font-size: 1.25rem; font-weight: 500; margin-bottom: 8px; overflow-wrap: anywhere; }
 .dialog-body p { margin: 0 0 4px; color: var(--secondary-text-color); }
+.dialog-body p.warning { color: var(--warning-color, var(--error-color, #db4437)); }
 .dialog-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding: 0 16px 16px; }
 `;
 
@@ -812,6 +924,8 @@ function defineElements() {
       this._seen = new Map();
       this._locale = '';
       this._busy = new Set();
+      this._wakeUntil = 0; // see wakeHeld
+      this._wakeTimer = null;
       this._messages = [];
       this._messageId = 0;
       this._timers = new Map();
@@ -916,7 +1030,9 @@ function defineElements() {
       const agent = (this._ids && this._ids.agent) || {};
       return [
         own.pc, own.updates, own.not_installed, own.download_progress, own.current_game,
-        own.auto_install_purchases, agent.library, agent.install_status, agent.library_free,
+        own.auto_install_purchases, own.steam_busy, agent.library, agent.install_status, agent.library_free,
+        agent.agent_online, agent.steam_downloading, agent.game_running, agent.restart_button,
+        agent.lock_button,
       ].filter(Boolean);
     }
 
@@ -972,11 +1088,12 @@ function defineElements() {
           <div class="body"></div>
           <div class="messages" role="status" aria-live="polite"></div>
         </ha-card>
-        <dialog aria-labelledby="dialog-title" aria-describedby="dialog-text">
+        <dialog aria-labelledby="dialog-title" aria-describedby="dialog-text dialog-warning">
           <div class="dialog-body">
             <img alt="" hidden>
             <h2 id="dialog-title"></h2>
             <p id="dialog-text"></p>
+            <p id="dialog-warning" class="warning" hidden></p>
           </div>
           <div class="dialog-actions">
             <button type="button" class="text-btn" data-dialog="cancel"></button>
@@ -1021,7 +1138,8 @@ function defineElements() {
         parts = [['hint', `<p class="hint">${escapeHtml(text)}</p>`]];
       } else {
         this._model = buildModel(this._hass.states, this._ids);
-        parts = this._config.sections.map((s) => [s, this._section(s, this._model)]).filter((p) => p[1]);
+        if (this._model.pcOn) this._wakeUntil = 0; // a pending wake is done once the PC is on
+        parts =this._config.sections.map((s) => [s, this._section(s, this._model)]).filter((p) => p[1]);
       }
       const html = parts.map((p) => p[1]).join('');
       if (html === this._lastBody) return;
@@ -1060,6 +1178,10 @@ function defineElements() {
       switch (name) {
         case 'status':
           content = this._statusBody(m);
+          break;
+        case 'pc':
+          count = t(lang, m.pcOn ? 'state_on' : 'state_off');
+          content = this._pcBody(m);
           break;
         case 'updates':
           if (!m.updates.length) return '';
@@ -1165,6 +1287,24 @@ function defineElements() {
         ${showCheck ? this._checkButton(m) : ''}</div>`);
       if (!m.library) parts.push(`<p class="hint">${escapeHtml(t(lang, 'agent_never'))}</p>`);
       return parts.join('');
+    }
+
+    _pcBody(m) {
+      const lang = this._lang;
+      const line = `${t(lang, m.pcOn ? 'pc_on' : 'pc_off')} · ${t(lang, m.agentOnline ? 'agent_online' : 'agent_offline')}`;
+      const shown = pcActions(m);
+      const icons = { wake: 'mdi:power', shutdown: 'mdi:power-off', restart: 'mdi:restart', lock: 'mdi:lock' };
+      const buttons = ['wake', 'shutdown', 'restart', 'lock'].filter((a) => shown[a]).map((a) => {
+        const key = `pc:${a}`;
+        const busy = this._busy.has(key) || (a === 'wake' && wakeHeld(m, this._wakeUntil, Date.now()));
+        const label = t(lang, `pc_${a}`);
+        const danger = a === 'shutdown' || a === 'restart' ? ' danger' : '';
+        return `<button type="button" class="icon-btn${danger}" data-action="pc" data-pc="${a}"
+          data-key="${key}" aria-label="${escapeHtml(label)}" title="${escapeHtml(label)}"${busy ? ' disabled aria-busy="true"' : ''}>
+          ${icon(busy ? 'mdi:loading' : icons[a], busy)}</button>`;
+      });
+      return `<div class="summary"><div class="line">${escapeHtml(line)}</div>
+        ${buttons.length ? `<div class="controls">${buttons.join('')}</div>` : ''}</div>`;
     }
 
     _checkButton(m) {
@@ -1404,6 +1544,13 @@ function defineElements() {
         case 'purchases':
           this._switchPurchases(target.getAttribute('aria-checked') !== 'true');
           break;
+        case 'pc': {
+          // Shut down and restart ask first; wake and lock do not
+          const pc = target.dataset.pc;
+          if (pc === 'shutdown' || pc === 'restart') this._openDialog({ action: `pc_${pc}` });
+          else this._runPc(pc);
+          break;
+        }
         default:
           break;
       }
@@ -1415,21 +1562,38 @@ function defineElements() {
       const dialog = root.querySelector('dialog');
       this._confirm = request; // the app ID and name of the row tapped, whatever the list does next
       const image = root.querySelector('.dialog-body img');
-      image.hidden = !this._config.show_images;
-      if (this._config.show_images) image.src = pictureUrl(request.appid);
-      else image.removeAttribute('src');
-      const uninstall = request.action === 'uninstall';
-      root.querySelector('#dialog-title').textContent = t(lang, uninstall ? 'confirm_uninstall_title' : 'confirm_install_title', { name: request.name });
-      const size = formatSize(request.size, this._locale);
-      let text = uninstall
-        ? (size ? t(lang, 'confirm_uninstall_text', { size }) : t(lang, 'confirm_uninstall_text_nosize'))
-        : t(lang, 'confirm_install_text');
-      if (this._model && !this._model.pcOn) text += ` ${t(lang, 'confirm_pc_off')}`;
-      root.querySelector('#dialog-text').textContent = text;
+      const warning = root.querySelector('#dialog-warning');
       const ok = root.querySelector('[data-dialog="ok"]');
-      ok.textContent = t(lang, uninstall ? 'action_uninstall' : 'action_install');
-      ok.classList.toggle('danger', uninstall);
-      ok.classList.toggle('primary', !uninstall);
+      const pc = request.action === 'pc_shutdown' || request.action === 'pc_restart' ? request.action.slice(3) : '';
+      if (pc) {
+        image.hidden = true;
+        image.removeAttribute('src');
+        root.querySelector('#dialog-title').textContent = t(lang, `confirm_${pc}_title`);
+        root.querySelector('#dialog-text').textContent = t(lang, `confirm_${pc}_text`);
+        const warnings = this._model ? pcWarnings(pc, this._model) : [];
+        warning.textContent = warnings.map((key) => t(lang, key)).join(' ');
+        warning.hidden = !warnings.length;
+        ok.textContent = t(lang, `action_${pc}`);
+        ok.classList.add('danger');
+        ok.classList.remove('primary');
+      } else {
+        warning.hidden = true;
+        warning.textContent = '';
+        image.hidden = !this._config.show_images;
+        if (this._config.show_images) image.src = pictureUrl(request.appid);
+        else image.removeAttribute('src');
+        const uninstall = request.action === 'uninstall';
+        root.querySelector('#dialog-title').textContent = t(lang, uninstall ? 'confirm_uninstall_title' : 'confirm_install_title', { name: request.name });
+        const size = formatSize(request.size, this._locale);
+        let text = uninstall
+          ? (size ? t(lang, 'confirm_uninstall_text', { size }) : t(lang, 'confirm_uninstall_text_nosize'))
+          : t(lang, 'confirm_install_text');
+        if (this._model && !this._model.pcOn) text += ` ${t(lang, 'confirm_pc_off')}`;
+        root.querySelector('#dialog-text').textContent = text;
+        ok.textContent = t(lang, uninstall ? 'action_uninstall' : 'action_install');
+        ok.classList.toggle('danger', uninstall);
+        ok.classList.toggle('primary', !uninstall);
+      }
       const cancel = root.querySelector('[data-dialog="cancel"]');
       cancel.textContent = t(lang, 'cancel');
       if (typeof dialog.showModal === 'function') {
@@ -1456,6 +1620,10 @@ function defineElements() {
       else dialog.removeAttribute('open');
       this._confirm = null;
       if (!confirmed || !request) return;
+      if (request.action === 'pc_shutdown' || request.action === 'pc_restart') {
+        this._runPc(request.action.slice(3));
+        return;
+      }
       const games = [{ appid: request.appid, name: request.name }];
       if (request.action === 'uninstall') {
         this._run(`uninstall:${request.appid}`, 'uninstall', 'uninstall', { appid: request.appid }, games);
@@ -1507,6 +1675,48 @@ function defineElements() {
         this._renderBody();
         this._checkTracked();
       }
+    }
+
+    /** A PC action: wake, shutdown, restart or lock. The switch and button services answer nothing,
+     * so the call is made without return_response; a refused shut down comes back as an error that
+     * names the reason. The button must still be shown by the current states (a confirm dialog may
+     * have stayed open while the agent went offline), and a wake is held until the PC is on. */
+    async _runPc(action) {
+      const key = `pc:${action}`;
+      if (this._busy.has(key) || !this._hass || !this._ids) return;
+      const m = buildModel(this._hass.states, this._ids);
+      if (!pcActions(m)[action]) return;
+      if (action === 'wake' && wakeHeld(m, this._wakeUntil, Date.now())) return;
+      const call = pcServiceCall(action, m);
+      if (!call) return;
+      const lang = this._lang;
+      this._busy.add(key);
+      this._lastBody = '';
+      this._renderBody();
+      try {
+        await this._hass.callWS({ type: 'call_service', ...call });
+        if (action === 'wake') this._holdWake();
+        this._addMessage(action === 'wake' ? 'info' : 'success', t(lang, `msg_pc_${action}`));
+      } catch (err) {
+        this._addMessage('error', t(lang, 'msg_error', { name: t(lang, `pc_${action}`), error: errorText(err) }));
+      } finally {
+        this._busy.delete(key);
+        this._lastBody = '';
+        this._renderBody();
+      }
+    }
+
+    /** Keeps the wake button busy after a wake was sent (wakeHeld); the PC switch turning on hides
+     * it, the timer frees it again if the PC never comes on. */
+    _holdWake() {
+      this._wakeUntil = Date.now() + WAKE_HOLD_MS;
+      if (this._wakeTimer) clearTimeout(this._wakeTimer);
+      this._wakeTimer = setTimeout(() => {
+        this._wakeTimer = null;
+        if (!this._built || !this._hass || !this._ids) return;
+        this._lastBody = '';
+        this._renderBody();
+      }, WAKE_HOLD_MS + 100);
     }
 
     async _switchPurchases(on) {

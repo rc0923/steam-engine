@@ -39,12 +39,23 @@ async def test_entities_by_unique_id(hass: HomeAssistant, hass_ws_client: WebSoc
     # The agent has not reported: its default entity IDs
     assert agent["library"] == "sensor.steam_pc_library"
     assert agent["library_free"] == "sensor.steam_pc_library_free"
+    assert agent["restart_button"] == "button.steam_pc_restart"
+    assert agent["lock_button"] == "button.steam_pc_lock"
 
     # A renamed entity is answered with its new entity ID
-    er.async_get(hass).async_update_entity(UPDATES_SENSOR_ENTITY_ID, new_entity_id="sensor.my_updates")
+    registry = er.async_get(hass)
+    registry.async_update_entity(UPDATES_SENSOR_ENTITY_ID, new_entity_id="sensor.my_updates")
     await hass.async_block_till_done()
     msg = await _entities(hass_ws_client, hass)
     assert msg["result"]["entities"]["updates"] == "sensor.my_updates"
+
+    # An agent button is found by its unique ID, under whatever entity ID it has
+    lock = registry.async_get_or_create("button", "mqtt", "steam_agent_sperren")
+    registry.async_update_entity(lock.entity_id, new_entity_id="button.my_pc_lock")
+    await hass.async_block_till_done()
+    msg = await _entities(hass_ws_client, hass)
+    assert msg["result"]["agent"]["lock_button"] == "button.my_pc_lock"
+    assert msg["result"]["agent"]["restart_button"] == "button.steam_pc_restart"
 
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()

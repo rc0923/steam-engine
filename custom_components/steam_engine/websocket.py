@@ -4,7 +4,9 @@ steam_engine/entities: the current entity IDs of this integration's entities and
 Entity IDs can be renamed by the user, so a card cannot rely on the default ones; this answers
 from the entity registry by unique ID (the same lookup the logic uses). Keys of "entities" are the
 keys of the unique IDs (<entry_id>_<key>, frozen), keys of "agent" the fields of AgentEntities plus
-library_free. The states themselves the card reads from hass.states as usual.
+the keys of CARD_AGENT_UNIQUE_IDS (library_free, restart_button, lock_button). An agent entity that
+is not in the registry yet is answered with its default entity ID. The states themselves the card
+reads from hass.states as usual.
 """
 
 from __future__ import annotations
@@ -24,6 +26,8 @@ from .const import DOMAIN
 # Agent entities the card reads besides those of AgentEntities (the logic does not need them)
 CARD_AGENT_UNIQUE_IDS: dict[str, tuple[str, str]] = {
     "library_free": ("steam_agent_bibliothek_frei", "sensor.steam_pc_library_free"),
+    "restart_button": ("steam_agent_neustarten", "button.steam_pc_restart"),
+    "lock_button": ("steam_agent_sperren", "button.steam_pc_lock"),
 }
 
 
