@@ -205,8 +205,8 @@ PC is reachable (needs the "PC reachable" sensor).
 ## Entities
 
 Entity names follow the language of Home Assistant (English and German so far). The integration
-brings no dashboard; use the entities in any card you like, or start with the
-[dashboard example](#dashboard-example). Its entities belong to the device
+brings its own [dashboard card](#dashboard-card); you can also use the entities in any card you
+like, or start with the [dashboard example](#dashboard-example). Its entities belong to the device
 "Steam Engine", the agent's to the device "Steam PC". "Steam Engine" is shown as connected through
 "Steam PC" from the first start of the integration after the agent has reported.
 
@@ -238,8 +238,8 @@ starts the job, when the game leaves the list, and when Home Assistant restarts 
 reloads (e.g. after changing its options), so a pick made and forgotten is not acted on later. The
 pick in "Installed game" is the same for auto update and uninstall. The device page of "Steam Engine" (*Settings →
 Devices & services → Devices → Steam Engine*) shows all of them, so you can install a game there
-without any dashboard; its Press button does not ask before it uninstalls, the dashboard example
-below does.
+without any dashboard; its Press button does not ask before it uninstalls, the dashboard card and
+the dashboard example below do.
 
 Entity IDs can be renamed. A custom card or script that needs the current ones gets them from the
 WebSocket command `steam_engine/entities`: `{"entities": {"<key>": "<entity ID>"}, "agent": {...}}`,
@@ -267,10 +267,106 @@ that already exist keep theirs):
 
 The MQTT details are in [PROTOCOL.md](PROTOCOL.md).
 
+## Dashboard card
+
+The integration brings a card for the dashboard, **Steam Engine** (`custom:steam-engine-card`). It
+shows, from top to bottom:
+
+- **Status**: the game running on the PC (name, picture, since when), the Steam job (game,
+  percent, phase, queue), whether the PC is on and how many updates there are, and *Check for
+  updates* (in the updates section while that one is shown).
+- **Updates** (only while there are any): each game with its size and an *Update* button, a mark
+  for games with automatic updates, and *Install all* at the top.
+- **Installed**: all installed games sorted by name, with size, last played, a switch for
+  automatic updates, *Start* and *Uninstall*. The running game has no *Start* and *Uninstall*; a
+  game on a drive that is not there is greyed out without buttons.
+- **Owned, not installed**: each game with *Install*, and the switch *Install new purchases
+  automatically* at the top. Without a Steam Web API key and Steam ID it shows a hint to the
+  settings instead.
+- **Free space**: free space of each Steam library on the PC.
+
+Texts follow the language of your Home Assistant user (English and German), numbers and dates its
+locale. Colours come from the theme, so light and dark themes both work.
+
+### Adding the card
+
+Nothing to install: the integration serves the card itself and loads it into the frontend
+(`/steam_engine/steam-engine-card.js`), so no entry under *Settings → Dashboards → Resources* and
+no HACS frontend repository are needed, in storage and YAML dashboards alike. After installing or
+updating the integration, restart Home Assistant and reload the browser page (close and open the
+Companion App, or reset its frontend cache in the app settings).
+
+In a dashboard: *Edit dashboard → Add card*, search for **Steam Engine**. Or add it in YAML:
+
+```yaml
+type: custom:steam-engine-card
+```
+
+Without options it shows all sections. The card also works inside a pop-up (e.g. a Bubble Card
+pop-up): add it to the pop-up's cards like any other card.
+
+### Options
+
+| Option | Default | Meaning |
+|---|---|---|
+| `title` | none | Title above the card |
+| `sections` | all, in this order: `status`, `updates`, `installed`, `not_installed`, `free_space` | Which sections the card shows, in which order |
+| `collapsed` | `updates`, `installed`, `not_installed`, `free_space` | Sections that start collapsed (status starts expanded) |
+| `show_images` | `true` | Header image of the game from the Steam CDN, for the running game and in the confirmations (the lists have no images) |
+| `actions_when_pc_off` | `true` | Show *Start*, *Uninstall*, *Install*, *Update* and *Install all* while the PC is off (see below) |
+
+The card editor sets `title`, `show_images` and `actions_when_pc_off`; `sections` and `collapsed`
+are set in YAML (*Show code editor*). A section you open or close stays that way in this browser
+(it is remembered there and wins over `collapsed`). An example:
+
+```yaml
+type: custom:steam-engine-card
+title: Steam
+sections:
+  - status
+  - updates
+  - installed
+  - not_installed
+collapsed:
+  - not_installed
+show_images: true
+actions_when_pc_off: false
+```
+
+### Actions
+
+Every button carries the app ID of the game in its row and calls the integration's action
+(`steam_engine.install`, `uninstall`, `launch`, `set_auto_update`, `check_updates`) for exactly that
+game, so a list that changes in between (e.g. right after another uninstall) cannot hit the game
+next to it. A button stays locked until the action answers.
+
+- **Uninstall** always asks first, in a dialog with the game's name, its size and picture. The
+  dialog keeps the game that was tapped, whatever the list does meanwhile. **Install** asks too
+  (a first install can be many GB). *Update*, *Install all*, *Start* and the auto-update switch do
+  not ask.
+- The card says what happened, with the game's name: started or queued, rejected with the reason
+  (e.g. a game is running, the agent cannot be reached, already in the job or the queue), and done
+  (uninstalled once the game has left the library; installed or updated once the job has ended for
+  that game). These messages last only while the page stays open; failures the PC reports later
+  still come as a push.
+- **PC off**: with `actions_when_pc_off: true` (the default) the buttons stay, and a tap switches
+  the PC on and then runs the action, as the actions do anyway. The card shows "Switching the PC on
+  …" meanwhile, and the button stays locked until the action answers, which can take a few minutes
+  while the PC starts. With `false` these buttons are hidden while the PC is off; the lists, the auto-update
+  switches, *Install new purchases automatically* and *Check for updates* stay.
+
+### Renamed entities
+
+The card has no entity IDs of its own: it asks the integration for the current ones with the
+WebSocket command `steam_engine/entities` (see [Entities](#entities)), when it starts and again
+when one of them is missing. So it keeps working after you renamed entities of Steam Engine or of
+the agent, without any change to the card.
+
 ## Dashboard example
 
-A view with built-in cards only (no HACS cards): the PC, the running game, updates, and installing
-or uninstalling a game. Create a new dashboard (*Settings → Dashboards → Add dashboard → New
+Instead of the card you can build your own cards from the entities. This view uses built-in cards
+only (no HACS cards): the PC, the running game, updates, and installing or uninstalling a game
+through the pick entities. Create a new dashboard (*Settings → Dashboards → Add dashboard → New
 dashboard from scratch*), open it, choose *Edit dashboard → ⋮ → Raw configuration editor* and paste
 it. It uses the entity IDs of a new install; if yours differ, change them.
 
@@ -460,8 +556,10 @@ The logs are the first place to look when something does not work. They are UTF-
 ## Development
 
 Every push runs the workflow *Validate*: hassfest, the HACS validation (once the repository is
-public), the tests in `tests/`, and checks of the PC side (every `.ps1`/`.psd1` parses, `pc/` is
-ASCII only, the `.cmd` files have CRLF line endings). To run the tests yourself (Python 3.14):
+public), the tests in `tests/`, the tests of the dashboard card (`tests/js`, Node without npm
+packages: `node --test tests/js/*.test.mjs`), and checks of the PC side (every `.ps1`/`.psd1`
+parses, `pc/` is ASCII only, the `.cmd` files have CRLF line endings). To run the Python tests
+yourself (Python 3.14):
 
 ```
 pip install -r requirements_test.txt

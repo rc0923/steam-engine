@@ -7,10 +7,13 @@ error, the agent no longer stops or reconnects in a loop because of a locked log
 `plugins.psd1`, and a paused download in Steam no longer keeps the PC on for good. And a sturdier
 integration: no shutdown between two games of a job, no update sent twice, no queue held up by a
 job the PC never finished, and a wake flag that is reset without the optional "PC reachable" sensor.
+New: a dashboard card of its own that shows the running game, the job, updates, installed and owned
+games, and installs, updates, starts and uninstalls the game of the row you tap.
 
 ### Upgrading from 0.4.0
 
-1. Update the integration and restart Home Assistant.
+1. Update the integration and restart Home Assistant. Then reload the browser page (or close and
+   open the Companion App) to get the new dashboard card; it needs no resource entry.
 2. Update the PC with the 0.5.0 package (`Install.cmd`, or
    `powershell -ExecutionPolicy Bypass -File pc\setup\Install-SteamEngine.ps1 -Update`).
    - SteamCMD is removed, also as an option: the Steam client is the only installer. The setup has
@@ -51,6 +54,18 @@ job the PC never finished, and a wake flag that is reset without the optional "P
 
 ### Changes (integration)
 
+- New dashboard card **Steam Engine** (`custom:steam-engine-card`, see *Dashboard card* in the
+  README): status (running game, job, queue, PC on or off), updates with *Install all*, installed
+  games with auto-update switch, *Start* and *Uninstall*, owned games with *Install* and the switch
+  for new purchases, and free space. Every button calls the integration's action with the app ID of
+  its row, so a list that changes in between can no longer hit the game next to it; uninstall and
+  install ask first with the game's name, and the card says with the game's name when a job was
+  started, queued, rejected (with the reason) or done. Options `title`, `sections`, `collapsed`,
+  `show_images` and `actions_when_pc_off` (show the buttons while the PC is off, a tap switches it
+  on; on by default), the first, fourth and fifth also in the card editor. English and German. The
+  integration serves the card itself and loads it into the frontend (no resource entry, no HACS
+  frontend repository); `frontend` and `http` are new dependencies in `manifest.json`. The card finds
+  its entities with `steam_engine/entities`, so renamed entities work. No new entities.
 - Settings: emptied text fields (Steam Web API key, Steam ID, the two links) are saved empty; before,
   the old value came back, so owned games could not be switched off again.
 - Settings: the notify service may be entered with or without "notify." in front; a changed one
@@ -122,7 +137,8 @@ job the PC never finished, and a wake flag that is reset without the optional "P
   after entities were renamed.
 - The workflow *Release package* runs all checks of *Validate* first and packs only if they pass;
   *Validate* also compares `strings.json` with `translations/en.json` and the keys and placeholders of
-  `translations/de.json`.
+  `translations/de.json`, and checks the dashboard card with Node (`node --check` and the tests in
+  `tests/js`).
 
 ### Changes (PC side)
 

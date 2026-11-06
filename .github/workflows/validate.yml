@@ -1,7 +1,8 @@
 # Checks every push and pull request: hassfest (Home Assistant's own checks of the integration),
 # the HACS validation, the translations, the tests in tests/ (pytest-homeassistant-custom-component,
-# which pins the Home Assistant version in requirements_test.txt) and the PC side in pc/. The release
-# workflow runs it too before it packs.
+# which pins the Home Assistant version in requirements_test.txt), the dashboard card (syntax and the
+# tests of its pure functions in tests/js, node:test without npm packages) and the PC side in pc/. The
+# release workflow runs it too before it packs.
 name: Validate
 
 on:
@@ -68,6 +69,22 @@ jobs:
           cache-dependency-path: requirements_test.txt
       - run: pip install -r requirements_test.txt
       - run: pytest
+
+  card:
+    # The card is one ES module without a build step; node --check on a .mjs copy, so the file is
+    # parsed as a module whatever node's detection of .js files does
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: lts/*
+      - name: Syntax
+        run: |
+          cp custom_components/steam_engine/frontend/steam-engine-card.js "$RUNNER_TEMP/steam-engine-card.mjs"
+          node --check "$RUNNER_TEMP/steam-engine-card.mjs"
+      - name: Tests
+        run: node --test tests/js/*.test.mjs
 
   pc:
     # Windows PowerShell 5.1 reads a .ps1 without BOM as ANSI, so pc/ stays ASCII; cmd.exe needs CRLF

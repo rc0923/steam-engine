@@ -8,7 +8,8 @@ queue, automatic updates), steam_owned.py (owned games and new purchases), steam
 (pushes), game_choice.py with select.py, button.py and switch.py (pick a game to install, uninstall,
 start or update automatically) and issues.py (hints under Repairs). parts.py has what they share.
 All settings are on one options page; steam_account.py checks the Steam key and account there,
-with the Steam Web API requests of steam_api.py. websocket.py answers the dashboard card.
+with the Steam Web API requests of steam_api.py. websocket.py answers the dashboard card, which the
+integration serves itself from frontend/ (see _async_register_card).
 """
 
 from __future__ import annotations
@@ -16,10 +17,13 @@ from __future__ import annotations
 from collections.abc import Coroutine
 from dataclasses import dataclass
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 
 import voluptuous as vol
 
+from homeassistant.components.frontend import add_extra_js_url
+from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse, callback
@@ -29,6 +33,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import ConfigType
+from homeassistant.loader import async_get_integration
 
 from .agent_entities import (
     AgentEntities,
@@ -53,6 +58,10 @@ from .steam_updates import SteamUpdates
 from .websocket import async_register_websocket
 
 PLATFORMS = [Platform.BINARY_SENSOR, Platform.BUTTON, Platform.SELECT, Platform.SENSOR, Platform.SWITCH]
+
+# The dashboard card: one JavaScript module, served at this URL and loaded on every dashboard
+CARD_URL = f"/{DOMAIN}/steam-engine-card.js"
+CARD_PATH = Path(__file__).parent / "frontend" / "steam-engine-card.js"
 
 SERVICE_PC_WAKE = "pc_wake"
 SERVICE_PC_SHUTDOWN_WHEN_IDLE = "pc_shutdown_when_idle"
@@ -114,7 +123,20 @@ CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     async_register_websocket(hass)
+    await _async_register_card(hass)
     return True
+
+
+async def _async_register_card(hass: HomeAssistant) -> None:
+    """Serve the dashboard card and load it on every dashboard, so it needs no entry under Resources
+    (works in storage and YAML dashboards). Once per Home Assistant run: async_setup is not called
+    again when the entry reloads, and a second static path for the same URL would fail. The version
+    in the URL makes browsers fetch the file anew after an update. It is served without Home
+    Assistant's long-term cache headers (31 days), so a changed file of the same version (a copy put
+    in by hand) is not held that long."""
+    integration = await async_get_integration(hass, DOMAIN)
+    await hass.http.async_register_static_paths([StaticPathConfig(CARD_URL, str(CARD_PATH), cache_headers=False)])
+    add_extra_js_url(hass, f"{CARD_URL}?v={integration.version}")
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: SteamEngineConfigEntry) -> bool:

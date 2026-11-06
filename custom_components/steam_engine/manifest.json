@@ -9,6 +9,8 @@
   ],
   "config_flow": true,
   "dependencies": [
+    "frontend",
+    "http",
     "websocket_api"
   ],
   "documentation": "https://github.com/dust51490-spec/steam-engine",
