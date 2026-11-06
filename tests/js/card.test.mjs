@@ -65,8 +65,8 @@ test('sizes and dates are written as the locale does', () => {
 
 test('the configuration gets its defaults and refuses unknown sections', () => {
   const config = card.normalizeConfig({ type: 'custom:steam-engine-card' });
-  assert.deepEqual(config.sections, ['status', 'pc', 'updates', 'installed', 'not_installed', 'free_space']);
-  assert.deepEqual(config.collapsed, ['pc', 'updates', 'installed', 'not_installed', 'free_space']);
+  assert.deepEqual(config.sections, ['status', 'pc', 'updates', 'installed', 'history', 'not_installed', 'free_space']);
+  assert.deepEqual(config.collapsed, ['pc', 'updates', 'installed', 'history', 'not_installed', 'free_space']);
   assert.equal(config.show_images, true);
   assert.equal(config.actions_when_pc_off, true);
   assert.equal(config.title, '');
@@ -78,7 +78,8 @@ test('the configuration gets its defaults and refuses unknown sections', () => {
   assert.equal(own.actions_when_pc_off, false);
   assert.equal(own.title, 'Steam');
 
-  assert.throws(() => card.normalizeConfig({ sections: ['status', 'history'] }));
+  assert.deepEqual(card.normalizeConfig({ sections: ['status', 'history'] }).sections, ['status', 'history']);
+  assert.throws(() => card.normalizeConfig({ sections: ['status', 'other'] }));
   assert.throws(() => card.normalizeConfig({ sections: 'status' }));
   assert.throws(() => card.normalizeConfig(null));
 });
@@ -90,6 +91,7 @@ test('the collapse state of the browser wins over the configuration', () => {
   assert.equal(card.isCollapsed('installed', config, { installed: false }), false);
   assert.equal(card.isCollapsed('status', config, { status: true }), true);
   assert.equal(card.isCollapsed('pc', config, {}), true);
+  assert.equal(card.isCollapsed('history', config, {}), true);
 });
 
 test('the library is sorted by name and skips entries without a numeric app ID', () => {
@@ -237,6 +239,86 @@ test('the model reads the entity IDs given by steam_engine/entities', () => {
   assert.equal(empty.library, null);
   assert.equal(empty.free, null);
   assert.equal(empty.purchasesKnown, false);
+  assert.equal(empty.autoOffKnown, false);
+  assert.equal(empty.steamRunning, null);
+  assert.equal(empty.safe, null);
+  assert.equal(empty.network, null);
+  assert.equal(empty.lastInput, '');
+  assert.equal(empty.closeGamesEntity, '');
+  assert.equal(empty.forceShutdownEntity, '');
+  assert.deepEqual(empty.history, { known: false, entries: [] });
+});
+
+test('the model reads the PC status, auto off, the forced shut down, close games and the history', () => {
+  const ids = {
+    entities: {
+      pc: 'switch.pc', auto_off_enabled: 'switch.off', safe_to_shut_down: 'binary_sensor.safe',
+      plugin_busy: 'binary_sensor.plugin', steam_busy: 'binary_sensor.busy', download_progress: 'sensor.p',
+    },
+    agent: {
+      install_status: 'sensor.job', agent_online: 'binary_sensor.online', steam_running: 'binary_sensor.steam',
+      steam_downloading: 'binary_sensor.dl', game_running: 'binary_sensor.game', last_input: 'sensor.input',
+      network: 'sensor.net', history: 'sensor.history', shutdown_button: 'button.s', close_games_button: 'button.c',
+    },
+  };
+  const states = {
+    'switch.pc': state('on'),
+    'switch.off': state('on'),
+    'binary_sensor.safe': state('on', { safe_since: '2026-11-06T11:00:00+00:00', off_at: '2026-11-06T12:10:00+00:00' }),
+    'binary_sensor.plugin': state('on', { busy_by: ['Backup'] }),
+    'binary_sensor.busy': state('on'),
+    'sensor.p': state('0', { job: [], queue: [] }),
+    'sensor.job': state('done', {}),
+    'binary_sensor.online': state('on'),
+    'binary_sensor.steam': state('off'),
+    'binary_sensor.dl': state('off'),
+    'binary_sensor.game': state('on'),
+    'sensor.input': state('2026-11-06T11:58:00+00:00'),
+    'sensor.net': state('1234', { unit_of_measurement: 'B/s', adapter: 'Ethernet' }),
+    'sensor.history': state('2026-11-05T10:00:00+00:00', {
+      total: 1, entries: [{ time: '2026-11-05T10:00:00+00:00', appid: '1', name: 'One', kind: 'updated', source: 'ha' }],
+    }),
+    'button.s': state('unknown'),
+    'button.c': state('unknown'),
+  };
+  const m = card.buildModel(states, ids);
+  assert.equal(m.autoOffEntity, 'switch.off');
+  assert.equal(m.autoOffOn, true);
+  assert.equal(m.autoOffKnown, true);
+  assert.equal(m.safe, true);
+  assert.equal(m.offAt, '2026-11-06T12:10:00+00:00');
+  assert.equal(m.pluginBusy, true);
+  assert.deepEqual(m.pluginBusyBy, ['Backup']);
+  assert.equal(m.steamRunning, false);
+  // Steam busy without our job: Steam downloads by itself (or a job is being handed over)
+  assert.equal(m.jobRunning, false);
+  assert.equal(m.steamDownloading, true);
+  assert.equal(m.gameRunning, true);
+  assert.equal(m.lastInput, '2026-11-06T11:58:00+00:00');
+  assert.deepEqual(m.network, { value: '1234', unit: 'B/s' });
+  assert.equal(m.forceShutdownEntity, 'button.s');
+  assert.equal(m.closeGamesEntity, 'button.c');
+  assert.equal(m.history.entries[0].name, 'One');
+  assert.equal(card.pcActions(m).close_games, true);
+  assert.equal(card.pcActions(m).force_shutdown, true);
+
+  // Agent offline: its buttons are unavailable and hidden, its sensors have no state
+  const offline = card.buildModel({
+    ...states,
+    'binary_sensor.online': state('off'),
+    'binary_sensor.steam': state('unavailable'),
+    'sensor.input': state('unavailable'),
+    'sensor.net': state('unavailable', { unit_of_measurement: 'B/s' }),
+    'button.s': state('unavailable'),
+    'button.c': state('unavailable'),
+  }, ids);
+  assert.equal(offline.steamRunning, null);
+  assert.equal(offline.lastInput, '');
+  assert.equal(offline.network, null);
+  assert.equal(offline.forceShutdownEntity, '');
+  assert.equal(offline.closeGamesEntity, '');
+  assert.equal(card.pcActions(offline).close_games, false);
+  assert.equal(card.pcActions(offline).force_shutdown, false);
 });
 
 test('which buttons a row shows', () => {
@@ -275,21 +357,36 @@ test('a sent wake holds the wake button until the PC is on', () => {
 });
 
 test('which buttons the PC section shows', () => {
-  const all = { pcEntity: 'switch.pc', restartEntity: 'button.r', lockEntity: 'button.l' };
+  const all = {
+    pcEntity: 'switch.pc', restartEntity: 'button.r', lockEntity: 'button.l',
+    forceShutdownEntity: 'button.s', closeGamesEntity: 'button.c',
+  };
+  const none = { wake: false, shutdown: false, restart: false, lock: false, close_games: false, force_shutdown: false };
   // PC off, agent offline: only wake (actions_when_pc_off plays no part)
-  assert.deepEqual(card.pcActions({ ...all, pcOn: false, agentOnline: false }),
-    { wake: true, shutdown: false, restart: false, lock: false });
-  // PC on, agent online: everything but wake
+  assert.deepEqual(card.pcActions({ ...all, pcOn: false, agentOnline: false }), { ...none, wake: true });
+  // PC on, agent online, no game: everything but wake and close games
   assert.deepEqual(card.pcActions({ ...all, pcOn: true, agentOnline: true }),
-    { wake: false, shutdown: true, restart: true, lock: true });
+    { ...none, shutdown: true, restart: true, lock: true, force_shutdown: true });
+  // A game runs: close games too
+  assert.equal(card.pcActions({ ...all, pcOn: true, agentOnline: true, gameRunning: true }).close_games, true);
   // PC on (reachable) but agent offline: nothing, the agent's buttons are unavailable
-  assert.deepEqual(card.pcActions({ ...all, pcOn: true, agentOnline: false }),
-    { wake: false, shutdown: false, restart: false, lock: false });
-  // A core without the agent buttons in steam_engine/entities: they are hidden
-  assert.deepEqual(card.pcActions({ pcEntity: 'switch.pc', restartEntity: '', lockEntity: '', pcOn: true, agentOnline: true }),
-    { wake: false, shutdown: true, restart: false, lock: false });
-  assert.deepEqual(card.pcActions({ pcEntity: '', pcOn: false, agentOnline: false }),
-    { wake: false, shutdown: false, restart: false, lock: false });
+  assert.deepEqual(card.pcActions({ ...all, pcOn: true, agentOnline: false, gameRunning: true }), none);
+  // A core or agent without the buttons in steam_engine/entities (or a button that is missing or
+  // unavailable): they are hidden
+  assert.deepEqual(card.pcActions({ pcEntity: 'switch.pc', restartEntity: '', lockEntity: '', pcOn: true, agentOnline: true, gameRunning: true }),
+    { ...none, shutdown: true });
+  assert.deepEqual(card.pcActions({ pcEntity: '', pcOn: false, agentOnline: false }), none);
+});
+
+test('which PC actions ask first', () => {
+  assert.equal(card.pcDialogAction('pc_shutdown'), 'shutdown');
+  assert.equal(card.pcDialogAction('pc_restart'), 'restart');
+  assert.equal(card.pcDialogAction('pc_force_shutdown'), 'force_shutdown');
+  assert.equal(card.pcDialogAction('pc_close_games'), 'close_games');
+  assert.equal(card.pcDialogAction('pc_lock'), '');
+  assert.equal(card.pcDialogAction('pc_wake'), '');
+  assert.equal(card.pcDialogAction('uninstall'), '');
+  assert.equal(card.pcDialogAction(undefined), '');
 });
 
 test('PC actions warn about a running game and, for a restart, a busy Steam', () => {
@@ -299,15 +396,142 @@ test('PC actions warn about a running game and, for a restart, a busy Steam', ()
   // A busy Steam keeps the PC on for a shut down; the dialog text says so
   assert.deepEqual(card.pcWarnings('shutdown', { gameRunning: false, steamBusy: true }), []);
   assert.deepEqual(card.pcWarnings('shutdown', { gameRunning: true, steamBusy: false }), ['warn_game']);
+  assert.deepEqual(card.pcWarnings('shutdown', { gameRunning: false, jobRunning: true, pluginBusy: true }), []);
+});
+
+test('the forced shut down names everything it does not wait for', () => {
+  assert.deepEqual(card.pcWarnings('force_shutdown', {}), []);
+  assert.deepEqual(card.pcWarnings('force_shutdown', {
+    gameRunning: true, steamBusy: true, jobRunning: true, steamDownloading: true, pluginBusy: true, pluginBusyBy: ['Backup'],
+  }), ['warn_game', 'warn_force_job', 'warn_force_download', 'warn_plugin_named']);
+  assert.deepEqual(card.pcWarnings('force_shutdown', { steamDownloading: true, pluginBusy: true, pluginBusyBy: [] }),
+    ['warn_force_download', 'warn_plugin']);
+  // Closing games warns about nothing: the text says that unsaved progress is lost
+  assert.deepEqual(card.pcWarnings('close_games', { gameRunning: true }), []);
+
+  const force = card.pcConfirm('en', 'force_shutdown', { jobRunning: true, pluginBusy: true, pluginBusyBy: ['Backup', 'Build'] });
+  assert.equal(force.title, 'Shut down the PC anyway?');
+  assert.equal(force.ok, 'Shut down anyway');
+  assert.match(force.text, /even while Steam downloads, a job runs, a plugin needs the PC or a game runs/);
+  assert.deepEqual(force.warnings, [
+    'A Steam Engine job is running and will be interrupted.',
+    'A plugin needs the PC: Backup, Build.',
+  ]);
+  const de = card.pcConfirm('de', 'force_shutdown', { steamDownloading: true });
+  assert.equal(de.title, 'PC trotzdem herunterfahren?');
+  assert.equal(de.warnings.length, 1);
+  // The normal shut down and the restart keep their texts
+  assert.equal(card.pcConfirm('en', 'restart', { gameRunning: true }).warnings[0], 'A game is running and will be closed.');
+  assert.equal(card.pcConfirm('de', 'shutdown', {}).ok, 'Herunterfahren');
+});
+
+test('closing games names the running game, or all running games', () => {
+  const named = card.pcConfirm('de', 'close_games', { gameRunning: true, current: { appid: '1', name: 'Raft' } });
+  assert.equal(named.title, 'Raft beenden?');
+  assert.equal(named.ok, 'Spiele beenden');
+  assert.match(named.text, /Alle Spiele/);
+  assert.deepEqual(named.warnings, []);
+  // The agent sees a game the integration does not know by name
+  assert.equal(card.pcConfirm('en', 'close_games', { gameRunning: true, current: null }).title, 'Close all running games?');
 });
 
 test('PC actions call the PC switch and the agent buttons', () => {
-  const m = { pcEntity: 'switch.pc', restartEntity: 'button.r', lockEntity: '' };
+  const m = { pcEntity: 'switch.pc', restartEntity: 'button.r', lockEntity: '', forceShutdownEntity: 'button.s', closeGamesEntity: 'button.c' };
   assert.deepEqual(card.pcServiceCall('wake', m), { domain: 'switch', service: 'turn_on', target: { entity_id: 'switch.pc' } });
   assert.deepEqual(card.pcServiceCall('shutdown', m), { domain: 'switch', service: 'turn_off', target: { entity_id: 'switch.pc' } });
   assert.deepEqual(card.pcServiceCall('restart', m), { domain: 'button', service: 'press', target: { entity_id: 'button.r' } });
+  // The forced shut down presses the agent's button, not the PC switch with its checks
+  assert.deepEqual(card.pcServiceCall('force_shutdown', m), { domain: 'button', service: 'press', target: { entity_id: 'button.s' } });
+  assert.deepEqual(card.pcServiceCall('close_games', m), { domain: 'button', service: 'press', target: { entity_id: 'button.c' } });
+  assert.equal(card.pcServiceCall('close_games', { ...m, closeGamesEntity: '' }), null);
   assert.equal(card.pcServiceCall('lock', m), null);
   assert.equal(card.pcServiceCall('other', m), null);
+});
+
+test('relative times and data rates', () => {
+  const now = new Date('2026-11-06T12:00:00Z');
+  assert.equal(card.formatRelative('2026-11-06T11:55:00+00:00', 'en', now), '5 minutes ago');
+  assert.equal(card.formatRelative('2026-11-06T11:55:00+00:00', 'de', now), 'vor 5 Minuten');
+  assert.equal(card.formatRelative('2026-11-06T12:12:00Z', 'en', now), 'in 12 minutes');
+  assert.equal(card.formatRelative('2026-11-06T09:00:00Z', 'en', now), '3 hours ago');
+  assert.equal(card.formatRelative('2026-11-04T12:00:00Z', 'en', now), '2 days ago');
+  assert.equal(card.formatRelative('2026-11-06T11:59:40Z', 'en', now), 'now');
+  assert.equal(card.formatRelative('', 'en', now), '');
+  assert.equal(card.formatRelative('nonsense', 'en', now), '');
+
+  assert.equal(card.formatRate('0', 'B/s', 'en'), '0 B/s');
+  assert.equal(card.formatRate('512', 'B/s', 'en'), '512 B/s');
+  assert.equal(card.formatRate('1536', 'B/s', 'en'), '1.5 kB/s');
+  assert.equal(card.formatRate('12345678', 'B/s', 'de'), '12,3 MB/s');
+  assert.equal(card.formatRate('250000000', '', 'en'), '250 MB/s');
+  // A unit chosen in Home Assistant stays
+  assert.equal(card.formatRate('98.76', 'Mbit/s', 'en'), '98.8 Mbit/s');
+  assert.equal(card.formatRate('unknown', 'B/s', 'en'), '');
+  assert.equal(card.formatRate(null, 'B/s', 'en'), '');
+});
+
+test('the status lines of the PC section', () => {
+  const now = new Date('2026-11-06T12:00:00Z');
+  const online = {
+    agentOnline: true, steamRunning: true, steamBusy: false, jobRunning: false, steamDownloading: false,
+    lastInput: '2026-11-06T11:58:00+00:00', network: { value: '2048', unit: 'B/s' }, safe: false, offAt: '',
+    pluginBusy: false, pluginBusyBy: [],
+  };
+  assert.deepEqual(card.pcFacts('en', online, 'en', now), [
+    ['Steam', 'running'],
+    ['Steam busy', 'no'],
+    ['Last input', '2 minutes ago'],
+    ['Network', '2 kB/s'],
+    ['Safe to shut down', 'no'],
+  ]);
+  const busy = card.pcFacts('de', {
+    ...online, steamBusy: true, jobRunning: true, safe: true, offAt: '2026-11-06T12:12:00+00:00',
+    pluginBusy: true, pluginBusyBy: ['Backup'],
+  }, 'de', now);
+  assert.deepEqual(busy.map((f) => f[0]), [
+    'Steam', 'Steam beschäftigt', 'Zuletzt aktiv', 'Netzwerk', 'Sicher zum Abschalten', 'Auto-Aus', 'Durch Plugin belegt',
+  ]);
+  assert.equal(busy[1][1], 'Auftrag läuft');
+  assert.equal(busy[4][1], 'ja');
+  assert.match(busy[5][1], /\(in 12 Minuten\)$/);
+  assert.equal(busy[6][1], 'Backup');
+  assert.equal(card.pcFacts('en', { ...online, jobRunning: false, steamDownloading: true, steamBusy: true }, 'en', now)[1][1], 'downloading');
+  // Agent offline: the agent's lines are left out, the integration's stay
+  assert.deepEqual(card.pcFacts('en', {
+    agentOnline: false, steamRunning: null, steamBusy: false, lastInput: '', network: null, safe: false, offAt: '', pluginBusy: false,
+  }, 'en', now), [['Safe to shut down', 'no']]);
+});
+
+test('the update history: newest first, at most ten', () => {
+  assert.deepEqual(card.historyEntries(undefined), { known: false, entries: [] });
+  assert.deepEqual(card.historyEntries(state('unknown', {})), { known: false, entries: [] });
+  assert.deepEqual(card.historyEntries(state('2026-11-01T10:00:00+01:00', { total: 0, entries: [] })), { known: true, entries: [] });
+  const history = card.historyEntries(state('2026-11-03T10:00:00+01:00', {
+    total: 4,
+    entries: [
+      { time: '2026-11-01T10:00:00+01:00', appid: '1', name: 'Old', kind: 'installed', source: 'steam', old_build: '', new_build: '5' },
+      { time: '2026-11-03T10:00:00+01:00', appid: '2', name: 'New', kind: 'updated', source: 'ha', old_build: '7', new_build: '8' },
+      'broken',
+      { time: 'no time', appid: '3', name: 'Undated', kind: 'removed', source: 'ha' },
+      { time: '2026-11-02T10:00:00+01:00', appid: 'x', name: '', kind: 'updated' },
+      { time: '2026-11-02T09:00:00Z', appid: 4, name: 'Middle', kind: 'updated', source: 'steam' },
+    ],
+  }));
+  assert.equal(history.known, true);
+  assert.deepEqual(history.entries.map((e) => e.name), ['New', 'Middle', 'Old', 'Undated']);
+  assert.deepEqual(history.entries[0], {
+    time: '2026-11-03T10:00:00+01:00', appid: '2', name: 'New', kind: 'updated', source: 'ha', oldBuild: '7', newBuild: '8',
+  });
+  assert.equal(history.entries[1].appid, '4');
+  assert.equal(history.entries[2].oldBuild, '');
+
+  const many = Array.from({ length: 30 }, (_, i) => ({
+    time: `2026-10-${String(i + 1).padStart(2, '0')}T12:00:00+00:00`, appid: String(i + 1), name: `Game ${i + 1}`, kind: 'updated',
+  }));
+  const shown = card.historyEntries(state('x', { entries: many }));
+  assert.equal(shown.entries.length, card.HISTORY_LIMIT);
+  assert.equal(shown.entries[0].name, 'Game 30');
+  assert.equal(card.historyEntries(state('x', { entries: many }), 3).entries.length, 3);
 });
 
 test('answers of the actions become messages with the game name', () => {

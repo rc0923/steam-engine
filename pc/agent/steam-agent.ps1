@@ -1,6 +1,6 @@
 # Steam agent: reports the state of the Steam client and the PC to Home Assistant over MQTT and takes
 # commands from it (see PROTOCOL.md): install:<appids>, uninstall:<appid>, launch:<appid>, library,
-# shutdown, restart, lock, ping and run:<plugin>[:<arg>].
+# shutdown, restart, lock, close_games, ping and run:<plugin>[:<arg>].
 # Runs in the background, started by the scheduled task "Steam Engine Agent" at logon. Also starts the
 # library report (library\report.ps1) regularly.
 # Lives in %LOCALAPPDATA%\SteamEngine\agent (see pc/setup/Install-SteamEngine.ps1).
@@ -61,11 +61,47 @@ Write-Log "Start (PID $PID)."
 try {
     . (Join-Path $seRoot 'mqtt_publish.ps1')
     $seCfg = Get-SteamEngineConfig
-    # Milliseconds since the last keyboard or mouse input in this session
+    # Milliseconds since the last keyboard or mouse input in this session; the path of a process's
+    # executable (also of an elevated one, whose Process.Path cannot be read without admin rights)
     if (-not ('SteamAgentInput' -as [type])) {
         Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
+using System.Text;
+public static class SteamAgentProcess {
+    [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr process, int flags, StringBuilder name, ref int size);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    // null when the process cannot be opened (protected, gone)
+    public static string ImagePath(int pid) {
+        IntPtr h = OpenProcess(0x1000, false, pid);   // PROCESS_QUERY_LIMITED_INFORMATION
+        if (h == IntPtr.Zero) { return null; }
+        try {
+            StringBuilder sb = new StringBuilder(32768);
+            int size = sb.Capacity;
+            if (!QueryFullProcessImageName(h, 0, sb, ref size)) { return null; }
+            return sb.ToString(0, size);
+        } finally { CloseHandle(h); }
+    }
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern IntPtr CreateFile(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern uint GetFinalPathNameByHandle(IntPtr file, StringBuilder path, uint size, uint flags);
+    // The path of a folder with junctions and symbolic links followed (as the kernel reports an
+    // image path); null when it cannot be opened
+    public static string FinalPath(string path) {
+        // No access rights needed; FILE_FLAG_BACKUP_SEMANTICS (0x02000000) opens a directory
+        IntPtr h = CreateFile(path, 0, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);   // share all, OPEN_EXISTING
+        if (h == new IntPtr(-1)) { return null; }
+        try {
+            StringBuilder sb = new StringBuilder(32768);
+            uint n = GetFinalPathNameByHandle(h, sb, (uint)sb.Capacity, 0);
+            if (n == 0 || n >= (uint)sb.Capacity) { return null; }
+            string s = sb.ToString(0, (int)n);
+            if (s.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) { return @"\\" + s.Substring(8); }
+            if (s.StartsWith(@"\\?\")) { return s.Substring(4); }
+            return s;
+        } finally { CloseHandle(h); }
+    }
+}
 public static class SteamAgentInput {
     [StructLayout(LayoutKind.Sequential)]
     struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }
@@ -500,6 +536,141 @@ function Start-Report {
     }
 }
 
+# --- Closing the running games (command close_games) -----------------------------------------------
+# A game process is any process whose executable lies in the install folder
+# (<library>\steamapps\common\<installdir>\) of an app Steam runs right now: RunningAppID and every app
+# with Running = 1 under HKCU\Software\Valve\Steam\Apps (several games at once included). A tool that
+# lies in steamapps\common too but was not started by Steam (e.g. Wallpaper Engine started with
+# Windows) is left alone. The Steam client and its helpers live outside steamapps\common; their names
+# are left out as well, to be safe. The games are first asked to close (their main window gets
+# WM_CLOSE), the ones still running after $closeGamesWaitSec are stopped by force. Nothing here waits:
+# Wait-Commands calls Step-CloseGames about once a second, so the agent keeps taking commands.
+$closeGamesWaitSec = 10
+$closeGamesNeverNames = @('steam', 'steamwebhelper', 'steamservice', 'steamerrorreporter', 'gameoverlayui')
+$script:closeGames = $null
+# When set, Wait-Commands ends early at this time (UTC), so the next round sends the state at once
+$script:stateDueAt = $null
+
+# The app IDs Steam runs right now (strings)
+function Get-RunningSteamAppIds {
+    $ids = New-Object System.Collections.ArrayList
+    $id = Get-SteamRunningAppId
+    if ($id -ne 0) { [void]$ids.Add("$id") }
+    foreach ($key in @(Get-ChildItem 'HKCU:\Software\Valve\Steam\Apps' -ErrorAction SilentlyContinue)) {
+        if ($key.PSChildName -notmatch '^\d+$' -or $ids.Contains($key.PSChildName)) { continue }
+        if ("$($key.GetValue('Running'))" -eq '1') { [void]$ids.Add($key.PSChildName) }
+    }
+    return @($ids.ToArray())
+}
+
+# The install folders of the running apps (full paths with a trailing backslash), from their manifests
+# in all known libraries
+function Get-GameFolders {
+    $appIds = @(Get-RunningSteamAppIds)
+    if ($appIds.Count -eq 0) { return @() }
+    $reg = Get-ItemProperty 'HKCU:\Software\Valve\Steam' -ErrorAction SilentlyContinue
+    $steamRoot = if ($reg -and $reg.SteamPath) { $reg.SteamPath -replace '/', '\' } else { $seCfg.SteamRoot }
+    try {
+        $libInfos = @(Get-SteamLibraryInfo $steamRoot)
+    } catch {
+        $libInfos = if ($script:lastLibInfos) { @($script:lastLibInfos) } else { @() }
+    }
+    $folders = New-Object System.Collections.ArrayList
+    foreach ($li in $libInfos) {
+        if (-not $li.Ready) { continue }
+        try {
+            $common = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($li.Path, 'steamapps', 'common')).TrimEnd('\') + '\'
+            foreach ($appId in $appIds) {
+                $acf = [System.IO.Path]::Combine($li.Path, 'steamapps', ('appmanifest_{0}.acf' -f $appId))
+                if (-not (Test-Path -LiteralPath $acf)) { continue }
+                $dir = Get-AcfValue -Path $acf -Key 'installdir'
+                if (-not $dir -or -not $dir.Trim()) { continue }
+                $f = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($common, $dir)).TrimEnd('\') + '\'
+                # Only a folder inside steamapps\common (an odd installdir must not widen the match)
+                if ($f.Length -le $common.Length -or -not $f.StartsWith($common, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+                if (-not ($folders | Where-Object { $_ -ieq $f })) { [void]$folders.Add($f) }
+                # A game folder or library behind a junction or symbolic link: the process reports
+                # the target path, so match that as well
+                $real = [SteamAgentProcess]::FinalPath($f)
+                if ($real) {
+                    $real = $real.TrimEnd('\') + '\'
+                    if ($real.Length -gt 3 -and -not ($folders | Where-Object { $_ -ieq $real })) { [void]$folders.Add($real) }
+                }
+            }
+        } catch { }
+    }
+    return @($folders.ToArray())
+}
+
+# The running game processes: Id, Name, Path, SessionId and the Process object
+function Get-GameProcesses {
+    $folders = @(Get-GameFolders)
+    if ($folders.Count -eq 0) { return @() }
+    $result = New-Object System.Collections.ArrayList
+    foreach ($p in [System.Diagnostics.Process]::GetProcesses()) {
+        try {
+            if ($p.Id -le 4 -or $p.Id -eq $PID) { continue }
+            if ($closeGamesNeverNames -contains $p.ProcessName.ToLowerInvariant()) { continue }
+            $path = [SteamAgentProcess]::ImagePath($p.Id)
+            if (-not $path) { continue }
+            $hit = $false
+            foreach ($f in $folders) { if ($path.StartsWith($f, [System.StringComparison]::OrdinalIgnoreCase)) { $hit = $true; break } }
+            if (-not $hit) { continue }
+            [void]$result.Add([pscustomobject]@{ Id = $p.Id; Name = $p.ProcessName + '.exe'; Path = $path; SessionId = $p.SessionId; Process = $p })
+        } catch { }
+    }
+    return @($result.ToArray())
+}
+
+# $true when the process has ended (or its ID now belongs to another program)
+function Test-GameExited($game) {
+    return ([SteamAgentProcess]::ImagePath($game.Id) -ne $game.Path)
+}
+
+function Start-CloseGames {
+    if ($script:closeGames) { Write-Log 'Command close_games: the games are being closed already.'; return }
+    $mySession = [System.Diagnostics.Process]::GetCurrentProcess().SessionId
+    $games = New-Object System.Collections.ArrayList
+    foreach ($g in @(Get-GameProcesses)) {
+        # Games of another user (another session) are not ours to close
+        if ($g.SessionId -ne $mySession) { Write-Log "close_games: $($g.Name) (PID $($g.Id)) runs in another session, skipped."; continue }
+        [void]$games.Add($g)
+    }
+    if ($games.Count -eq 0) { Write-Log 'Command close_games: no game running.'; return }
+    Write-Log ('Command close_games: asking to close: ' + ((@($games) | ForEach-Object { "$($_.Name) (PID $($_.Id))" }) -join ', ') + '.')
+    foreach ($g in $games) {
+        try {
+            if ($g.Process.MainWindowHandle -ne [IntPtr]::Zero) { [void]$g.Process.CloseMainWindow() }
+        } catch { }
+    }
+    $script:closeGames = @{ Games = @($games.ToArray()); Deadline = [datetime]::UtcNow.AddSeconds($closeGamesWaitSec) }
+}
+
+# One step of a running close: done when all games ended, or after the wait stops the rest by force.
+# A process that cannot be stopped (elevated, a service of an anti-cheat) is logged and skipped.
+function Step-CloseGames {
+    $c = $script:closeGames
+    if (-not $c) { return }
+    $left = @($c.Games | Where-Object { -not (Test-GameExited $_) })
+    if ($left.Count -gt 0 -and [datetime]::UtcNow -lt $c.Deadline) { return }
+    $script:closeGames = $null
+    if ($left.Count -eq 0) {
+        Write-Log 'close_games: all games closed.'
+    } else {
+        foreach ($g in $left) {
+            try {
+                Stop-Process -Id $g.Id -Force -ErrorAction Stop
+                Write-Log "close_games: $($g.Name) (PID $($g.Id)) did not close within $closeGamesWaitSec s, stopped by force."
+            } catch {
+                if (Test-GameExited $g) { continue }
+                Write-Log "Warning: close_games: $($g.Name) (PID $($g.Id)) not stopped, skipped: $($_.Exception.Message)"
+            }
+        }
+    }
+    # Steam clears RunningAppID shortly after the game ended: send the state then, not a round later
+    $script:stateDueAt = [datetime]::UtcNow.AddSeconds(3)
+}
+
 function Invoke-AgentCommand([string]$command) {
     if ($command -match '^run:([a-z0-9_]+)(?::([a-z0-9_.,=;-]+))?$') {
         # Only commands from the plugin file (allow list), never any path from MQTT. The optional
@@ -557,6 +728,10 @@ function Invoke-AgentCommand([string]$command) {
             Write-Log 'Command lock.'
             Start-Process rundll32.exe -ArgumentList 'user32.dll,LockWorkStation'
         }
+        'close_games' {
+            # Asks the games to close and returns; Step-CloseGames (in Wait-Commands) finishes it
+            Start-CloseGames
+        }
         'ping' {
             # Only to test the command path, does nothing
             Write-Log 'Command ping received.'
@@ -577,6 +752,14 @@ function Wait-Commands([int]$seconds) {
     Write-MqttPacket 0xC0 ([byte[]]@())   # PINGREQ
     $deadline = [datetime]::UtcNow.AddSeconds($seconds)
     while ([datetime]::UtcNow -lt $deadline) {
+        if ($script:closeGames) {
+            try { Step-CloseGames } catch { $script:closeGames = $null; Write-Log "Warning: close_games: $($_.Exception.Message)" }
+        }
+        if ($script:stateDueAt -and [datetime]::UtcNow -ge $script:stateDueAt) {
+            # A command changed the state: end the wait, the next round collects and sends it
+            $script:stateDueAt = $null
+            break
+        }
         if (-not $script:mqtt.Client.Poll(1000000, [System.Net.Sockets.SelectMode]::SelectRead)) { continue }
         if ($script:mqtt.Available -eq 0) { throw 'MQTT connection closed by the broker.' }
         $pkt = Read-MqttPacket

@@ -4,8 +4,9 @@
 // itself. Every action carries the app ID of the row that was shown and calls the integration's
 // action (service) directly with return_response, so a list that changes in between cannot hit the
 // neighbouring game. Entity IDs come from the WebSocket command steam_engine/entities (they can be
-// renamed), never from fixed names. The PC section uses the integration's PC switch and the agent's
-// restart and lock buttons; those services answer nothing, so they are called without return_response.
+// renamed), never from fixed names. The PC section uses the integration's PC switch and auto off
+// switch and the agent's shut down, restart, lock and close games buttons; those services answer
+// nothing, so they are called without return_response.
 //
 // The pure functions below (lists, sorting, texts, buttons, answers) are exported for the tests in
 // tests/js (node --test). The custom elements are only defined where a browser provides them, so
@@ -14,9 +15,10 @@
 export const CARD_TYPE = 'steam-engine-card';
 export const EDITOR_TYPE = 'steam-engine-card-editor';
 export const DOMAIN = 'steam_engine';
-export const SECTIONS = ['status', 'pc', 'updates', 'installed', 'not_installed', 'free_space'];
-// Decision 4.11.: status starts expanded, all other sections collapsed
-export const DEFAULT_COLLAPSED = ['pc', 'updates', 'installed', 'not_installed', 'free_space'];
+export const SECTIONS = ['status', 'pc', 'updates', 'installed', 'history', 'not_installed', 'free_space'];
+// Status starts expanded, all other sections collapsed
+export const DEFAULT_COLLAPSED = ['pc', 'updates', 'installed', 'history', 'not_installed', 'free_space'];
+export const HISTORY_LIMIT = 10; // entries of the update history the card shows
 export const PICTURE_URL = 'https://cdn.cloudflare.steamstatic.com/steam/apps/{appid}/header.jpg';
 const STORAGE_KEY = 'steam-engine-card.collapsed';
 const REFETCH_MS = 60 * 1000; // at most one steam_engine/entities request per minute
@@ -37,6 +39,7 @@ export const TEXTS = {
     section_pc: 'PC',
     section_updates: 'Updates',
     section_installed: 'Installed',
+    section_history: 'Update history',
     section_not_installed: 'Owned, not installed',
     section_free_space: 'Free space',
     pc_on: 'PC on',
@@ -61,6 +64,45 @@ export const TEXTS = {
     msg_pc_shutdown: 'The PC shuts down',
     msg_pc_restart: 'The PC restarts',
     msg_pc_lock: 'The PC is locked',
+    pc_force_shutdown: 'Shut down anyway',
+    force_shutdown_hint: 'does not wait for downloads, jobs, plugins or games',
+    pc_close_games: 'Close the running games',
+    action_force_shutdown: 'Shut down anyway',
+    action_close_games: 'Close games',
+    confirm_force_shutdown_title: 'Shut down the PC anyway?',
+    confirm_force_shutdown_text: 'The PC shuts down at once, even while Steam downloads, a job runs, a plugin needs the PC or a game runs.',
+    confirm_close_games_title: 'Close all running games?',
+    confirm_close_games_title_named: 'Close {name}?',
+    confirm_close_games_text: 'All games running on the PC are closed. Progress that was not saved is lost.',
+    warn_force_job: 'A Steam Engine job is running and will be interrupted.',
+    warn_force_download: 'Steam is downloading. The download is interrupted; Steam resumes it later.',
+    warn_plugin: 'A plugin needs the PC.',
+    warn_plugin_named: 'A plugin needs the PC: {names}.',
+    msg_pc_force_shutdown: 'The PC shuts down',
+    msg_pc_close_games: 'The running games are being closed',
+    auto_off: 'Auto off when idle',
+    fact_steam: 'Steam',
+    fact_steam_busy: 'Steam busy',
+    fact_last_input: 'Last input',
+    fact_network: 'Network',
+    fact_safe: 'Safe to shut down',
+    fact_off_at: 'Auto off',
+    fact_plugin: 'Busy by plugin',
+    value_running: 'running',
+    value_not_running: 'not running',
+    value_job: 'job running',
+    value_downloading: 'downloading',
+    value_yes: 'yes',
+    value_no: 'no',
+    off_at_value: '{time} ({relative})',
+    history_installed: 'installed',
+    history_updated: 'updated',
+    history_removed: 'uninstalled',
+    history_by_ha: 'by Steam Engine',
+    history_by_steam: 'by the Steam client',
+    history_build: 'build {old} → {new}',
+    history_unknown: 'No update history from the PC yet.',
+    history_empty: 'No entries yet.',
     all_up_to_date: 'everything up to date',
     updates_count_one: '{count} update',
     updates_count_other: '{count} updates',
@@ -155,6 +197,7 @@ export const TEXTS = {
     section_pc: 'PC',
     section_updates: 'Updates',
     section_installed: 'Installiert',
+    section_history: 'Update-Verlauf',
     section_not_installed: 'Gekauft, nicht installiert',
     section_free_space: 'Freier Platz',
     pc_on: 'PC an',
@@ -179,6 +222,45 @@ export const TEXTS = {
     msg_pc_shutdown: 'PC wird heruntergefahren',
     msg_pc_restart: 'PC startet neu',
     msg_pc_lock: 'PC wird gesperrt',
+    pc_force_shutdown: 'Trotzdem herunterfahren',
+    force_shutdown_hint: 'wartet nicht auf Downloads, Aufträge, Plugins oder Spiele',
+    pc_close_games: 'Laufende Spiele beenden',
+    action_force_shutdown: 'Trotzdem herunterfahren',
+    action_close_games: 'Spiele beenden',
+    confirm_force_shutdown_title: 'PC trotzdem herunterfahren?',
+    confirm_force_shutdown_text: 'Der PC fährt sofort herunter, auch wenn Steam lädt, ein Auftrag läuft, ein Plugin den PC braucht oder ein Spiel läuft.',
+    confirm_close_games_title: 'Alle laufenden Spiele beenden?',
+    confirm_close_games_title_named: '{name} beenden?',
+    confirm_close_games_text: 'Alle Spiele, die auf dem PC laufen, werden beendet. Nicht gespeicherter Fortschritt geht verloren.',
+    warn_force_job: 'Ein Auftrag von Steam Engine läuft und wird abgebrochen.',
+    warn_force_download: 'Steam lädt gerade. Der Download wird unterbrochen; Steam setzt ihn später fort.',
+    warn_plugin: 'Ein Plugin braucht den PC.',
+    warn_plugin_named: 'Ein Plugin braucht den PC: {names}.',
+    msg_pc_force_shutdown: 'PC wird heruntergefahren',
+    msg_pc_close_games: 'Laufende Spiele werden beendet',
+    auto_off: 'Auto-Aus bei Leerlauf',
+    fact_steam: 'Steam',
+    fact_steam_busy: 'Steam beschäftigt',
+    fact_last_input: 'Zuletzt aktiv',
+    fact_network: 'Netzwerk',
+    fact_safe: 'Sicher zum Abschalten',
+    fact_off_at: 'Auto-Aus',
+    fact_plugin: 'Durch Plugin belegt',
+    value_running: 'läuft',
+    value_not_running: 'läuft nicht',
+    value_job: 'Auftrag läuft',
+    value_downloading: 'lädt',
+    value_yes: 'ja',
+    value_no: 'nein',
+    off_at_value: '{time} ({relative})',
+    history_installed: 'neu installiert',
+    history_updated: 'aktualisiert',
+    history_removed: 'deinstalliert',
+    history_by_ha: 'über Steam Engine',
+    history_by_steam: 'vom Steam-Client',
+    history_build: 'Build {old} → {new}',
+    history_unknown: 'Noch kein Update-Verlauf vom PC.',
+    history_empty: 'Noch keine Einträge.',
     all_up_to_date: 'alles aktuell',
     updates_count_one: '{count} Update',
     updates_count_other: '{count} Updates',
@@ -344,6 +426,38 @@ export function formatSince(iso, locale, now = new Date()) {
   const today = date.toDateString() === now.toDateString();
   const options = today ? { timeStyle: 'short' } : { dateStyle: 'short', timeStyle: 'short' };
   return new Intl.DateTimeFormat(locale, options).format(date);
+}
+
+/** A point in time relative to now ("5 minutes ago", "in 12 minutes", "now"); '' when invalid. */
+export function formatRelative(iso, locale, now = new Date()) {
+  const date = new Date(String(iso || ''));
+  if (!iso || Number.isNaN(date.getTime())) return '';
+  const seconds = (date.getTime() - now.getTime()) / 1000;
+  const abs = Math.abs(seconds);
+  const format = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' });
+  if (abs < 60) return format.format(0, 'second');
+  if (abs < 3600) return format.format(Math.round(seconds / 60), 'minute');
+  if (abs < 86400) return format.format(Math.round(seconds / 3600), 'hour');
+  return format.format(Math.round(seconds / 86400), 'day');
+}
+
+const RATE_UNITS = ['B/s', 'kB/s', 'MB/s', 'GB/s'];
+
+/** A data rate. In B/s (the agent's unit) it is scaled to kB/s, MB/s or GB/s; a unit the user chose
+ * in Home Assistant is kept as it is. '' when the value is not a number. */
+export function formatRate(value, unit, locale) {
+  const n = Number(value);
+  if (value === null || value === undefined || value === '' || !Number.isFinite(n)) return '';
+  const given = String(unit || '');
+  if (given && given !== 'B/s') return `${numberFormat(locale, Math.abs(n) >= 100 ? 0 : 1).format(n)} ${given}`;
+  let scaled = n;
+  let index = 0;
+  while (Math.abs(scaled) >= 1000 && index < RATE_UNITS.length - 1) {
+    scaled /= 1000;
+    index += 1;
+  }
+  const digits = index === 0 || Math.abs(scaled) >= 100 ? 0 : 1;
+  return `${numberFormat(locale, digits).format(scaled)} ${RATE_UNITS[index]}`;
 }
 
 export function pictureUrl(appid) {
@@ -531,6 +645,34 @@ export function freeSpace(state) {
   };
 }
 
+function timeOf(iso) {
+  const time = new Date(String(iso || '')).getTime();
+  return Number.isNaN(time) ? -Infinity : time;
+}
+
+/** The update history from the agent's history sensor (attribute entries, see PROTOCOL.md): newest
+ * first (entries without a valid time last), at most limit. known is false while the PC never sent
+ * a history. */
+export function historyEntries(state, limit = HISTORY_LIMIT) {
+  const entries = attrs(state).entries;
+  if (!Array.isArray(entries)) return { known: false, entries: [] };
+  const list = entries
+    .filter((e) => e && typeof e === 'object' && (e.name || validAppid(e.appid)))
+    .map((e) => ({
+      time: e.time ? String(e.time) : '',
+      appid: validAppid(e.appid) ? String(e.appid).trim() : '',
+      name: String(e.name || ''),
+      kind: String(e.kind || ''),
+      source: String(e.source || ''),
+      oldBuild: e.old_build ? String(e.old_build) : '',
+      newBuild: e.new_build ? String(e.new_build) : '',
+    }))
+    .map((e, index) => ({ e, index, time: timeOf(e.time) }))
+    .sort((a, b) => (b.time - a.time) || (a.index - b.index))
+    .map((x) => x.e);
+  return { known: true, entries: list.slice(0, Math.max(0, limit)) };
+}
+
 /** Everything the card shows, from hass.states and the entity IDs of steam_engine/entities. */
 export function buildModel(states, ids) {
   const own = (ids && ids.entities) || {};
@@ -559,16 +701,42 @@ export function buildModel(states, ids) {
     const s = st(id);
     return !!s && s.state !== 'unavailable' ? id : '';
   };
+  // A binary sensor without a state (missing, unknown, unavailable) is null: its line is left out
+  const onOff = (id) => (hasState(st(id)) ? isOn(id) : null);
+  const autoOff = st(own.auto_off_enabled);
+  const safe = st(own.safe_to_shut_down);
+  const lastInput = st(agent.last_input);
+  const network = st(agent.network);
+  const steamBusySensor = isOn(own.steam_busy);
+  const steamDownloading = isOn(agent.steam_downloading);
   return {
     pcOn: !!pc && pc.state === 'on',
     agentOnline: isOn(agent.agent_online),
-    steamBusy: job.active || isOn(own.steam_busy) || isOn(agent.steam_downloading),
+    steamBusy: job.active || steamBusySensor || steamDownloading,
     gameRunning: !!current || isOn(agent.game_running),
+    // What keeps the PC busy, for the status lines and the warnings of a forced shut down: a job of
+    // the integration, or Steam downloading by itself (Steam busy without our job is that, or a job
+    // being handed over)
+    jobRunning: job.active,
+    steamDownloading: steamDownloading || (steamBusySensor && !job.active),
+    pluginBusy: isOn(own.plugin_busy),
+    pluginBusyBy: asIds(attrs(st(own.plugin_busy)).busy_by),
+    steamRunning: onOff(agent.steam_running),
+    safe: onOff(own.safe_to_shut_down),
+    offAt: hasState(safe) && attrs(safe).off_at ? String(attrs(safe).off_at) : '',
+    lastInput: hasState(lastInput) ? String(lastInput.state) : '',
+    network: hasState(network) ? { value: network.state, unit: String(attrs(network).unit_of_measurement || '') } : null,
     // Entities of the PC section; an empty one (e.g. a core without the buttons, or a button that
     // is missing or unavailable) hides its button
     pcEntity: own.pc || '',
     restartEntity: usable(agent.restart_button),
     lockEntity: usable(agent.lock_button),
+    forceShutdownEntity: usable(agent.shutdown_button),
+    closeGamesEntity: usable(agent.close_games_button),
+    autoOffEntity: own.auto_off_enabled || '',
+    autoOffOn: !!autoOff && autoOff.state === 'on',
+    autoOffKnown: !!autoOff,
+    history: historyEntries(st(agent.history)),
     library,
     updates,
     autoUpdate: autoUpdateSet(updatesState),
@@ -607,9 +775,10 @@ export function rowActions({ list, game, playing, pcOn, actionsWhenPcOff, open }
 }
 
 /** Which buttons the PC section shows. Wake only while the PC is off (also when actions_when_pc_off
- * is off); shut down, restart and lock only while the agent is online: it carries them out, and
- * its buttons are unavailable without it, so a press would be skipped without an error. A button
- * whose entity is unknown is not shown. */
+ * is off); shut down, restart, lock and the forced shut down only while the agent is online: it
+ * carries them out, and its buttons are unavailable without it, so a press would be skipped without
+ * an error. Close games also only while a game runs. A button whose entity is unknown (an older
+ * integration or agent, or a button that is missing or unavailable) is not shown. */
 export function pcActions(m) {
   const agentOnline = !!m.agentOnline;
   return {
@@ -617,7 +786,19 @@ export function pcActions(m) {
     shutdown: !!m.pcEntity && agentOnline,
     restart: !!m.restartEntity && agentOnline,
     lock: !!m.lockEntity && agentOnline,
+    close_games: !!m.closeGamesEntity && agentOnline && !!m.gameRunning,
+    force_shutdown: !!m.forceShutdownEntity && agentOnline,
   };
+}
+
+/** The PC actions that ask first. */
+export const PC_CONFIRM = ['shutdown', 'restart', 'force_shutdown', 'close_games'];
+
+/** The PC action of a confirm dialog's request (pc_<action>), or '' for a game's dialog. */
+export function pcDialogAction(requestAction) {
+  const text = String(requestAction || '');
+  const action = text.startsWith('pc_') ? text.slice(3) : '';
+  return PC_CONFIRM.includes(action) ? action : '';
 }
 
 /** How long the wake button stays busy after a wake was sent: the PC switch only turns on once the
@@ -633,23 +814,84 @@ export function wakeHeld(m, until, now) {
 
 /** Text keys of the warnings in the confirmation of a PC action: a running game is closed by a
  * shut down or restart; a busy Steam keeps the PC on for a shut down (the dialog text says so), but
- * a restart interrupts it. */
+ * a restart interrupts it. The forced shut down names everything it does not wait for that applies
+ * right now: a game, a job of the integration, a download of Steam, a busy plugin. */
 export function pcWarnings(action, m) {
   const warnings = [];
+  if (action === 'close_games') return warnings;
   if (m.gameRunning) warnings.push('warn_game');
   if (action === 'restart' && m.steamBusy) warnings.push('warn_steam');
+  if (action === 'force_shutdown') {
+    if (m.jobRunning) warnings.push('warn_force_job');
+    if (m.steamDownloading) warnings.push('warn_force_download');
+    if (m.pluginBusy) warnings.push(m.pluginBusyBy && m.pluginBusyBy.length ? 'warn_plugin_named' : 'warn_plugin');
+  }
   return warnings;
 }
 
+/** The texts of the confirmation of a PC action: title, text, warnings and the confirm button.
+ * Close games names the running game when it is known; the agent closes every running game. */
+export function pcConfirm(lang, action, m) {
+  const vars = { names: ((m && m.pluginBusyBy) || []).join(', ') };
+  const warnings = pcWarnings(action, m || {}).map((key) => t(lang, key, vars));
+  if (action === 'close_games') {
+    const name = m && m.current && m.current.name;
+    return {
+      title: name ? t(lang, 'confirm_close_games_title_named', { name }) : t(lang, 'confirm_close_games_title'),
+      text: t(lang, 'confirm_close_games_text'),
+      warnings,
+      ok: t(lang, 'action_close_games'),
+    };
+  }
+  return {
+    title: t(lang, `confirm_${action}_title`),
+    text: t(lang, `confirm_${action}_text`),
+    warnings,
+    ok: t(lang, `action_${action}`),
+  };
+}
+
+/** The status lines of the PC section as [label, value], in this order: Steam running, Steam
+ * busy, last input, network, safe to shut down, planned auto off, busy plugin. A line whose data
+ * is not known (sensor missing, unknown or unavailable, e.g. while the agent is offline) is left
+ * out. Whether the agent is online stays in the section's first line. */
+export function pcFacts(lang, m, locale, now = new Date()) {
+  const facts = [];
+  const yesNo = (value) => t(lang, value ? 'value_yes' : 'value_no');
+  if (m.steamRunning !== null && m.steamRunning !== undefined) {
+    facts.push([t(lang, 'fact_steam'), t(lang, m.steamRunning ? 'value_running' : 'value_not_running')]);
+  }
+  if (m.agentOnline || m.steamBusy) {
+    const busy = m.jobRunning ? 'value_job' : (m.steamDownloading || m.steamBusy ? 'value_downloading' : 'value_no');
+    facts.push([t(lang, 'fact_steam_busy'), t(lang, busy)]);
+  }
+  const input = formatRelative(m.lastInput, locale, now);
+  if (input) facts.push([t(lang, 'fact_last_input'), input]);
+  const rate = m.network ? formatRate(m.network.value, m.network.unit, locale) : '';
+  if (rate) facts.push([t(lang, 'fact_network'), rate]);
+  if (m.safe !== null && m.safe !== undefined) facts.push([t(lang, 'fact_safe'), yesNo(m.safe)]);
+  const offAt = formatSince(m.offAt, locale, now);
+  if (offAt) {
+    facts.push([t(lang, 'fact_off_at'), t(lang, 'off_at_value', { time: offAt, relative: formatRelative(m.offAt, locale, now) })]);
+  }
+  if (m.pluginBusy) {
+    facts.push([t(lang, 'fact_plugin'), m.pluginBusyBy && m.pluginBusyBy.length ? m.pluginBusyBy.join(', ') : t(lang, 'value_yes')]);
+  }
+  return facts;
+}
+
 /** The service call of a PC action: the integration's PC switch for wake and shut down (it refuses
- * the shut down while Steam or a plugin keeps the PC busy), the agent's buttons for restart and lock.
- * null when the entity is unknown. */
+ * the shut down while Steam or a plugin keeps the PC busy), the agent's buttons for restart, lock,
+ * close games and the forced shut down (the agent shuts down at once, the integration's checks do
+ * not apply). null when the entity is unknown. */
 export function pcServiceCall(action, m) {
   const calls = {
     wake: ['switch', 'turn_on', m.pcEntity],
     shutdown: ['switch', 'turn_off', m.pcEntity],
     restart: ['button', 'press', m.restartEntity],
     lock: ['button', 'press', m.lockEntity],
+    close_games: ['button', 'press', m.closeGamesEntity],
+    force_shutdown: ['button', 'press', m.forceShutdownEntity],
   };
   const call = calls[action];
   if (!call || !call[2]) return null;
@@ -873,6 +1115,18 @@ ul { list-style: none; margin: 0; padding: 0; }
 .summary { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .summary .line { flex: 1 1 160px; }
 .library { margin: 6px 0; }
+.facts {
+  display: grid; grid-template-columns: minmax(0, max-content) minmax(0, 1fr); gap: 2px 12px;
+  margin: 4px 0 8px; font-size: 0.875rem;
+}
+.facts dt { color: var(--secondary-text-color); overflow-wrap: anywhere; }
+.facts dd { margin: 0; color: var(--primary-text-color); overflow-wrap: anywhere; }
+.force {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-top: 8px; padding-top: 8px;
+  border-top: 1px dashed var(--divider-color, rgba(127, 127, 127, 0.25));
+}
+.force .hint { margin: 0; flex: 1 1 160px; }
+.text-btn.quiet-danger { color: var(--error-color, #db4437); }
 .messages { padding: 0 16px; }
 .messages:not(:empty) { padding-bottom: 12px; }
 .message {
@@ -1032,7 +1286,9 @@ function defineElements() {
         own.pc, own.updates, own.not_installed, own.download_progress, own.current_game,
         own.auto_install_purchases, own.steam_busy, agent.library, agent.install_status, agent.library_free,
         agent.agent_online, agent.steam_downloading, agent.game_running, agent.restart_button,
-        agent.lock_button,
+        agent.lock_button, own.auto_off_enabled, own.safe_to_shut_down, own.plugin_busy,
+        agent.steam_running, agent.last_input, agent.network, agent.history, agent.shutdown_button,
+        agent.close_games_button,
       ].filter(Boolean);
     }
 
@@ -1192,6 +1448,11 @@ function defineElements() {
           count = m.library ? String(m.library.length) : '';
           content = this._installedBody(m);
           break;
+        case 'history':
+          // The time of the newest entry
+          count = m.history.entries.length ? formatSince(m.history.entries[0].time, this._locale) : '';
+          content = this._historyBody(m);
+          break;
         case 'not_installed':
           count = m.notInstalled.known ? String(m.notInstalled.games.length) : '';
           content = this._notInstalledBody(m);
@@ -1293,18 +1554,63 @@ function defineElements() {
       const lang = this._lang;
       const line = `${t(lang, m.pcOn ? 'pc_on' : 'pc_off')} · ${t(lang, m.agentOnline ? 'agent_online' : 'agent_offline')}`;
       const shown = pcActions(m);
-      const icons = { wake: 'mdi:power', shutdown: 'mdi:power-off', restart: 'mdi:restart', lock: 'mdi:lock' };
-      const buttons = ['wake', 'shutdown', 'restart', 'lock'].filter((a) => shown[a]).map((a) => {
+      const icons = {
+        wake: 'mdi:power', shutdown: 'mdi:power-off', restart: 'mdi:restart', lock: 'mdi:lock',
+        close_games: 'mdi:close-box-multiple',
+      };
+      const buttons = ['wake', 'shutdown', 'restart', 'lock', 'close_games'].filter((a) => shown[a]).map((a) => {
         const key = `pc:${a}`;
         const busy = this._busy.has(key) || (a === 'wake' && wakeHeld(m, this._wakeUntil, Date.now()));
         const label = t(lang, `pc_${a}`);
-        const danger = a === 'shutdown' || a === 'restart' ? ' danger' : '';
+        const danger = a === 'shutdown' || a === 'restart' || a === 'close_games' ? ' danger' : '';
         return `<button type="button" class="icon-btn${danger}" data-action="pc" data-pc="${a}"
           data-key="${key}" aria-label="${escapeHtml(label)}" title="${escapeHtml(label)}"${busy ? ' disabled aria-busy="true"' : ''}>
           ${icon(busy ? 'mdi:loading' : icons[a], busy)}</button>`;
       });
-      return `<div class="summary"><div class="line">${escapeHtml(line)}</div>
-        ${buttons.length ? `<div class="controls">${buttons.join('')}</div>` : ''}</div>`;
+      const parts = [`<div class="summary"><div class="line">${escapeHtml(line)}</div>
+        ${buttons.length ? `<div class="controls">${buttons.join('')}</div>` : ''}</div>`];
+      const facts = pcFacts(lang, m, this._locale);
+      if (facts.length) {
+        parts.push(`<dl class="facts">${facts.map(([label, value]) =>
+          `<dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd>`).join('')}</dl>`);
+      }
+      if (m.autoOffKnown) {
+        parts.push(`<div class="toolbar"><span class="switch-label" aria-hidden="true">${escapeHtml(t(lang, 'auto_off'))}</span>
+          ${this._switch('auto_off', 'all', m.autoOffOn, t(lang, 'auto_off'), t(lang, 'auto_off'))}</div>`);
+      }
+      // The forced shut down: apart from the other buttons and less prominent, it does not wait
+      if (shown.force_shutdown) {
+        const busy = this._busy.has('pc:force_shutdown');
+        parts.push(`<div class="force"><button type="button" class="text-btn quiet-danger" data-action="pc"
+          data-pc="force_shutdown" data-key="pc:force_shutdown"${busy ? ' disabled aria-busy="true"' : ''}>
+          ${icon(busy ? 'mdi:loading' : 'mdi:power-plug-off-outline', busy)}
+          <span>${escapeHtml(t(lang, 'pc_force_shutdown'))}</span></button>
+          <p class="hint">${escapeHtml(t(lang, 'force_shutdown_hint'))}</p></div>`);
+      }
+      return parts.join('');
+    }
+
+    _historyBody(m) {
+      const lang = this._lang;
+      const locale = this._locale;
+      if (!m.history.known) return `<p class="hint">${escapeHtml(t(lang, 'history_unknown'))}</p>`;
+      if (!m.history.entries.length) return `<p class="hint">${escapeHtml(t(lang, 'history_empty'))}</p>`;
+      const kinds = { installed: 'history_installed', updated: 'history_updated', removed: 'history_removed' };
+      const sources = { ha: 'history_by_ha', steam: 'history_by_steam' };
+      const rows = m.history.entries.map((entry) => {
+        const name = entry.name || (entry.appid ? gameName(lang, m.names, entry.appid) : '');
+        const meta = [];
+        meta.push(`<span>${escapeHtml(kinds[entry.kind] ? t(lang, kinds[entry.kind]) : entry.kind)}</span>`);
+        const time = formatSince(entry.time, locale);
+        if (time) meta.push(`<span>${escapeHtml(time)}</span>`);
+        if (sources[entry.source]) meta.push(`<span class="badge">${escapeHtml(t(lang, sources[entry.source]))}</span>`);
+        if (entry.kind === 'updated' && entry.oldBuild && entry.newBuild && entry.oldBuild !== entry.newBuild) {
+          meta.push(`<span>${escapeHtml(t(lang, 'history_build', { old: entry.oldBuild, new: entry.newBuild }))}</span>`);
+        }
+        return `<li class="row"><div class="info"><div class="name">${escapeHtml(name)}</div>
+          <div class="meta">${meta.join('')}</div></div></li>`;
+      });
+      return `<ul>${rows.join('')}</ul>`;
     }
 
     _checkButton(m) {
@@ -1542,12 +1848,15 @@ function defineElements() {
           this._run('check', 'check', 'check_updates', {}, []);
           break;
         case 'purchases':
-          this._switchPurchases(target.getAttribute('aria-checked') !== 'true');
+          if (m) this._switchEntity('purchases:all', m.purchasesEntity, target.getAttribute('aria-checked') !== 'true', 'auto_purchases');
+          break;
+        case 'auto_off':
+          if (m) this._switchEntity('auto_off:all', m.autoOffEntity, target.getAttribute('aria-checked') !== 'true', 'auto_off');
           break;
         case 'pc': {
-          // Shut down and restart ask first; wake and lock do not
+          // Shut down, restart, the forced shut down and close games ask first; wake and lock do not
           const pc = target.dataset.pc;
-          if (pc === 'shutdown' || pc === 'restart') this._openDialog({ action: `pc_${pc}` });
+          if (PC_CONFIRM.includes(pc)) this._openDialog({ action: `pc_${pc}` });
           else this._runPc(pc);
           break;
         }
@@ -1564,16 +1873,16 @@ function defineElements() {
       const image = root.querySelector('.dialog-body img');
       const warning = root.querySelector('#dialog-warning');
       const ok = root.querySelector('[data-dialog="ok"]');
-      const pc = request.action === 'pc_shutdown' || request.action === 'pc_restart' ? request.action.slice(3) : '';
+      const pc = pcDialogAction(request.action);
       if (pc) {
         image.hidden = true;
         image.removeAttribute('src');
-        root.querySelector('#dialog-title').textContent = t(lang, `confirm_${pc}_title`);
-        root.querySelector('#dialog-text').textContent = t(lang, `confirm_${pc}_text`);
-        const warnings = this._model ? pcWarnings(pc, this._model) : [];
-        warning.textContent = warnings.map((key) => t(lang, key)).join(' ');
-        warning.hidden = !warnings.length;
-        ok.textContent = t(lang, `action_${pc}`);
+        const texts = pcConfirm(lang, pc, this._model || {});
+        root.querySelector('#dialog-title').textContent = texts.title;
+        root.querySelector('#dialog-text').textContent = texts.text;
+        warning.textContent = texts.warnings.join(' ');
+        warning.hidden = !texts.warnings.length;
+        ok.textContent = texts.ok;
         ok.classList.add('danger');
         ok.classList.remove('primary');
       } else {
@@ -1620,8 +1929,9 @@ function defineElements() {
       else dialog.removeAttribute('open');
       this._confirm = null;
       if (!confirmed || !request) return;
-      if (request.action === 'pc_shutdown' || request.action === 'pc_restart') {
-        this._runPc(request.action.slice(3));
+      const pc = pcDialogAction(request.action);
+      if (pc) {
+        this._runPc(pc);
         return;
       }
       const games = [{ appid: request.appid, name: request.name }];
@@ -1677,8 +1987,9 @@ function defineElements() {
       }
     }
 
-    /** A PC action: wake, shutdown, restart or lock. The switch and button services answer nothing,
-     * so the call is made without return_response; a refused shut down comes back as an error that
+    /** A PC action: wake, shutdown, restart, lock, close_games or force_shutdown. The switch and
+     * button services answer nothing, so the call is made without return_response; a refused shut
+     * down (the PC switch's, not the forced one) comes back as an error that
      * names the reason. The button must still be shown by the current states (a confirm dialog may
      * have stayed open while the agent went offline), and a wake is held until the PC is on. */
     async _runPc(action) {
@@ -1719,10 +2030,10 @@ function defineElements() {
       }, WAKE_HOLD_MS + 100);
     }
 
-    async _switchPurchases(on) {
-      const key = 'purchases:all';
-      const entityId = this._model && this._model.purchasesEntity;
-      if (!entityId || this._busy.has(key)) return;
+    /** Switches one of the integration's own switches (new purchases, auto off); the switch shows
+     * the new state once Home Assistant reports it. */
+    async _switchEntity(key, entityId, on, labelKey) {
+      if (!entityId || !this._hass || this._busy.has(key)) return;
       this._busy.add(key);
       this._lastBody = '';
       this._renderBody();
@@ -1734,7 +2045,7 @@ function defineElements() {
           target: { entity_id: entityId },
         });
       } catch (err) {
-        this._addMessage('error', t(this._lang, 'msg_error', { name: t(this._lang, 'auto_purchases'), error: errorText(err) }));
+        this._addMessage('error', t(this._lang, 'msg_error', { name: t(this._lang, labelKey), error: errorText(err) }));
       } finally {
         this._busy.delete(key);
         this._lastBody = '';

@@ -747,11 +747,12 @@ function Get-SteamEngineDiscovery {
         device                = $device
     })
     # PC buttons, available while the agent is online (key: the command, also the end of the default
-    # entity ID button.steam_pc_<key>)
+    # entity ID button.steam_pc_<key>). Close games: since 0.5; an older agent ignores the command.
     foreach ($k in @(
-            @{ uid = 'herunterfahren'; key = 'shutdown'; name = 'Shut down PC'; icon = 'mdi:power' },
-            @{ uid = 'neustarten';     key = 'restart';  name = 'Restart PC';   icon = 'mdi:restart' },
-            @{ uid = 'sperren';        key = 'lock';     name = 'Lock PC';      icon = 'mdi:lock' })) {
+            @{ uid = 'herunterfahren'; key = 'shutdown';    name = 'Shut down PC'; icon = 'mdi:power' },
+            @{ uid = 'neustarten';     key = 'restart';     name = 'Restart PC';   icon = 'mdi:restart' },
+            @{ uid = 'sperren';        key = 'lock';        name = 'Lock PC';      icon = 'mdi:lock' },
+            @{ uid = 'close_games';    key = 'close_games'; name = 'Close games';  icon = 'mdi:close-box-multiple' })) {
         & $add 'button' ('steam_agent_' + $k.uid) ([ordered]@{
             name                  = $k.name
             unique_id             = 'steam_agent_' + $k.uid

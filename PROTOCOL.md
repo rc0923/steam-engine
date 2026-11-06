@@ -30,6 +30,7 @@ Retained topics keep their last message, so Home Assistant has the state again a
 | `shutdown` | shut the PC down |
 | `restart` | restart the PC |
 | `lock` | lock the PC |
+| `close_games` | (since 0.5) close all running games: every process of the logged-on user's session whose executable lies in the install folder (`<library>\steamapps\common\<installdir>\`) of an app Steam runs right now (`RunningAppID` and every app with `Running` = 1 under `HKCU\Software\Valve\Steam\Apps`, so several games at once are covered). The Steam client itself is never touched, nor a tool in `steamapps\common` that Steam did not start (e.g. Wallpaper Engine started with Windows). The games are asked to close first (their main window gets a close request); those still running after 10 s are stopped by force. A process that cannot be stopped (elevated, an anti-cheat service) is skipped and logged. The agent keeps taking commands meanwhile and sends its state about 3 s after the end, so `game_running` turns `OFF` without waiting for the next round. Older agents ignore it |
 | `ping` | nothing, only a line in `steam-agent.log` (tests the command path) |
 | `run:<name>[:<arg>]` | run a plugin script from `plugins.psd1`; the argument goes to it as `-Job` (command and argument are lower-cased; the argument may only contain a-z, 0-9 and `_ . , = ; -`, otherwise the command is ignored) |
 
@@ -197,5 +198,6 @@ integration finds the agent's entities by these unique IDs. `default_entity_id` 
 | Shut down PC | button | `steam_agent_herunterfahren` | `button.steam_pc_shutdown` |
 | Restart PC | button | `steam_agent_neustarten` | `button.steam_pc_restart` |
 | Lock PC | button | `steam_agent_sperren` | `button.steam_pc_lock` |
+| Close games (since 0.5) | button | `steam_agent_close_games` | `button.steam_pc_close_games` |
 | Run `<name>` (plugin command) | button | `steam_agent_cmd_<name>` | `button.steam_pc_run_<name>` |
 | Busy `<name>` (plugin busy entry) | binary_sensor | `steam_agent_busy_<name>` | `binary_sensor.steam_pc_busy_<name>` |

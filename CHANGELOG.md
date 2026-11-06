@@ -70,6 +70,16 @@ games, and installs, updates, starts and uninstalls the game of the row you tap.
   integration serves the card itself and loads it into the frontend (no resource entry, no HACS
   frontend repository); `frontend` and `http` are new dependencies in `manifest.json`. The card finds
   its entities with `steam_engine/entities`, so renamed entities work. No new entities.
+- The card's PC section also shows a short status list (Steam running, Steam busy, last input,
+  network throughput, safe to shut down with the planned auto off time, a busy plugin), the switch
+  *Auto off when idle*, a button to close the running games (only while the agent is online and a
+  game runs; it asks first and names the game) and, set apart, *Shut down anyway*: it presses the
+  agent's shut down button, so the PC shuts down even while Steam downloads, a job runs, a plugin
+  needs it or a game runs; its confirmation lists which of these apply right now. New section
+  *Update history* (`history`, collapsed by default) with the last 10 entries of the agent's
+  history, newest first. `steam_engine/entities` names the agent's new close games button
+  (`close_games_button`); the card shows that button only once the PC side is on 0.5.0 (see
+  *Changes (PC side)*).
 - Settings: emptied text fields (Steam Web API key, Steam ID, the two links) are saved empty; before,
   the old value came back, so owned games could not be switched off again.
 - Settings: the notify service may be entered with or without "notify." in front; a changed one
@@ -190,6 +200,12 @@ games, and installs, updates, starts and uninstalls the game of the row you tap.
   Home Assistant.
 - Agent: its time limits run in UTC, so the change to or from summer time no longer causes a
   reconnect or an hour too much of "busy".
+- Agent: new command `close_games` and button *Close games* (`button.steam_pc_close_games`,
+  unique ID `steam_agent_close_games`). It closes every game Steam runs right now (also several at
+  once): first it asks them to close, after 10 s it stops the ones still running. The Steam client
+  and tools in `steamapps\common` that Steam did not start are left alone. The state follows about
+  3 s after the end. An agent of 0.4 ignores the command and has no button, so the card's *Close
+  the running games* appears only after the PC update.
 - Agent: less work every 20 seconds (manifests read only when they changed, the default route looked
   up every 5 minutes, the Steam registry key read once). A network rate that cannot be measured is
   logged once, and `network_adapter` is empty meanwhile.
