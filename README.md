@@ -271,8 +271,12 @@ The MQTT details are in [PROTOCOL.md](PROTOCOL.md).
 ## Dashboard card
 
 The integration brings a card for the dashboard, **Steam Engine** (`custom:steam-engine-card`). It
-looks like Home Assistant's own tile cards: chips, coloured tags and pill buttons, with
-colour only for state (green running or on, blue a job or something to do, amber attention, red
+comes in two styles (option `style`): **tiles**, the default described first, and **library**, which
+puts the game artwork first (see [Style library](#style-library)). Both show the same parts and do
+the same actions.
+
+The tiles style looks like Home Assistant's own tile cards: chips, coloured tags and pill buttons,
+with colour only for state (green running or on, blue a job or something to do, amber attention, red
 danger). From top to bottom:
 
 - **Status** (always shown): the game running on the PC with its header image and since when (a
@@ -309,6 +313,40 @@ danger). From top to bottom:
 Texts follow the language of your Home Assistant user (English and German), numbers and dates its
 locale. Colours come from the theme, so light and dark themes both work.
 
+### Style library
+
+With `style: library` the card looks like a game library:
+
+- **Hero**: the running game as a large header image with its name and since when. While no game
+  runs but a job downloads, the hero shows that game with the percent and a progress bar along its
+  bottom edge; otherwise the job is a row with the game's small image, percent, progress bar, phase
+  and the queue. Chips below show the updates and the free space.
+- **PC**: a slim bar with PC on or off and the agent, the line about what keeps the PC awake and
+  *Details* (the status values as small chips, closed at first and remembered in this browser), the
+  PC buttons (switch on, shut down, restart, lock, close games), *Auto off when idle* and, set apart,
+  *Shut down anyway*.
+- **Segments** for the lists, in the same order and with the same remembered choice as the tabs
+  (*Space* first). *Installed*, *Updates* and *Owned* are a grid of the games' Steam capsule images,
+  two columns on a phone and more on a wide card, each with its name, size and last played, small
+  badges for the state (running, downloading, queued, update, new purchase, drive missing) and a mark
+  for automatic updates; games with an update have a coloured frame. *Updates* keeps *Install all*
+  and *Check for updates* above the grid, *Owned* the switch for new purchases. *History* and
+  *Space* are simple lists as in the tiles style.
+- A tap on a game opens its **sheet** from the bottom (a centred dialog on a wide screen): the
+  header image, the state and size, last played and the size of a pending update, and every action
+  the game has right now: *Start*, *Update*, the switch for automatic updates and *Uninstall*, or
+  *Install* for an owned game. The sheet keeps the game that was tapped, checks again against the
+  current state when you tap an action, and closes with *Close*, Escape, a tap beside it or when you
+  leave the page. *Uninstall* and *Install* ask first, as in the tiles style; *Start* and *Update*
+  close the sheet so the card's message about the action is visible.
+
+The images come straight from Steam's CDN
+(`https://cdn.cloudflare.steamstatic.com/steam/apps/<appid>/capsule_231x87.jpg`, about 10 KB each,
+and `header.jpg` for the hero and the sheet); they load only when they scroll into view, and the
+browser caches them. Your browser fetches them, Home Assistant does not. With `show_images: false`
+no image is loaded: the grid then shows a tinted tile with the game's name instead, as it does for a
+game Steam has no image for.
+
 ### Adding the card
 
 Nothing to install: the integration serves the card itself and loads it into the frontend
@@ -331,12 +369,13 @@ pop-up): add it to the pop-up's cards like any other card.
 | Option | Default | Meaning |
 |---|---|---|
 | `title` | none | Title above the card |
+| `style` | `tiles` | `tiles` (rows and tiles) or `library` (game artwork, see [Style library](#style-library)). Another value shows the tiles style |
 | `sections` | all, in this order: `status`, `pc`, `free_space`, `updates`, `installed`, `history`, `not_installed` | Which parts the card shows. `status` and `pc` are the top area (in their order here; left out, they are hidden), the others are the tabs, in this order |
 | `collapsed` | – | **Deprecated**: the lists are tabs now. The option is still accepted and ignored, so older cards keep working; remove it when you edit the card |
-| `show_images` | `true` | Header image of the game from the Steam CDN, for the running game and in the confirmations (the lists have no images) |
+| `show_images` | `true` | Images of the games from the Steam CDN: in the tiles style the header image of the running game and in the confirmations (the lists have no images); in the library style also the hero, the capsules of the grid and the sheet. Off, the library style shows tinted tiles with the names |
 | `actions_when_pc_off` | `true` | Show *Start*, *Uninstall*, *Install*, *Update* and *Install all* while the PC is off (see below); the PC area's *Switch the PC on* always shows while the PC is off |
 
-The card editor sets `title`, `show_images` and `actions_when_pc_off`; `sections` is set in YAML
+The card editor sets `title`, `style`, `show_images` and `actions_when_pc_off`; `sections` is set in YAML
 (*Show code editor*). An example:
 
 ```yaml
@@ -356,7 +395,8 @@ actions_when_pc_off: false
 Every game button carries the app ID of the game in its row and calls the integration's action
 (`steam_engine.install`, `uninstall`, `launch`, `set_auto_update`, `check_updates`) for exactly that
 game, so a list that changes in between (e.g. right after another uninstall) cannot hit the game
-next to it. A button stays locked until the action answers.
+next to it. A button stays locked until the action answers. In the library style the buttons are in
+the game's sheet, which keeps the app ID of the game tapped in the same way.
 
 - **Uninstall** always asks first, in a dialog with the game's name, its size and picture. The
   dialog keeps the game that was tapped, whatever the list does meanwhile. **Install** asks too

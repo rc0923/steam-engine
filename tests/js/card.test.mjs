@@ -789,3 +789,142 @@ test('the confirmations: game picture, colours and the PC switched on for it', (
   assert.deepEqual([pc.title, pc.ok, pc.tone, pc.image, pc.icon], ['Restart the PC?', 'Restart', 'red', '', card.PC_ICONS.restart]);
   assert.deepEqual(pc.warnings, ['A game is running and will be closed.']);
 });
+
+// --- library style ---
+
+test('the style: tiles by default, library on request, anything else falls back to tiles', () => {
+  assert.deepEqual(card.STYLES, ['tiles', 'library']);
+  assert.equal(card.normalizeConfig({}).style, 'tiles');
+  assert.equal(card.normalizeConfig({ style: 'library' }).style, 'library');
+  assert.equal(card.normalizeConfig({ style: 'Library' }).style, 'tiles');
+  assert.equal(card.normalizeConfig({ style: 'grid' }).style, 'tiles');
+  assert.equal(card.normalizeConfig({ style: null }).style, 'tiles');
+  assert.equal(card.normalizeStyle(42), 'tiles');
+  // The editor's labels exist in both languages
+  for (const style of card.STYLES) {
+    assert.notEqual(card.t('en', `style_${style}`), `style_${style}`);
+    assert.notEqual(card.t('de', `style_${style}`), `style_${style}`);
+  }
+});
+
+test('capsule images and placeholder colours come from the app ID', () => {
+  assert.equal(card.capsuleUrl('440'), 'https://cdn.cloudflare.steamstatic.com/steam/apps/440/capsule_231x87.jpg');
+  assert.equal(card.capsuleUrl('a/b'), 'https://cdn.cloudflare.steamstatic.com/steam/apps/a%2Fb/capsule_231x87.jpg');
+  const hue = card.placeholderHue('1517290');
+  assert.equal(hue, card.placeholderHue('1517290'));
+  assert.ok(Number.isInteger(hue) && hue >= 0 && hue < 360);
+  assert.notEqual(card.placeholderHue('440'), card.placeholderHue('550'));
+  assert.equal(card.placeholderHue(''), 0);
+});
+
+const libModel = () => ({
+  pcOn: true,
+  playing: '1',
+  job: { active: true, appid: '2', percent: 40 },
+  open: new Set(['2', '3']),
+  updates: [{ appid: '4', name: 'Delta', size_mb: 2048, auto: true }, { appid: '3', name: 'Gamma', size_mb: 100 }],
+  autoUpdate: new Set(['4', '5']),
+  library: [
+    { appid: '1', name: 'Alpha', size_mb: 512, last_played: '2026-11-06', unavailable: false },
+    { appid: '2', name: 'Beta', size_mb: 1024, last_played: '', unavailable: false },
+    { appid: '3', name: 'Gamma', size_mb: 3000, last_played: '', unavailable: false },
+    { appid: '4', name: 'Delta', size_mb: 4096, last_played: '2026-10-01', unavailable: false },
+    { appid: '5', name: 'Epsilon', size_mb: 5000, last_played: '', unavailable: false },
+    { appid: '6', name: 'Zeta', size_mb: 6000, last_played: '', unavailable: true },
+  ],
+  notInstalled: { known: true, games: [{ appid: '8', name: 'Theta', new: true }, { appid: '9', name: '' }] },
+  names: new Map([['9', 'Iota']]),
+});
+
+test('a capsule of the grid: state flags, meta line, auto mark and accessible name', () => {
+  const m = libModel();
+  const keys = (tile) => tile.flags.map((f) => f.key);
+  const playing = card.gridTile('en', 'en', 'installed', m.library[0], m);
+  assert.deepEqual(keys(playing), ['badge_playing']);
+  assert.deepEqual(playing.flags[0], { key: 'badge_playing', tone: 'green', icon: 'mdi:play', text: 'playing' });
+  assert.equal(playing.meta[0], '512 MB');
+  assert.match(playing.meta[1], /^last played /);
+  assert.equal(playing.update, false);
+  // In the job: downloading, no percent (a progress tick must not change the grid)
+  const running = card.gridTile('en', 'en', 'installed', m.library[1], m);
+  assert.deepEqual(keys(running), ['tag_downloading']);
+  assert.deepEqual(running.meta, ['1 GB', 'never played']);
+  assert.equal(JSON.stringify(running).includes('40'), false);
+  // Queued with an update: queued, no update flag, but still marked as having one
+  const queued = card.gridTile('en', 'en', 'installed', m.library[2], m);
+  assert.deepEqual(keys(queued), ['badge_queued']);
+  assert.equal(queued.update, true);
+  // An update, automatic
+  const update = card.gridTile('en', 'en', 'installed', m.library[3], m);
+  assert.deepEqual([keys(update), update.update, update.auto], [['tag_update'], true, true]);
+  assert.equal(update.label, `Delta, update, 4 GB, last played ${card.formatDate('2026-10-01', 'en')}, Automatic updates`);
+  // A missing drive: dimmed, no auto mark, no last played
+  const off = card.gridTile('de', 'de', 'installed', m.library[5], m);
+  assert.deepEqual([off.off, off.auto, off.update, keys(off)], [true, false, false, ['tag_drive_missing']]);
+  assert.deepEqual(off.meta, ['5,9 GB']);
+  // The updates list: every game has the update flag unless it is in the job or the queue
+  const upd = card.gridTile('en', 'en', 'updates', m.updates[0], m);
+  assert.deepEqual([keys(upd), upd.meta, upd.auto, upd.update], [['tag_update'], ['update 2 GB'], true, true]);
+  assert.deepEqual(keys(card.gridTile('en', 'en', 'updates', m.updates[1], m)), ['badge_queued']);
+  // Owned games: new purchases flagged, the name from the names map, no meta
+  const fresh = card.gridTile('en', 'en', 'not_installed', m.notInstalled.games[0], m);
+  assert.deepEqual([keys(fresh), fresh.meta, fresh.auto], [['badge_new'], [], false]);
+  assert.equal(card.gridTile('en', 'en', 'not_installed', m.notInstalled.games[1], m).name, 'Iota');
+});
+
+test('the detail of a game merges the lists and knows when the game is gone', () => {
+  const m = libModel();
+  const delta = card.gameDetail('en', '4', m);
+  assert.deepEqual([delta.name, !!delta.installed, !!delta.update, delta.owned, delta.auto, delta.known],
+    ['Delta', true, true, null, true, true]);
+  assert.deepEqual([card.gameDetail('en', '1', m).playing, card.gameDetail('en', '2', m).running, card.gameDetail('en', '3', m).queued],
+    [true, true, true]);
+  assert.equal(card.gameDetail('en', '2', m).queued, false);
+  assert.equal(card.gameDetail('en', '9', m).name, 'Iota');
+  assert.equal(card.gameDetail('en', '6', m).unavailable, true);
+  const gone = card.gameDetail('en', '77', m);
+  assert.deepEqual([gone.known, gone.name], [false, 'Game 77']);
+  assert.equal(card.gameDetail('en', '1', { ...m, library: null }).installed, null);
+});
+
+test('the actions of a game sheet follow the state of the game', () => {
+  const m = libModel();
+  const config = card.normalizeConfig({ style: 'library' });
+  const actions = (appid, model = m, cfg = config) => card.sheetActions(card.gameDetail('en', appid, model), model, cfg);
+  assert.deepEqual(actions('5'), ['launch', 'auto', 'uninstall']);
+  assert.deepEqual(actions('4'), ['launch', 'update', 'auto', 'uninstall']);
+  // The running game: only its switch
+  assert.deepEqual(actions('1'), ['auto']);
+  // In the job or the queue: no update
+  assert.deepEqual(actions('3'), ['launch', 'auto', 'uninstall']);
+  // A missing drive: nothing
+  assert.deepEqual(actions('6'), []);
+  // Owned, not installed: install, not while queued
+  assert.deepEqual(actions('8'), ['install']);
+  assert.deepEqual(actions('8', { ...m, open: new Set(['8']) }), []);
+  // PC off: the actions stay by default, only the switch without actions_when_pc_off
+  const off = { ...m, pcOn: false };
+  assert.deepEqual(actions('4', off), ['launch', 'update', 'auto', 'uninstall']);
+  const noActions = card.normalizeConfig({ style: 'library', actions_when_pc_off: false });
+  assert.deepEqual(actions('4', off, noActions), ['auto']);
+  assert.deepEqual(actions('8', off, noActions), []);
+  assert.deepEqual(actions('77'), []);
+  assert.deepEqual(card.sheetActions(null, m, config), []);
+});
+
+test('the flags and info line of a game sheet', () => {
+  const m = libModel();
+  const keys = (appid) => card.sheetFlags('en', card.gameDetail('en', appid, m)).map((f) => f.key);
+  assert.deepEqual(keys('1'), ['badge_playing']);
+  assert.deepEqual(keys('2'), ['tag_downloading']);
+  assert.deepEqual(keys('3'), ['badge_queued']);
+  assert.deepEqual(keys('4'), ['tag_update']);
+  assert.deepEqual(keys('6'), ['tag_drive_missing']);
+  assert.deepEqual(keys('8'), ['badge_new', 'not_installed']);
+  assert.deepEqual(keys('9'), ['not_installed']);
+  assert.deepEqual(card.sheetMeta('en', 'en', card.gameDetail('en', '4', m)),
+    ['4 GB', `last played ${card.formatDate('2026-10-01', 'en')}`, 'update 2 GB']);
+  assert.deepEqual(card.sheetMeta('de', 'de', card.gameDetail('de', '6', m)), ['5,9 GB', 'Laufwerk nicht verfügbar']);
+  assert.deepEqual(card.sheetMeta('en', 'en', card.gameDetail('en', '8', m)), []);
+  for (const key of Object.keys(card.FLAG_ICONS)) assert.notEqual(card.t('de', key), key);
+});

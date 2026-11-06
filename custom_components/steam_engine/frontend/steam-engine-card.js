@@ -15,8 +15,9 @@
 //   entity IDs, busy locks, dialogs, messages, service calls).
 // - The render layer turns a view (the model plus the card's own state) into HTML. It never calls
 //   Home Assistant; the controller finds its controls by their data-action / data-key attributes.
-//   Today there is one style, "tiles" (see RENDERERS). A second style plugs in there without
-//   touching the logic.
+//   There are two styles (see RENDERERS), chosen by the option style: "tiles" (Home Assistant
+//   tiles and rows) and "library" (game artwork: a grid of capsule images and a detail sheet per
+//   game). Both share the logic layer.
 // The custom elements are only defined where a browser provides them, so the module can be
 // imported in node.
 
@@ -31,6 +32,10 @@ export const TOP_SECTIONS = ['status', 'pc'];
 export const LIST_SECTIONS = ['free_space', 'updates', 'installed', 'history', 'not_installed'];
 export const HISTORY_LIMIT = 10; // entries of the update history the card shows
 export const PICTURE_URL = 'https://cdn.cloudflare.steamstatic.com/steam/apps/{appid}/header.jpg';
+// The small capsule image (231 x 87, about 10 KB) of the library style's grid
+export const CAPSULE_URL = 'https://cdn.cloudflare.steamstatic.com/steam/apps/{appid}/capsule_231x87.jpg';
+// The card's styles, the first is the default
+export const STYLES = ['tiles', 'library'];
 const TAB_STORAGE_KEY = 'steam-engine-card.tab';
 const DETAILS_STORAGE_KEY = 'steam-engine-card.pc-details'; // '1' while the PC details are open
 const REFETCH_MS = 60 * 1000; // at most one steam_engine/entities request per minute
@@ -221,6 +226,14 @@ export const TEXTS = {
     tag_downloading: 'downloading',
     tag_update: 'update',
     used_percent: '{percent} % used',
+    editor_style: 'Style',
+    style_tiles: 'Tiles',
+    style_library: 'Library (game artwork)',
+    action_close: 'Close',
+    not_installed: 'not installed',
+    update_size: 'update {size}',
+    tag_drive_missing: 'drive missing',
+    sheet_pc_off: 'Switch the PC on to start, update, install or uninstall the game.',
   },
   de: {
     card_name: 'Steam Engine',
@@ -399,6 +412,14 @@ export const TEXTS = {
     tag_downloading: 'lädt',
     tag_update: 'Update',
     used_percent: '{percent} % belegt',
+    editor_style: 'Darstellung',
+    style_tiles: 'Kacheln',
+    style_library: 'Bibliothek (Spielbilder)',
+    action_close: 'Schließen',
+    not_installed: 'nicht installiert',
+    update_size: 'Update {size}',
+    tag_drive_missing: 'Laufwerk fehlt',
+    sheet_pc_off: 'PC einschalten, um das Spiel zu starten, zu aktualisieren, zu installieren oder zu deinstallieren.',
   },
 };
 
@@ -516,6 +537,18 @@ export function pictureUrl(appid) {
   return PICTURE_URL.replace('{appid}', encodeURIComponent(String(appid)));
 }
 
+export function capsuleUrl(appid) {
+  return CAPSULE_URL.replace('{appid}', encodeURIComponent(String(appid)));
+}
+
+/** A hue (0-359) from the app ID, for the tinted placeholder of a game without a picture: the same
+ * game always gets the same colour, neighbours in the grid usually differ. */
+export function placeholderHue(appid) {
+  let hash = 0;
+  for (const ch of String(appid || '')) hash = (hash * 31 + ch.charCodeAt(0)) % 3600;
+  return (hash * 7) % 360;
+}
+
 export function escapeHtml(value) {
   return String(value === undefined || value === null ? '' : value)
     .replace(/&/g, '&amp;')
@@ -535,10 +568,15 @@ function sectionList(value, fallback, option) {
   return [...new Set(value)];
 }
 
+/** The style of the card: one of STYLES, 'tiles' for anything else (a typo or a style of a newer
+ * version shows the card instead of an error). */
+export function normalizeStyle(value) {
+  return STYLES.includes(value) ? value : STYLES[0];
+}
+
 /** The card's configuration with defaults; throws on a wrong one (Home Assistant shows the error).
  * collapsed is deprecated since 0.5.0 (the lists are tabs now): it is still accepted, whatever it
- * holds, and ignored. A second style would add an option style here (e.g. 'tiles' | 'library'),
- * checked against the keys of RENDERERS; with only one style there is no option. */
+ * holds, and ignored. */
 export function normalizeConfig(config) {
   if (!config || typeof config !== 'object' || Array.isArray(config)) {
     throw new Error('Invalid configuration');
@@ -546,6 +584,7 @@ export function normalizeConfig(config) {
   return {
     ...config,
     title: config.title === undefined || config.title === null ? '' : String(config.title),
+    style: normalizeStyle(config.style),
     sections: sectionList(config.sections, SECTIONS, 'sections'),
     show_images: config.show_images !== false,
     actions_when_pc_off: config.actions_when_pc_off !== false,
@@ -1107,6 +1146,150 @@ export function confirmContent(lang, request, m, config, locale) {
   };
 }
 
+// --- library style: grid tiles and the game sheet ---------------------------------------------
+
+/** The icon of each state flag on a capsule of the library style. */
+export const FLAG_ICONS = {
+  badge_playing: 'mdi:play',
+  tag_downloading: 'mdi:download',
+  badge_queued: 'mdi:timer-sand',
+  tag_update: 'mdi:update',
+  badge_new: 'mdi:new-box',
+  tag_drive_missing: 'mdi:harddisk-remove',
+  not_installed: 'mdi:download-off-outline',
+};
+
+function flag(lang, key, tone) {
+  return { key, tone, icon: FLAG_ICONS[key] || '', text: t(lang, key) };
+}
+
+/** One capsule of the library style's grid for a game of the list installed, updates or
+ * not_installed: { appid, name, list, off, update, auto, flags, meta, label }. flags are the state
+ * badges on the image ({ key, tone, icon, text }, the most important first; automatic updates are a
+ * mark in the meta line instead), meta the short line under the name, label the accessible name of
+ * the tile. Nothing in it changes with the progress of a job, so a progress tick does not touch the
+ * grid. */
+export function gridTile(lang, locale, list, game, m) {
+  const name = game.name || gameName(lang, m && m.names, game.appid);
+  const state = rowState(list, game, m);
+  const flags = state.tags.filter((tag) => tag.key !== 'badge_auto').map((tag) => flag(lang, tag.key, tag.tone));
+  const busy = flags.some((f) => f.key === 'tag_downloading' || f.key === 'badge_queued');
+  if (list === 'updates' && !busy) flags.push(flag(lang, 'tag_update', 'amber'));
+  const off = list === 'installed' && game.unavailable === true;
+  if (off) flags.push(flag(lang, 'tag_drive_missing', 'neutral'));
+  const updates = (m && m.updates) || [];
+  const update = list === 'updates' || (list === 'installed' && !off && updates.some((g) => g.appid === game.appid));
+  const auto = list !== 'not_installed' && !off && !!m && !!m.autoUpdate && m.autoUpdate.has(game.appid);
+  const meta = [];
+  if (list === 'installed') {
+    meta.push(formatSize(game.size_mb, locale));
+    if (!off) {
+      const date = formatDate(game.last_played, locale);
+      meta.push(date ? t(lang, 'last_played', { date }) : t(lang, 'never_played'));
+    }
+  } else if (list === 'updates') {
+    const size = formatSize(game.size_mb, locale);
+    if (size) meta.push(t(lang, 'update_size', { size }));
+  }
+  const shownMeta = meta.filter(Boolean);
+  const label = [name, ...flags.map((f) => f.text), ...shownMeta, ...(auto ? [t(lang, 'auto_update')] : [])].join(', ');
+  return { appid: game.appid, name, list, off, update, auto, flags, meta: shownMeta, label };
+}
+
+/** Everything the sheet of one game shows, from the current model: the game in the library
+ * (installed), in the updates (update) and among the owned games (owned), each null when it is not
+ * there, and its state. known is false once the game is in none of them (it was uninstalled and is
+ * not owned): the sheet closes then. */
+export function gameDetail(lang, appid, m) {
+  const id = String(appid === undefined || appid === null ? '' : appid);
+  const find = (list) => (Array.isArray(list) ? list.find((g) => g.appid === id) : null) || null;
+  const installed = find(m && m.library);
+  const update = find(m && m.updates);
+  const owned = find(m && m.notInstalled && m.notInstalled.games);
+  const name = (installed && installed.name) || (update && update.name) || (owned && owned.name)
+    || gameName(lang, m && m.names, id);
+  const job = (m && m.job) || {};
+  const running = !!job.active && job.appid === id;
+  const open = (m && m.open) || new Set();
+  return {
+    appid: id,
+    name,
+    known: !!(installed || update || owned),
+    installed,
+    update,
+    owned,
+    playing: !!m && !!id && id === m.playing,
+    running,
+    queued: open.has(id) && !running,
+    auto: !!m && !!m.autoUpdate && m.autoUpdate.has(id),
+    unavailable: !!installed && installed.unavailable === true,
+  };
+}
+
+/** The actions of a game's sheet, in this order: launch, update, auto (the automatic updates
+ * switch), uninstall for an installed game; install for an owned game that is not installed. The
+ * same rules as the rows of the tiles style (rowActions): nothing for the running game but its
+ * switch, nothing on a missing drive, no update or install while the game is in the job or the
+ * queue, and only the switch while the PC is off with actions_when_pc_off off. */
+export function sheetActions(detail, m, config) {
+  if (!detail || !m) return [];
+  const base = {
+    playing: m.playing,
+    pcOn: m.pcOn,
+    actionsWhenPcOff: !config || config.actions_when_pc_off !== false,
+    open: m.open,
+  };
+  const actions = [];
+  const lib = detail.installed ? rowActions({ ...base, list: 'installed', game: detail.installed }) : null;
+  if (lib && lib.launch) actions.push('launch');
+  if (detail.update && !detail.unavailable && rowActions({ ...base, list: 'updates', game: detail.update }).update) {
+    actions.push('update');
+  }
+  if (lib && lib.autoUpdate) actions.push('auto');
+  if (lib && lib.uninstall) actions.push('uninstall');
+  if (!detail.installed && !detail.update && detail.owned
+    && rowActions({ ...base, list: 'not_installed', game: detail.owned }).install) {
+    actions.push('install');
+  }
+  return actions;
+}
+
+/** The state flags of a game's sheet ({ key, tone, icon, text }): running, in the job or queued, an
+ * update, a new purchase, not installed, a missing drive. */
+export function sheetFlags(lang, detail) {
+  const flags = [];
+  if (detail.playing) flags.push(flag(lang, 'badge_playing', 'green'));
+  if (detail.running) flags.push(flag(lang, 'tag_downloading', 'blue'));
+  else if (detail.queued) flags.push(flag(lang, 'badge_queued', 'neutral'));
+  if (detail.update && !detail.running && !detail.queued) flags.push(flag(lang, 'tag_update', 'amber'));
+  if (!detail.installed && !detail.update && detail.owned) {
+    if (detail.owned.new) flags.push(flag(lang, 'badge_new', 'blue'));
+    flags.push(flag(lang, 'not_installed', 'neutral'));
+  }
+  if (detail.unavailable) flags.push(flag(lang, 'tag_drive_missing', 'neutral'));
+  return flags;
+}
+
+/** The info line of a game's sheet: size, last played (or the missing drive) and the size of a
+ * pending update, as texts. */
+export function sheetMeta(lang, locale, detail) {
+  const meta = [];
+  if (detail.installed) {
+    meta.push(formatSize(detail.installed.size_mb, locale));
+    if (detail.unavailable) {
+      meta.push(t(lang, 'drive_unavailable'));
+    } else {
+      const date = formatDate(detail.installed.last_played, locale);
+      meta.push(date ? t(lang, 'last_played', { date }) : t(lang, 'never_played'));
+    }
+  }
+  if (detail.update) {
+    const size = formatSize(detail.update.size_mb, locale);
+    if (size) meta.push(t(lang, 'update_size', { size }));
+  }
+  return meta.filter(Boolean);
+}
+
 /** The service call of a PC action: the integration's PC switch for wake and shut down (it refuses
  * the shut down while Steam or a plugin keeps the PC busy), the agent's buttons for restart, lock,
  * close games and the forced shut down (the agent shuts down at once, the integration's checks do
@@ -1245,16 +1428,23 @@ function errorText(err) {
 // --- render layer ----------------------------------------------------------------------------
 // A renderer is an object with:
 //   styles             CSS of the card's shadow root
-//   shell()            HTML of the card: elements .title, .body, .messages and a <dialog>
+//   shell()            HTML of the card: elements .title, .body, .messages and a <dialog> (the
+//                      confirmations), optionally a <dialog class="sheet"> (a game's sheet)
 //   parts(view)        the body as [[key, html], ...], each html exactly one element; the
 //                      controller replaces only parts whose HTML changed (a progress tick must
 //                      not rebuild the buttons of a list and swallow a tap)
 //   dialog(view, c)    the inside of the <dialog> for confirmContent c: elements #dialog-title and
 //                      #dialog-text, buttons data-dialog="cancel" and data-dialog="ok"
+//   sheet(view, d, a)  only with a sheet: its inside for gameDetail d and sheetActions a, with
+//                      #sheet-title and #sheet-text and a button data-action="sheet_close"
 //   message(view, msg) one message { id, type, text } with a dismiss button (data-action="dismiss")
 //   cardSize(config)   the size for getCardSize
 // view: { lang, locale, config, m (buildModel), tab (the selected tab), details (the PC status
-// details are open), busy(key), wakeBusy }.
+// details are open), busy(key), wakeBusy, failed(url) (an image that did not load) }.
+// An element with data-morph is updated in place instead of being replaced when its HTML changes:
+// its attributes are set and its children matched by data-k (or by position) and updated the same
+// way, so an unchanged image is not loaded again and a progress bar keeps its transition. Only
+// element children count in such an element (no text of its own).
 // Controls carry data-action (and data-appid, data-name, data-size, data-pc, data-tab, data-id as
 // the action needs) and data-key, which the controller uses for busy locks and to keep the focus.
 
@@ -1626,6 +1816,65 @@ function checkButton(view) {
   return pill(view, 'check', t(view.lang, busy ? 'action_checking' : 'action_check'), 'mdi:refresh', busy, 'quiet');
 }
 
+// --- PC parts shared by both styles ---
+
+const FACT_ICONS = {
+  steam: 'mdi:steam', steam_busy: 'mdi:progress-download', last_input: 'mdi:keyboard-outline', network: 'mdi:lan',
+  safe: 'mdi:shield-check-outline', off_at: 'mdi:timer-outline', plugin: 'mdi:puzzle-outline',
+};
+
+function factIcon(f) {
+  return f.warn && f.key === 'safe' ? 'mdi:alert-outline' : FACT_ICONS[f.key];
+}
+
+/** The PC buttons but the forced shut down, as tinted buttons with icon and short label. */
+function pcButtons(view, shown) {
+  const lang = view.lang;
+  return ['wake', 'shutdown', 'restart', 'lock', 'close_games'].filter((a) => shown[a]).map((a) => {
+    const key = `pc:${a}`;
+    const busy = view.busy(key) || (a === 'wake' && view.wakeBusy);
+    const label = t(lang, `pc_${a}`);
+    const variant = a === 'wake' ? ' primary' : (a === 'lock' ? '' : ' danger');
+    return `<button type="button" class="cb${variant}" data-action="pc" data-pc="${a}" data-key="${key}"
+      aria-label="${escapeHtml(label)}" title="${escapeHtml(label)}"${busyAttr(busy)}>
+      ${icon(busy ? 'mdi:loading' : PC_ICONS[a], busy)}<span aria-hidden="true">${escapeHtml(t(lang, `btn_${a}`))}</span></button>`;
+  });
+}
+
+/** What keeps the PC from being shut down, as one line ('' when nothing does). */
+function holdLine(view) {
+  const hold = pcHold(view.lang, view.m);
+  return hold ? `<div class="s hold">${icon('mdi:alert-outline')}<span>${escapeHtml(hold)}</span></div>` : '';
+}
+
+// The status details sit behind a disclosure (closed by default, remembered in the browser); only
+// what keeps the PC from being shut down stays visible, as one line under the state
+function detailsToggle(view, facts) {
+  if (!facts.length) return '';
+  const open = !!view.details;
+  return `<button type="button" class="disc" data-action="details" data-key="pc:details" aria-expanded="${open ? 'true' : 'false'}"
+    aria-controls="pc-details" aria-label="${escapeHtml(t(view.lang, 'pc_details_label'))}">
+    <span>${escapeHtml(t(view.lang, 'pc_details'))}</span>${icon(open ? 'mdi:chevron-up' : 'mdi:chevron-down')}</button>`;
+}
+
+function autoOffRow(view) {
+  const { lang, m } = view;
+  if (!m.autoOffKnown) return '';
+  return `<div class="trow auto-off">${bubble('blue', 'mdi:timer-cog-outline')}
+    <div class="info"><div class="p" aria-hidden="true">${escapeHtml(t(lang, 'auto_off'))}</div></div>
+    ${switchButton(view, 'auto_off', 'all', m.autoOffOn, t(lang, 'auto_off'), t(lang, 'auto_off'))}</div>`;
+}
+
+// The forced shut down: apart from the other buttons and less prominent, it does not wait
+function forceLine(view, shown) {
+  if (!shown.force_shutdown) return '';
+  const busy = view.busy('pc:force_shutdown');
+  return `<div class="force"><button type="button" class="pill ghost-danger" data-action="pc"
+    data-pc="force_shutdown" data-key="pc:force_shutdown"${busyAttr(busy)}>
+    ${icon(busy ? 'mdi:loading' : PC_ICONS.force_shutdown, busy)}<span>${escapeHtml(t(view.lang, 'pc_force_shutdown'))}</span></button>
+    <small>${escapeHtml(t(view.lang, 'force_shutdown_hint'))}</small></div>`;
+}
+
 const TILES = {
   styles: TILES_STYLES,
 
@@ -1728,62 +1977,31 @@ const TILES = {
   pc(view) {
     const { lang, locale, m } = view;
     const shown = pcActions(m);
-    const buttons = ['wake', 'shutdown', 'restart', 'lock', 'close_games'].filter((a) => shown[a]).map((a) => {
-      const key = `pc:${a}`;
-      const busy = view.busy(key) || (a === 'wake' && view.wakeBusy);
-      const label = t(lang, `pc_${a}`);
-      const variant = a === 'wake' ? ' primary' : (a === 'lock' ? '' : ' danger');
-      return `<button type="button" class="cb${variant}" data-action="pc" data-pc="${a}" data-key="${key}"
-        aria-label="${escapeHtml(label)}" title="${escapeHtml(label)}"${busyAttr(busy)}>
-        ${icon(busy ? 'mdi:loading' : PC_ICONS[a], busy)}<span aria-hidden="true">${escapeHtml(t(lang, `btn_${a}`))}</span></button>`;
-    });
-    const factIcons = {
-      steam: 'mdi:steam', steam_busy: 'mdi:progress-download', last_input: 'mdi:keyboard-outline', network: 'mdi:lan',
-      safe: 'mdi:shield-check-outline', off_at: 'mdi:timer-outline', plugin: 'mdi:puzzle-outline',
-    };
+    const buttons = pcButtons(view, shown);
     const facts = pcFactItems(lang, m, locale);
-    const hold = pcHold(lang, m);
     const open = !!view.details;
-    // The status details sit behind a disclosure (closed by default, remembered in the browser);
-    // only what keeps the PC from being shut down stays visible, as one line under the state
-    const toggle = facts.length
-      ? `<button type="button" class="disc" data-action="details" data-key="pc:details" aria-expanded="${open ? 'true' : 'false'}"
-        aria-controls="pc-details" aria-label="${escapeHtml(t(lang, 'pc_details_label'))}">
-        <span>${escapeHtml(t(lang, 'pc_details'))}</span>${icon(open ? 'mdi:chevron-up' : 'mdi:chevron-down')}</button>`
-      : '';
     const inner = [];
     inner.push(`<div class="trow">${bubble(m.pcOn ? 'green' : 'neutral', 'mdi:monitor')}
       <div class="info"><div class="p">${escapeHtml(t(lang, m.pcOn ? 'pc_on' : 'pc_off'))}</div>
       <div class="s">${escapeHtml(t(lang, m.agentOnline ? 'agent_online' : 'agent_offline'))}</div>
-      ${hold ? `<div class="s hold">${icon('mdi:alert-outline')}<span>${escapeHtml(hold)}</span></div>` : ''}</div>${toggle}</div>`);
+      ${holdLine(view)}</div>${detailsToggle(view, facts)}</div>`);
     // While closed only an empty target is emitted (keeps aria-controls valid): the facts change
     // often (network, last input), and rebuilding the part would swallow taps on its buttons
     if (facts.length && !open) inner.push('<div class="stats" id="pc-details" hidden></div>');
     if (facts.length && open) {
       inner.push(`<div class="stats" id="pc-details" role="group" aria-label="${escapeHtml(t(lang, 'pc_details_label'))}">
         ${facts.map((f) => `<div class="stat${f.warn ? ' warn' : ''}">
-        ${icon(f.warn && f.key === 'safe' ? 'mdi:alert-outline' : factIcons[f.key])}
+        ${icon(factIcon(f))}
         <dl><dt class="k">${escapeHtml(f.label)}</dt><dd class="v">${escapeHtml(f.value)}</dd></dl></div>`).join('')}</div>`);
     }
     if (buttons.length) inner.push(`<div class="feat">${buttons.join('')}</div>`);
-    if (m.autoOffKnown) {
-      inner.push(`<div class="trow auto-off">${bubble('blue', 'mdi:timer-cog-outline')}
-        <div class="info"><div class="p" aria-hidden="true">${escapeHtml(t(lang, 'auto_off'))}</div></div>
-        ${switchButton(view, 'auto_off', 'all', m.autoOffOn, t(lang, 'auto_off'), t(lang, 'auto_off'))}</div>`);
-    }
-    // The forced shut down: apart from the other buttons and less prominent, it does not wait
-    if (shown.force_shutdown) {
-      const busy = view.busy('pc:force_shutdown');
-      inner.push(`<div class="force"><button type="button" class="pill ghost-danger" data-action="pc"
-        data-pc="force_shutdown" data-key="pc:force_shutdown"${busyAttr(busy)}>
-        ${icon(busy ? 'mdi:loading' : PC_ICONS.force_shutdown, busy)}<span>${escapeHtml(t(lang, 'pc_force_shutdown'))}</span></button>
-        <small>${escapeHtml(t(lang, 'force_shutdown_hint'))}</small></div>`);
-    }
+    inner.push(autoOffRow(view));
+    inner.push(forceLine(view, shown));
     return `<section class="pc"><h2 class="lab">${escapeHtml(t(lang, 'section_pc'))}</h2>
       <div class="tile">${inner.join('')}</div></section>`;
   },
 
-  tabBar(view, tabs) {
+  tabBar(view, tabs, extraClass = '') {
     const lang = view.lang;
     const buttons = tabs.map((name) => {
       const selected = name === view.tab;
@@ -1793,7 +2011,7 @@ const TILES = {
         aria-controls="panel" tabindex="${selected ? '0' : '-1'}" data-action="tab" data-tab="${name}" data-key="tab:${name}"
         title="${escapeHtml(t(lang, `section_${name}`))}">${escapeHtml(t(lang, `tab_${name}`))}${count ? `<b class="${hot.trim()}">${escapeHtml(count)}</b>` : ''}</button>`;
     });
-    return `<div class="tabs" role="tablist" aria-label="${escapeHtml(t(lang, 'tabs_label'))}">${buttons.join('')}</div>`;
+    return `<div class="tabs${extraClass}" role="tablist" aria-label="${escapeHtml(t(lang, 'tabs_label'))}">${buttons.join('')}</div>`;
   },
 
   label(view, tab) {
@@ -1951,15 +2169,485 @@ const TILES = {
   },
 };
 
-/** The styles the card can render. Only "tiles" today; a second style (e.g. "library": artwork grid
- * and a detail sheet) is another object with the members described above, added here and chosen by
- * the option style in normalizeConfig. */
-const RENDERERS = { tiles: TILES };
+// --- style "library": game artwork, a grid of capsules and a sheet per game -------------------
+// Shares the tokens, chips, buttons, switches, tabs, dialog and messages of the tiles style and
+// adds its own parts. The game controls are in a sheet that a tap on a capsule opens.
 
-// No option yet: every card renders as tiles. With a second style this becomes
-// RENDERERS[config.style] (normalizeConfig validates and defaults it).
+const LIBRARY_STYLES = `${TILES_STYLES}
+.body.lib { gap: 12px; }
+.ph-bg { background: linear-gradient(135deg, hsl(var(--h, 210) 28% 24%), hsl(var(--h, 210) 34% 42%)); }
+
+/* hero: the running game, or the download while no game runs */
+.lhero { position: relative; aspect-ratio: 460 / 215; border-radius: var(--se-r-lg); overflow: hidden; color: #fff; }
+.body > .lhero:first-child { margin: -12px -12px 0; border-radius: 0; }
+.lhero img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.lhero::after {
+  content: ""; position: absolute; inset: 0;
+  background: linear-gradient(180deg, rgba(10, 12, 16, 0) 25%, rgba(10, 12, 16, 0.8) 100%);
+}
+.lhero .cap { position: absolute; inset-inline: 14px; bottom: 12px; z-index: 1; display: flex; align-items: flex-end; gap: 10px; }
+.lhero .ctext { flex: 1; min-width: 0; }
+.lbl {
+  display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 9px 0 7px; border-radius: var(--se-r-pill);
+  background: rgba(0, 0, 0, 0.42); backdrop-filter: blur(6px); font-size: 0.6875rem; font-weight: 700;
+  letter-spacing: 0.5px; text-transform: uppercase; --mdc-icon-size: 14px;
+}
+.lbl .dot { width: 7px; height: 7px; box-shadow: none; }
+.lhero .nm { margin-top: 6px; font-size: 1.375rem; font-weight: 700; line-height: 1.15; overflow-wrap: anywhere; text-shadow: 0 1px 3px rgba(0, 0, 0, 0.5); }
+.lhero .mt { font-size: 0.75rem; opacity: 0.88; }
+.lhero .pct { flex: none; font-size: 1.375rem; font-weight: 700; font-variant-numeric: tabular-nums; text-shadow: 0 1px 3px rgba(0, 0, 0, 0.5); }
+.lhero .bar { position: absolute; inset-inline: 0; bottom: 0; height: 4px; margin: 0; border-radius: 0; z-index: 1; background: rgba(255, 255, 255, 0.25); }
+.lhero .bar > i { border-radius: 0; }
+
+/* job row */
+.ljob { display: flex; align-items: center; gap: 10px; padding: 10px; border-radius: var(--se-r-lg); background: var(--se-surface); }
+.ljob .thumb { position: relative; width: 92px; aspect-ratio: 231 / 87; border-radius: 8px; overflow: hidden; flex: none; }
+.ljob .thumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.ljob .jb { flex: 1; min-width: 0; }
+.ljob .r1 { display: flex; align-items: baseline; gap: 6px; }
+.ljob .r1 .p { flex: 1; min-width: 0; }
+.ljob .pct { flex: none; font-weight: 700; color: var(--se-primary); font-variant-numeric: tabular-nums; }
+.ljob .bar { margin: 6px 0 4px; height: 6px; }
+.queue { margin: 0 4px; }
+
+/* PC bar */
+.lpc { background: var(--se-surface); border-radius: var(--se-r-lg); padding: 6px 6px 8px 10px; display: flex; flex-direction: column; gap: 8px; }
+.lpc .trow { min-height: 44px; }
+.lpc .bub { width: 36px; height: 36px; --mdc-icon-size: 20px; }
+.lpc .p .s { display: inline; font-weight: 400; }
+.facts { display: flex; flex-wrap: wrap; gap: 6px; padding-inline-end: 4px; }
+.fact {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 4px 11px 4px 9px; border-radius: var(--se-r-pill);
+  background: var(--se-card); border: 1px solid var(--se-border); font-size: 0.75rem; font-weight: 500; line-height: 1.3; --mdc-icon-size: 16px;
+}
+.fact ha-icon { color: var(--se-text2); }
+.fact small { font-size: inherit; font-weight: 400; color: var(--se-text2); }
+.fact.warn { background: color-mix(in srgb, var(--se-warning) 12%, var(--se-card)); border-color: transparent; color: color-mix(in srgb, var(--se-warning) 72%, var(--se-text)); }
+.fact.warn ha-icon, .fact.warn small { color: inherit; }
+.lpc .feat { grid-template-columns: repeat(auto-fit, minmax(64px, 1fr)); margin: 0 4px 0 0; }
+.lpc .cb { min-height: 52px; background: var(--se-card); }
+.lpc .cb:hover { background: var(--se-surface-2); }
+.lpc .cb.danger { background: color-mix(in srgb, var(--se-danger) 10%, var(--se-card)); }
+.lpc .cb.primary { background: color-mix(in srgb, var(--se-primary) 14%, var(--se-card)); }
+.lpc .auto-off { margin: 0; padding-inline-end: 4px; }
+.lpc .force { margin: 0 4px 0 0; padding-top: 4px; }
+
+/* segments instead of tabs */
+.tabs.seg { display: flex; gap: 6px; padding: 2px; border-radius: 0; background: none; overflow-x: auto; scrollbar-width: none; }
+.tabs.seg::-webkit-scrollbar { display: none; }
+.tabs.seg .tab { flex: none; padding: 0 14px; border: 1px solid var(--se-border); }
+.tabs.seg .tab[aria-selected="true"] {
+  background: color-mix(in srgb, var(--se-primary) 14%, transparent); border-color: transparent; box-shadow: none;
+  color: color-mix(in srgb, var(--se-primary) 80%, var(--se-text));
+}
+.lib .panel { margin-top: -2px; gap: 10px; }
+
+/* the grid of capsules */
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
+.ct {
+  appearance: none; border: 0; padding: 0; margin: 0; width: 100%; height: 100%; cursor: pointer; text-align: start;
+  display: flex; flex-direction: column; border-radius: var(--se-r-lg); overflow: hidden; background: var(--se-surface);
+  transition: transform var(--se-fast), background var(--se-fast);
+}
+.ct:hover { background: var(--se-surface-2); }
+.ct:active { transform: scale(0.98); }
+.ct.upd { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--se-warning) 60%, transparent); }
+.ct.off { opacity: 0.55; }
+.ct.off img { filter: grayscale(1); }
+.art { position: relative; display: block; aspect-ratio: 231 / 87; overflow: hidden; flex: none; }
+.art img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+.ph {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 6px 10px;
+  color: #fff; text-align: center; font-size: 0.8125rem; font-weight: 700; line-height: 1.2;
+}
+.ph > span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.flags { position: absolute; inset-inline-start: 6px; bottom: 6px; inset-inline-end: 6px; z-index: 1; display: flex; flex-wrap: wrap; gap: 4px; }
+.flag {
+  display: inline-flex; align-items: center; gap: 3px; height: 20px; padding: 0 7px 0 5px; border-radius: var(--se-r-pill);
+  max-width: 100%; overflow: hidden; white-space: nowrap; font-size: 0.6875rem; font-weight: 700; line-height: 1;
+  background: rgba(15, 17, 20, 0.68); color: #fff; backdrop-filter: blur(6px); --mdc-icon-size: 13px;
+}
+.flag > span { overflow: hidden; text-overflow: ellipsis; }
+.flag.green { background: var(--se-success); }
+.flag.blue { background: var(--se-primary); color: var(--se-on-primary); }
+.flag.amber { background: var(--se-warning); color: #1c1d21; }
+.ti { display: block; padding: 6px 10px 8px; min-width: 0; }
+.ti .nm { display: block; font-size: 0.8125rem; font-weight: 600; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* tile without a picture: the badges sit in the line below the placeholder */
+.ti > .flags { position: static; margin-bottom: 4px; }
+.ti .flag:not(.green):not(.blue):not(.amber) { background: var(--se-surface-2); color: var(--se-text); backdrop-filter: none; }
+.ti .mt { display: flex; flex-wrap: wrap; column-gap: 8px; font-size: 0.6875rem; line-height: 1.45; color: var(--se-text2); }
+.ti .mt > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.au {
+  position: absolute; top: 6px; inset-inline-end: 6px; z-index: 1; width: 24px; height: 24px; border-radius: 50%;
+  display: grid; place-items: center; background: rgba(15, 17, 20, 0.62); color: #fff; backdrop-filter: blur(6px); --mdc-icon-size: 15px;
+}
+
+/* the sheet of a game: from the bottom on a phone, centred on a wide screen */
+dialog.sheet {
+  width: 100%; max-width: 100%; max-height: min(92vh, 92dvh); margin: auto 0 0; overflow-y: auto; overscroll-behavior: contain;
+  border-radius: 28px 28px 0 0; padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+dialog.sheet[open] { animation: sheet-in 220ms ease-out; }
+dialog.sheet.fallback[open] { position: fixed; inset: auto 0 0 0; margin: 0; z-index: 9; }
+@keyframes sheet-in { from { transform: translateY(32px); opacity: 0; } }
+@media (min-width: 600px) {
+  dialog.sheet { width: min(480px, calc(100vw - 32px)); margin: auto; border-radius: 28px; }
+  dialog.sheet.fallback[open] { inset: 0; margin: auto; height: fit-content; }
+  .grab { display: none; }
+}
+.sh { position: relative; padding: 0 16px 18px; display: flex; flex-direction: column; }
+.grab { width: 36px; height: 4px; border-radius: var(--se-r-pill); background: var(--se-track); margin: 10px auto 2px; flex: none; }
+.sclose { position: absolute; top: 8px; inset-inline-end: 8px; z-index: 2; }
+.simg { position: relative; aspect-ratio: 460 / 215; margin: 10px 0 0; border-radius: var(--se-r-lg); overflow: hidden; }
+.simg img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.sh.img .sclose { top: 22px; inset-inline-end: 22px; background: rgba(0, 0, 0, 0.45); color: #fff; }
+.sh.img .sclose:hover { background: rgba(0, 0, 0, 0.6); }
+.shd { padding: 12px 0 0; }
+.sh:not(.img) .shd { padding-inline-end: 48px; }
+.shd h2 { margin: 0 0 4px; font-size: 1.25rem; font-weight: 700; line-height: 1.3; overflow-wrap: anywhere; }
+.ssub { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 0.8125rem; color: var(--se-text2); line-height: 1.5; }
+.ssub .tag { display: inline-flex; align-items: center; gap: 3px; height: 20px; line-height: 20px; --mdc-icon-size: 13px; }
+.sacts { display: flex; flex-direction: column; gap: 8px; margin-top: 16px; }
+.sacts .two { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; }
+.sacts .pill { min-height: 48px; font-size: 0.875rem; }
+.sacts .ltog { padding: 4px 4px 4px 10px; border-radius: var(--se-r-lg); background: var(--se-surface); min-height: 56px; }
+.sacts .ltog .bub { width: 36px; height: 36px; --mdc-icon-size: 20px; }
+.pill.danger-quiet { width: 100%; background: color-mix(in srgb, var(--se-danger) 11%, transparent); color: var(--se-danger); }
+.pill.danger-quiet:hover { background: color-mix(in srgb, var(--se-danger) 18%, transparent); }
+.sacts .hint { padding: 0 2px; }
+
+@media (prefers-reduced-motion: reduce) {
+  dialog.sheet[open] { animation: none; }
+  .ct { transition: none; }
+  .ct:active { transform: none; }
+}
+`;
+
+/** The tinted placeholder style of a game (its hue from the app ID). */
+function hueStyle(appid) {
+  return ` style="--h:${placeholderHue(appid)}"`;
+}
+
+/** An image of a game, or nothing when images are off or this one did not load. */
+function gameImage(view, url, extra = '') {
+  if (!view.config.show_images || view.failed(url)) return '';
+  return `<img data-k="img" src="${escapeHtml(url)}" alt="" loading="lazy" decoding="async"${extra}>`;
+}
+
+function libFlag(f) {
+  return `<span class="flag ${f.tone}">${f.icon ? icon(f.icon) : ''}<span>${escapeHtml(f.text)}</span></span>`;
+}
+
+function progressBar(view, name, percent) {
+  return `<div class="bar" data-k="bar" data-morph role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}"
+    aria-label="${escapeHtml(t(view.lang, 'progress_label', { name }))}"><i data-morph style="width:${percent}%"></i></div>`;
+}
+
+/** The phase of the running job and the position in a job of several games, as texts. */
+function jobDetails(lang, job) {
+  const details = [];
+  if (job.phase && job.phase !== 'download') details.push(`${t(lang, `phase_${job.phase}`)} ${job.phasePercent} %`);
+  else if (job.phase) details.push(t(lang, 'phase_download'));
+  if (job.count > 1 && job.position) details.push(t(lang, 'job_position', { position: job.position, count: job.count }));
+  return details;
+}
+
+function queueLine(view) {
+  const { lang, m } = view;
+  if (!m.job.queue.length) return '';
+  const names = m.job.queue.map((id) => gameName(lang, m.names, id)).join(', ');
+  return `<div class="mini queue">${icon('mdi:tray-full')}<span>${escapeHtml(t(lang, 'queue', { names }))}</span></div>`;
+}
+
+const LIBRARY = {
+  styles: LIBRARY_STYLES,
+
+  shell() {
+    return `<ha-card>
+        <div class="title" hidden></div>
+        <div class="body lib"></div>
+        <div class="messages" role="status" aria-live="polite"></div>
+      </ha-card>
+      <dialog class="sheet" aria-labelledby="sheet-title" aria-describedby="sheet-text"></dialog>
+      <dialog aria-labelledby="dialog-title" aria-describedby="dialog-text dialog-warning"></dialog>`;
+  },
+
+  cardSize(config) {
+    const top = topSections(config);
+    let size = config.title ? 1 : 0;
+    if (top.includes('status')) size += 5;
+    if (top.includes('pc')) size += 3;
+    if (config.sections.some((s) => LIST_SECTIONS.includes(s))) size += 8;
+    return Math.max(size, 2);
+  },
+
+  parts(view) {
+    const { config, m } = view;
+    const top = topSections(config);
+    const parts = [];
+    // The hero shows the running game; while none runs, the game the job downloads
+    const heroJob = !m.current && !!m.job.appid;
+    for (const section of top) {
+      if (section === 'status') {
+        if (m.current || heroJob) parts.push(['hero', LIBRARY.hero(view, heroJob)]);
+        if (m.job.show && !heroJob) parts.push(['job', LIBRARY.job(view)]);
+        parts.push(['status', LIBRARY.status(view, top.includes('pc'), heroJob)]);
+      } else if (section === 'pc') {
+        parts.push(['pc', LIBRARY.pc(view)]);
+      }
+    }
+    const tabs = cardTabs(config, m);
+    if (tabs.length) {
+      parts.push(['tabs', tabs.length > 1 ? TILES.tabBar(view, tabs, ' seg') : TILES.label(view, view.tab)]);
+      parts.push([`panel:${view.tab}`, LIBRARY.panel(view, view.tab, tabs.length > 1)]);
+    }
+    return parts;
+  },
+
+  hero(view, heroJob) {
+    const { lang, locale, m } = view;
+    if (!heroJob) {
+      const game = m.current;
+      const since = formatSince(game.started, locale);
+      return `<div class="lhero ph-bg" data-morph${hueStyle(game.appid)}>${gameImage(view, game.picture)}
+        <div class="cap" data-k="cap"><div class="ctext"><span class="lbl"><span class="dot"></span>${escapeHtml(t(lang, 'now_playing'))}</span>
+        <div class="nm">${escapeHtml(game.name)}</div>
+        ${since ? `<div class="mt">${escapeHtml(t(lang, 'playing_since', { time: since }))}</div>` : ''}</div></div></div>`;
+    }
+    const job = m.job;
+    const name = gameName(lang, m.names, job.appid);
+    const isUpdate = !!m.library && m.library.some((g) => g.appid === job.appid);
+    const details = jobDetails(lang, job);
+    // The texts change with the phase, the bar with every tick: both are updated in place
+    return `<div class="lhero ph-bg" data-morph${hueStyle(job.appid)}>${gameImage(view, pictureUrl(job.appid))}
+      <div class="cap" data-k="cap"><div class="ctext"><span class="lbl">${icon('mdi:download')}${escapeHtml(t(lang, isUpdate ? 'tag_update' : 'action_install'))}</span>
+      <div class="nm">${escapeHtml(name)}</div>
+      ${details.length ? `<div class="mt">${details.map(escapeHtml).join(' · ')}</div>` : ''}</div>
+      <div class="pct" aria-hidden="true">${job.percent} %</div></div>
+      ${progressBar(view, name, job.percent)}</div>`;
+  },
+
+  job(view) {
+    const { lang, m } = view;
+    const job = m.job;
+    if (job.appid) {
+      const name = gameName(lang, m.names, job.appid);
+      const isUpdate = !!m.library && m.library.some((g) => g.appid === job.appid);
+      const details = jobDetails(lang, job);
+      return `<div class="ljob" data-morph>
+        <span class="thumb ph-bg" data-k="th" data-morph${hueStyle(job.appid)} aria-hidden="true">${gameImage(view, capsuleUrl(job.appid))}</span>
+        <div class="jb" data-k="jb" data-morph>
+          <div class="r1" data-k="r1"><div class="p">${escapeHtml(t(lang, isUpdate ? 'job_update' : 'job_install', { name }))}</div>
+          <span class="pct">${job.percent} %</span></div>
+          ${progressBar(view, name, job.percent)}
+          ${details.length ? `<div class="s" data-k="d">${details.map(escapeHtml).join(' · ')}</div>` : ''}
+          ${job.queue.length ? `<div data-k="q">${queueLine(view)}</div>` : ''}</div></div>`;
+    }
+    const text = job.active
+      ? t(lang, 'job_starting')
+      : (job.job.length ? t(lang, 'job_waiting', { names: job.job.map((id) => gameName(lang, m.names, id)).join(', ') }) : '');
+    if (!text && !job.queue.length) return '';
+    return `<div class="ljob">${text ? `${bubble('blue', job.active ? 'mdi:progress-download' : 'mdi:timer-sand')}
+      <div class="jb"><div class="p wrap">${escapeHtml(text)}</div>${queueLine(view)}</div>` : `<div class="jb">${queueLine(view)}</div>`}</div>`;
+  },
+
+  status(view, pcShown, heroJob) {
+    const { lang, locale, m } = view;
+    // The PC bar says on or off; the job's percent is in the hero or the job row
+    const chips = statusChips(lang, m, locale)
+      .filter((c) => !(c.key === 'pc' && pcShown) && !(c.key === 'download' && m.job.appid))
+      .map((c) => `<span class="chip ${c.tone}">${icon(c.icon)}${escapeHtml(c.text)}</span>`);
+    const parts = [];
+    if (chips.length) parts.push(`<div class="chips">${chips.join('')}</div>`);
+    const queue = heroJob ? queueLine(view) : '';
+    if (queue) parts.push(queue);
+    if (!m.library) parts.push(hint(t(lang, 'agent_never')));
+    if (checkInStatus(view.config, m)) parts.push(`<div class="toolbar">${checkButton(view)}</div>`);
+    return parts.length ? `<div class="status">${parts.join('')}</div>` : '';
+  },
+
+  pc(view) {
+    const { lang, locale, m } = view;
+    const shown = pcActions(m);
+    const facts = pcFactItems(lang, m, locale);
+    const open = !!view.details;
+    const inner = [];
+    inner.push(`<div class="trow">${bubble(m.pcOn ? 'green' : 'neutral', 'mdi:monitor')}
+      <div class="info"><div class="p">${escapeHtml(t(lang, m.pcOn ? 'pc_on' : 'pc_off'))}
+      <span class="s">· ${escapeHtml(t(lang, m.agentOnline ? 'agent_online' : 'agent_offline'))}</span></div>
+      ${holdLine(view)}</div>${detailsToggle(view, facts)}</div>`);
+    // Closed: an empty target only (see the tiles style)
+    if (facts.length && !open) inner.push('<div class="facts" id="pc-details" hidden></div>');
+    if (facts.length && open) {
+      inner.push(`<div class="facts" id="pc-details" role="group" aria-label="${escapeHtml(t(lang, 'pc_details_label'))}">
+        ${facts.map((f) => `<span class="fact${f.warn ? ' warn' : ''}">${icon(factIcon(f))}
+        <span><small>${escapeHtml(f.label)}</small> ${escapeHtml(f.value)}</span></span>`).join('')}</div>`);
+    }
+    const buttons = pcButtons(view, shown);
+    if (buttons.length) inner.push(`<div class="feat">${buttons.join('')}</div>`);
+    inner.push(autoOffRow(view));
+    inner.push(forceLine(view, shown));
+    return `<section class="lpc" aria-label="${escapeHtml(t(lang, 'section_pc'))}">${inner.join('')}</section>`;
+  },
+
+  panel(view, tab, tabbed) {
+    const bodies = {
+      updates: LIBRARY.updates, installed: LIBRARY.installed, not_installed: LIBRARY.notInstalled,
+      history: TILES.history, free_space: TILES.free,
+    };
+    const role = tabbed ? ' role="tabpanel" tabindex="0"' : ' role="region"';
+    return `<div class="panel" id="panel" data-morph${role} aria-labelledby="tab-${tab}">${bodies[tab](view)}</div>`;
+  },
+
+  /** One capsule: a button that opens the game's sheet. The placeholder with the name is under the
+   * image, so a game without a picture (images off, none on the CDN) still has its tile. */
+  tile(view, list, game) {
+    const lang = view.lang;
+    const g = gridTile(lang, view.locale, list, game, view.m);
+    const img = gameImage(view, capsuleUrl(g.appid));
+    const flags = g.flags.slice(0, 2).map(libFlag).join('');
+    const metaHtml = g.meta.length ? `<span class="mt">${g.meta.map((text) => `<span>${escapeHtml(text)}</span>`).join('')}</span>` : '';
+    // Automatic updates: a small mark in the corner of the image (the label says it in words)
+    const auto = g.auto ? `<span class="au" data-k="a" title="${escapeHtml(t(lang, 'auto_update'))}">${icon('mdi:autorenew')}</span>` : '';
+    const flagsHtml = flags ? `<span class="flags" data-k="f" aria-hidden="true">${flags}</span>` : '';
+    // Without a picture the placeholder shows the name, so the line below does not repeat it; the
+    // state badges move into that line, over the placeholder they would cover the name
+    const info = img ? `<span class="nm">${escapeHtml(g.name)}</span>${metaHtml}` : `${flagsHtml}${metaHtml}`;
+    return `<li data-k="${escapeHtml(g.appid)}" data-morph><button type="button" class="ct${g.off ? ' off' : ''}${g.update ? ' upd' : ''}"
+      data-morph data-action="sheet" data-list="${list}" data-appid="${escapeHtml(g.appid)}" data-name="${escapeHtml(g.name)}"
+      data-key="sheet:${list}:${escapeHtml(g.appid)}" aria-haspopup="dialog" aria-label="${escapeHtml(g.label)}">
+      <span class="art ph-bg" data-k="art" data-morph${hueStyle(g.appid)}><span class="ph" data-k="ph" aria-hidden="true"><span>${escapeHtml(g.name)}</span></span>${img}${auto}${img ? flagsHtml : ''}</span>
+      ${info ? `<span class="ti" data-k="ti" aria-hidden="true">${info}</span>` : ''}</button></li>`;
+  },
+
+  grid(view, list, games) {
+    return `<ul class="grid" data-k="grid" data-morph>${games.map((game) => LIBRARY.tile(view, list, game)).join('')}</ul>`;
+  },
+
+  updates(view) {
+    const { lang, m } = view;
+    const toolbar = [];
+    if (m.updates.some((g) => !m.open.has(g.appid)) && canAct(view)) {
+      toolbar.push(pill(view, 'install_all', t(lang, 'action_install_all'), 'mdi:download-multiple', view.busy('install_all'), 'fill grow'));
+    }
+    toolbar.push(checkButton(view));
+    return `<div class="toolbar" data-k="tb">${toolbar.join('')}</div>${LIBRARY.grid(view, 'updates', m.updates)}`;
+  },
+
+  installed(view) {
+    const { lang, m } = view;
+    if (!m.library) return hint(t(lang, 'agent_never'));
+    if (!m.library.length) return hint(t(lang, 'no_games'));
+    return LIBRARY.grid(view, 'installed', m.library);
+  },
+
+  notInstalled(view) {
+    const { lang, m } = view;
+    if (!m.notInstalled.known) return hint(t(lang, 'no_api_key'));
+    const toolbar = m.purchasesKnown
+      ? `<div class="tile slim" data-k="pur"><div class="trow">${bubble('blue', 'mdi:cart-arrow-down')}
+        <div class="info"><div class="p wrap" aria-hidden="true">${escapeHtml(t(lang, 'auto_purchases'))}</div></div>
+        ${switchButton(view, 'purchases', 'all', m.purchasesOn, t(lang, 'auto_purchases'), t(lang, 'auto_purchases'))}</div></div>`
+      : '';
+    if (!m.notInstalled.games.length) return `${toolbar}${hint(t(lang, 'nothing_missing'))}`;
+    return `${toolbar}${LIBRARY.grid(view, 'not_installed', m.notInstalled.games)}`;
+  },
+
+  sheet(view, d, actions) {
+    const lang = view.lang;
+    const close = t(lang, 'action_close');
+    const img = gameImage(view, pictureUrl(d.appid));
+    const button = (action, variant, mdi, labelKey, extra = '') => {
+      const key = `${action}:${d.appid}`;
+      const busy = view.busy(key);
+      return `<button type="button" class="pill ${variant}" data-action="${action}" data-appid="${escapeHtml(d.appid)}"
+        data-name="${escapeHtml(d.name)}" data-key="${escapeHtml(key)}" data-k="${action}"${extra}${busyAttr(busy)}>
+        ${icon(busy ? 'mdi:loading' : mdi, busy)}<span>${escapeHtml(t(lang, labelKey))}</span></button>`;
+    };
+    const primary = [];
+    if (actions.includes('launch')) primary.push(button('launch', 'fill', 'mdi:play', 'action_launch'));
+    if (actions.includes('update')) primary.push(button('update', actions.includes('launch') ? 'quiet' : 'fill', 'mdi:update', 'action_update'));
+    if (actions.includes('install')) primary.push(button('install', 'fill', 'mdi:download', 'action_install'));
+    const rows = [];
+    if (primary.length) rows.push(`<div class="two" data-k="two" data-morph>${primary.join('')}</div>`);
+    if (actions.includes('auto')) {
+      rows.push(`<div class="trow ltog" data-k="auto" data-morph>${bubble('blue', 'mdi:autorenew')}
+        <div class="info" data-k="i"><div class="p wrap" aria-hidden="true">${escapeHtml(t(lang, 'auto_update'))}</div></div>
+        ${switchButton(view, 'auto', d.appid, d.auto, t(lang, 'auto_update_for', { name: d.name }), t(lang, 'auto_update'),
+          { attrs: ` data-name="${escapeHtml(d.name)}" data-k="sw" data-morph` })}</div>`);
+    }
+    if (actions.includes('uninstall')) {
+      const size = d.installed ? d.installed.size_mb : 0;
+      rows.push(button('uninstall', 'danger-quiet', 'mdi:delete-outline', 'action_uninstall', ` data-size="${escapeHtml(size)}"`));
+    }
+    // Only the switch (or nothing) while the PC is off and actions_when_pc_off is off: say why
+    if (!canAct(view) && !d.unavailable && !d.playing && (d.installed || d.update || d.owned)) {
+      rows.push(`<div data-k="hint">${hint(t(lang, 'sheet_pc_off'))}</div>`);
+    }
+    const tagsHtml = sheetFlags(lang, d).map((f) => `<span class="tag ${f.tone}">${f.icon ? icon(f.icon) : ''}${escapeHtml(f.text)}</span>`).join('');
+    const meta = sheetMeta(lang, view.locale, d).map((text) => `<span>${escapeHtml(text)}</span>`).join('<span aria-hidden="true">·</span>');
+    return `<div class="sh${img ? ' img' : ''}" data-morph>
+      <div class="grab" data-k="grab" aria-hidden="true"></div>
+      ${img ? `<div class="simg ph-bg" data-k="img" data-morph${hueStyle(d.appid)}>${img}</div>` : ''}
+      <button type="button" class="ib plain sclose" data-k="x" data-action="sheet_close" data-key="sheet:close"
+        aria-label="${escapeHtml(close)}" title="${escapeHtml(close)}">${icon('mdi:close')}</button>
+      <div class="shd" data-k="hd"><h2 id="sheet-title">${escapeHtml(d.name)}</h2>
+      <div class="ssub" id="sheet-text">${tagsHtml}${meta}</div></div>
+      <div class="sacts" data-k="acts" data-morph>${rows.join('')}</div></div>`;
+  },
+
+  dialog: TILES.dialog,
+  message: TILES.message,
+};
+
+/** The styles the card can render, chosen by the option style (normalizeStyle). */
+const RENDERERS = { tiles: TILES, library: LIBRARY };
+
 function rendererFor(config) {
-  return RENDERERS.tiles;
+  return RENDERERS[config.style] || RENDERERS.tiles;
+}
+
+// --- updating the DOM in place ----------------------------------------------------------------
+// The HTML each element was built from: comparing it (not the live outerHTML, which elements of
+// Home Assistant such as ha-icon may change) tells whether the element has to change.
+const SOURCE = new WeakMap();
+
+/** One element from HTML, with the source of it and every element in it remembered. */
+function htmlElement(html) {
+  const template = document.createElement('template');
+  template.innerHTML = html.trim();
+  const element = template.content.firstElementChild;
+  for (const el of [element, ...element.querySelectorAll('*')]) SOURCE.set(el, el.outerHTML);
+  return element;
+}
+
+/** Brings the element old in the page to the state of next (from htmlElement) and returns the
+ * element that is in the page afterwards: old itself when it was unchanged or could be updated in
+ * place (both carry data-morph), next otherwise. */
+function morphElement(old, next) {
+  const source = SOURCE.get(next);
+  if ((SOURCE.has(old) ? SOURCE.get(old) : old.outerHTML) === source) return old;
+  if (old.tagName !== next.tagName || !old.hasAttribute('data-morph') || !next.hasAttribute('data-morph')) {
+    old.replaceWith(next);
+    return next;
+  }
+  for (const attr of [...old.attributes]) if (!next.hasAttribute(attr.name)) old.removeAttribute(attr.name);
+  for (const attr of [...next.attributes]) if (old.getAttribute(attr.name) !== attr.value) old.setAttribute(attr.name, attr.value);
+  const keyOf = (el, i) => (el.dataset.k !== undefined ? `k:${el.dataset.k}` : `i:${i}`);
+  const olds = new Map([...old.children].map((el, i) => [keyOf(el, i), el]));
+  const children = [...next.children].map((child, i) => {
+    const match = olds.get(keyOf(child, i));
+    if (!match) return child;
+    olds.delete(keyOf(child, i));
+    return morphElement(match, child);
+  });
+  for (const el of olds.values()) el.remove();
+  children.forEach((el, i) => {
+    if (old.children[i] !== el) old.insertBefore(el, old.children[i] || null);
+  });
+  SOURCE.set(old, source);
+  return old;
 }
 
 // --- custom elements (controller) ------------------------------------------------------------
@@ -1987,6 +2675,11 @@ function defineElements() {
       this._tracked = new Map();
       this._sending = new Set();
       this._confirm = null;
+      this._sheet = null; // { appid, name, list } of the capsule tapped while its sheet is open
+      this._lastSheet = '';
+      this._sheetFocusKey = '';
+      this._failedImages = new Set(); // image URLs that did not load
+      this._imageRender = null;
       this._tab = stored(TAB_STORAGE_KEY);
       this._details = detailsOpen(stored(DETAILS_STORAGE_KEY));
       this._built = false;
@@ -1994,7 +2687,10 @@ function defineElements() {
       this._parts = [];
       this._focusKey = '';
       this._model = null;
-      this._onNavigate = () => this._dismissDialog();
+      this._onNavigate = () => {
+        this._dismissDialog();
+        this._closeSheet();
+      };
     }
 
     static getConfigElement() {
@@ -2009,6 +2705,8 @@ function defineElements() {
       this._config = normalizeConfig(config);
       const renderer = rendererFor(this._config);
       if (renderer !== this._renderer) {
+        this._dismissDialog();
+        this._closeSheet();
         this._renderer = renderer;
         this._built = false; // a different style builds the card again
         this._parts = [];
@@ -2037,7 +2735,8 @@ function defineElements() {
 
     // Messages and watched jobs survive a detach (a pop-up that closes); their timers only touch
     // this element's own list. An open confirm dialog does not: it is closed when the card leaves
-    // the page or the user navigates (a pop-up closed with the back gesture may only be hidden).
+    // the page or the user navigates (a pop-up closed with the back gesture may only be hidden), and
+    // neither does a game's sheet.
     connectedCallback() {
       window.addEventListener('location-changed', this._onNavigate);
       window.addEventListener('popstate', this._onNavigate);
@@ -2048,6 +2747,7 @@ function defineElements() {
       window.removeEventListener('location-changed', this._onNavigate);
       window.removeEventListener('popstate', this._onNavigate);
       this._dismissDialog();
+      this._closeSheet();
     }
 
     getCardSize() {
@@ -2151,6 +2851,7 @@ function defineElements() {
         details: this._details,
         busy: (key) => this._busy.has(key),
         wakeBusy: !!m && wakeHeld(m, this._wakeUntil, Date.now()),
+        failed: (url) => this._failedImages.has(url),
       };
     }
 
@@ -2163,20 +2864,47 @@ function defineElements() {
         this._listening = true;
         root.addEventListener('click', (ev) => this._onClick(ev));
         root.addEventListener('keydown', (ev) => this._onKeydown(ev));
-        // Images that do not load (no header image on the CDN) are hidden, with their frame when
-        // they have one (data-img); error does not bubble
+        // Images that do not load (no picture on the CDN) are hidden, with their frame when they
+        // have one (data-img), and remembered: the renderer leaves them out from then on (the
+        // library style shows its placeholder instead). error does not bubble.
         root.addEventListener('error', (ev) => {
           const target = ev.target;
           if (!target || target.tagName !== 'IMG') return;
           const frame = target.closest('[data-img]');
           (frame || target).hidden = true;
+          const url = target.getAttribute('src');
+          if (!url || this._failedImages.has(url)) return;
+          this._failedImages.add(url);
+          // One render for a burst of failed images
+          if (!this._imageRender) {
+            this._imageRender = setTimeout(() => {
+              this._imageRender = null;
+              this._lastBody = '';
+              this._lastSheet = '';
+              this._renderBody();
+            }, 50);
+          }
         }, true);
       }
-      const dialog = root.querySelector('dialog');
+      const dialog = this._confirmDialog();
       dialog.addEventListener('close', () => {
         // The event comes later: a dialog that was opened again since keeps its request
         if (!dialog.open) this._confirm = null;
       });
+      const sheet = root.querySelector('dialog.sheet');
+      if (sheet) {
+        // Closed by the browser (Escape): the event comes later, a sheet opened again meanwhile stays
+        sheet.addEventListener('close', () => {
+          if (!sheet.open) this._sheetClosed();
+        });
+        // A tap on the backdrop hits the dialog itself, not its content
+        sheet.addEventListener('click', (ev) => {
+          if (ev.target === sheet) this._closeSheet();
+        });
+      }
+      this._confirm = null;
+      this._sheet = null;
+      this._lastSheet = '';
       this._parts = [];
       this._lastBody = '';
       this._built = true;
@@ -2213,6 +2941,7 @@ function defineElements() {
         parts = this._renderer.parts(this._view()).filter((p) => p[1]);
       }
       const html = parts.map((p) => p[1]).join('');
+      this._renderSheet();
       if (html === this._lastBody) return;
       this._lastBody = html;
       const body = this.shadowRoot.querySelector('.body');
@@ -2223,18 +2952,42 @@ function defineElements() {
       const lost = !document.activeElement || document.activeElement === document.body;
       if (!key && this._focusKey && lost) key = this._focusKey;
       this._focusKey = '';
+      // Parts are matched by key: an unchanged one stays, a changed one is updated (in place where
+      // it allows it, see morphElement), so switching a tab does not rebuild the parts above
       const previous = this._parts;
       const nodes = [...body.children];
-      const same = previous.length === parts.length && nodes.length === parts.length
-        && parts.every((p, i) => p[0] === previous[i][0]);
-      if (same) {
-        parts.forEach((p, i) => {
-          if (p[1] !== previous[i][1]) nodes[i].outerHTML = p[1];
-        });
-      } else {
-        body.innerHTML = html;
-      }
+      const old = new Map();
+      if (nodes.length === previous.length) previous.forEach((p, i) => old.set(p[0], { html: p[1], node: nodes[i] }));
+      const placed = parts.map(([partKey, partHtml]) => {
+        const before = old.get(partKey);
+        if (!before) return htmlElement(partHtml);
+        old.delete(partKey);
+        return before.html === partHtml ? before.node : morphElement(before.node, htmlElement(partHtml));
+      });
+      for (const el of [...body.children]) if (!placed.includes(el)) el.remove();
+      placed.forEach((el, i) => {
+        if (body.children[i] !== el) body.insertBefore(el, body.children[i] || null);
+      });
       this._parts = parts;
+      // A tab bar that scrolls (library style) shows the selected tab, but only when the tab
+      // changed or the bar is new: a progress tick must not undo the user's own scrolling. A bar
+      // that is not laid out yet (card hidden) is revealed on a later render.
+      const tablist = body.querySelector('[role="tablist"]');
+      const current = tablist ? tablist.querySelector('[aria-selected="true"]') : null;
+      const currentKey = current ? current.id || current.dataset.key || '' : '';
+      let selected = null;
+      if (current && tablist.clientWidth > 0
+        && (tablist !== this._revealedBar || currentKey !== this._revealedTab)) {
+        this._revealedBar = tablist;
+        this._revealedTab = currentKey;
+        if (tablist.scrollWidth > tablist.clientWidth) selected = current;
+      }
+      if (selected) {
+        const box = tablist.getBoundingClientRect();
+        const tab = selected.getBoundingClientRect();
+        if (tab.right > box.right) tablist.scrollLeft += tab.right - box.right + 8;
+        else if (tab.left < box.left) tablist.scrollLeft -= box.left - tab.left + 8;
+      }
       if (key) {
         const again = body.querySelector(`[data-key="${key}"]`);
         if (again && !again.disabled) again.focus();
@@ -2255,6 +3008,98 @@ function defineElements() {
         if (shown.has(String(msg.id))) continue;
         box.insertAdjacentHTML('beforeend', this._renderer.message(view, msg));
       }
+    }
+
+    // --- the sheet of a game (library style) ---------------------------------------------
+
+    _sheetDialog() {
+      return this._built ? this.shadowRoot.querySelector('dialog.sheet') : null;
+    }
+
+    _confirmDialog() {
+      return this.shadowRoot.querySelector('dialog:not(.sheet)');
+    }
+
+    /** Opens the sheet of the capsule tapped; it keeps that app ID whatever the lists do next. */
+    _openSheet(request) {
+      const sheet = this._sheetDialog();
+      if (!sheet || !this._renderer.sheet || !request.appid) return;
+      this._sheet = request;
+      this._lastSheet = '';
+      this._renderSheet();
+      if (!this._sheet) return; // the game is gone already
+      if (typeof sheet.showModal === 'function') {
+        if (sheet.open) sheet.close();
+        this._sheet = request; // close() above may have cleared it
+        sheet.showModal();
+      } else {
+        sheet.classList.add('fallback');
+        sheet.setAttribute('open', '');
+      }
+      // The close button first: Enter right after the tap must not start or uninstall anything
+      const close = sheet.querySelector('[data-action="sheet_close"]');
+      if (close) close.focus();
+    }
+
+    /** Renders the open sheet from the current model; it closes once the game is in no list. */
+    _renderSheet() {
+      const sheet = this._sheetDialog();
+      if (!sheet || !this._sheet || !this._model || !this._renderer.sheet) return;
+      const detail = gameDetail(this._lang, this._sheet.appid, this._model);
+      if (!detail.known) {
+        this._closeSheet();
+        return;
+      }
+      const html = this._renderer.sheet(this._view(), detail, sheetActions(detail, this._model, this._config));
+      if (html === this._lastSheet) return;
+      this._lastSheet = html;
+      const active = this.shadowRoot.activeElement;
+      let key = active && sheet.contains(active) && active.dataset ? active.dataset.key : '';
+      if (!key && this._sheetFocusKey) key = this._sheetFocusKey;
+      this._sheetFocusKey = '';
+      const next = htmlElement(html);
+      if (sheet.firstElementChild) morphElement(sheet.firstElementChild, next);
+      else sheet.appendChild(next);
+      // A control that was busy (disabled) gets the focus back once it is enabled again
+      if (key) {
+        const again = sheet.querySelector(`[data-key="${key}"]`);
+        if (again && !again.disabled) {
+          if (this.shadowRoot.activeElement !== again) again.focus();
+        } else if (again) {
+          this._sheetFocusKey = key;
+        }
+      }
+    }
+
+    _closeSheet() {
+      const sheet = this._sheetDialog();
+      if (sheet && sheet.hasAttribute('open')) {
+        if (typeof sheet.close === 'function' && sheet.open) {
+          sheet.close();
+        } else {
+          sheet.removeAttribute('open');
+          sheet.dispatchEvent(new Event('close'));
+        }
+      }
+      this._sheetClosed();
+    }
+
+    /** Forgets the closed sheet and gives the focus back to the capsule that opened it. */
+    _sheetClosed() {
+      if (!this._sheet) return;
+      const key = `sheet:${this._sheet.list}:${this._sheet.appid}`;
+      this._sheet = null;
+      this._sheetFocusKey = '';
+      const tile = this._built && this.isConnected ? this.shadowRoot.querySelector(`[data-key="${key}"]`) : null;
+      if (tile) tile.focus({ preventScroll: true });
+    }
+
+    /** An action of the sheet is still offered by the current states (the sheet may have stayed
+     * open while the game started, left the library or went into the job). */
+    _sheetAllows(action, appid) {
+      if (!this._hass || !this._ids) return false;
+      const m = buildModel(this._hass.states, this._ids);
+      return sheetActions(gameDetail(this._lang, appid, m), m, this._config).includes(action);
     }
 
     // --- messages and watched jobs -------------------------------------------------------
@@ -2329,7 +3174,26 @@ function defineElements() {
       }
       const { action, appid, name } = target.dataset;
       const m = this._model;
+      // A game action in the sheet: checked against the current states. Start and update close
+      // the sheet (their answer shows in the card's messages); the switch keeps it open, install
+      // and uninstall ask first (see _closeDialog)
+      const sheet = this._sheetDialog();
+      const fromSheet = !!sheet && sheet.contains(target);
+      if (fromSheet && ['launch', 'update', 'uninstall', 'install', 'auto'].includes(action)) {
+        if (!this._sheetAllows(action, appid)) {
+          this._lastSheet = '';
+          this._renderSheet();
+          return;
+        }
+        if (action === 'launch' || action === 'update') this._closeSheet();
+      }
       switch (action) {
+        case 'sheet':
+          this._openSheet({ appid, name, list: target.dataset.list || '' });
+          break;
+        case 'sheet_close':
+          this._closeSheet();
+          break;
         case 'tab':
           this._selectTab(target.dataset.tab, false);
           break;
@@ -2343,7 +3207,7 @@ function defineElements() {
           break;
         case 'uninstall':
         case 'install':
-          this._openDialog({ action, appid, name, size: Number(target.dataset.size) || 0 });
+          this._openDialog({ action, appid, name, size: Number(target.dataset.size) || 0, fromSheet });
           break;
         case 'update':
           this._run(`update:${appid}`, 'update', 'install', { appid }, [{ appid, name }]);
@@ -2387,8 +3251,7 @@ function defineElements() {
     }
 
     _openDialog(request) {
-      const root = this.shadowRoot;
-      const dialog = root.querySelector('dialog');
+      const dialog = this._confirmDialog();
       this._confirm = request; // the app ID and name of the row tapped, whatever the list does next
       const content = confirmContent(this._lang, request, this._model, this._config, this._locale);
       dialog.innerHTML = this._renderer.dialog(this._view(), content);
@@ -2407,16 +3270,26 @@ function defineElements() {
     /** Closes an open confirm dialog without running its action. */
     _dismissDialog() {
       if (!this._built) return;
-      if (this.shadowRoot.querySelector('dialog').hasAttribute('open')) this._closeDialog(false);
+      if (this._confirmDialog().hasAttribute('open')) this._closeDialog(false);
     }
 
     _closeDialog(confirmed) {
       const request = this._confirm;
-      const dialog = this.shadowRoot.querySelector('dialog');
+      const dialog = this._confirmDialog();
       if (typeof dialog.close === 'function' && dialog.open) dialog.close();
       else dialog.removeAttribute('open');
       this._confirm = null;
       if (!confirmed || !request) return;
+      if (request.fromSheet) {
+        // Install or uninstall from a sheet: still offered now? Then the sheet makes way for the
+        // card's messages
+        if (!this._sheetAllows(request.action, request.appid)) {
+          this._lastSheet = '';
+          this._renderSheet();
+          return;
+        }
+        this._closeSheet();
+      }
       const pc = pcDialogAction(request.action);
       if (pc) {
         this._runPc(pc);
@@ -2542,9 +3415,10 @@ function defineElements() {
     }
   }
 
-  // The editor: title, game images and actions while the PC is off. sections stays a YAML option
-  // (collapsed is deprecated and ignored). Uses ha-form when the frontend has it, plain inputs otherwise.
-  const EDITOR_FIELDS = ['title', 'show_images', 'actions_when_pc_off'];
+  // The editor: title, style, game images and actions while the PC is off. sections stays a YAML
+  // option (collapsed is deprecated and ignored). Uses ha-form when the frontend has it, plain inputs
+  // otherwise.
+  const EDITOR_FIELDS = ['title', 'style', 'show_images', 'actions_when_pc_off'];
 
   class SteamEngineCardEditor extends HTMLElement {
     constructor() {
@@ -2571,6 +3445,7 @@ function defineElements() {
       const c = this._config || {};
       return {
         title: c.title === undefined || c.title === null ? '' : String(c.title),
+        style: normalizeStyle(c.style),
         show_images: c.show_images !== false,
         actions_when_pc_off: c.actions_when_pc_off !== false,
       };
@@ -2590,6 +3465,12 @@ function defineElements() {
         this._form.hass = this._hass;
         this._form.schema = [
           { name: 'title', selector: { text: {} } },
+          {
+            name: 'style',
+            selector: {
+              select: { mode: 'dropdown', options: STYLES.map((value) => ({ value, label: t(lang, `style_${value}`) })) },
+            },
+          },
           { name: 'show_images', selector: { boolean: {} } },
           { name: 'actions_when_pc_off', selector: { boolean: {} } },
         ];
@@ -2604,19 +3485,22 @@ function defineElements() {
       this.shadowRoot.innerHTML = `
         <style>
           label { display: flex; align-items: center; gap: 12px; min-height: 44px; color: var(--primary-text-color); }
-          input[type="text"] { flex: 1; min-height: 36px; font: inherit; padding: 4px 8px; }
+          input[type="text"], select { flex: 1; min-height: 36px; font: inherit; padding: 4px 8px; }
           input[type="checkbox"] { width: 20px; height: 20px; }
         </style>
         <label>${escapeHtml(t(lang, 'editor_title'))}
           <input type="text" name="title" value="${escapeHtml(data.title)}"></label>
+        <label>${escapeHtml(t(lang, 'editor_style'))}
+          <select name="style">${STYLES.map((value) => `<option value="${value}"${value === data.style ? ' selected' : ''}>
+            ${escapeHtml(t(lang, `style_${value}`))}</option>`).join('')}</select></label>
         <label><input type="checkbox" name="show_images"${data.show_images ? ' checked' : ''}>
           ${escapeHtml(t(lang, 'editor_show_images'))}</label>
         <label><input type="checkbox" name="actions_when_pc_off"${data.actions_when_pc_off ? ' checked' : ''}>
           ${escapeHtml(t(lang, 'editor_actions_when_pc_off'))}</label>`;
-      this.shadowRoot.querySelectorAll('input').forEach((input) => {
+      this.shadowRoot.querySelectorAll('input, select').forEach((input) => {
         input.addEventListener('change', () => {
           const value = {};
-          this.shadowRoot.querySelectorAll('input').forEach((i) => {
+          this.shadowRoot.querySelectorAll('input, select').forEach((i) => {
             value[i.name] = i.type === 'checkbox' ? i.checked : i.value;
           });
           this._changed(value);
@@ -2633,6 +3517,10 @@ function defineElements() {
           const title = String(value.title || '').trim();
           if (title) config.title = String(value.title);
           else delete config.title;
+        } else if (field === 'style') {
+          const style = normalizeStyle(value.style);
+          if (style === STYLES[0]) delete config.style; // tiles is the default
+          else config.style = style;
         } else if (value[field] === false) {
           config[field] = false;
         } else {

@@ -92,6 +92,17 @@ games, and installs, updates, starts and uninstalls the game of the row you tap.
   radii and fonts come from the theme, so light, dark and own themes fit. The option `collapsed` is
   deprecated: it is still accepted and ignored. Inside, the card is split into a logic part and a
   render part, so another look can be added later without touching the logic.
+- The card has a second look, `style: library` (also in the card editor; `tiles` stays the default,
+  an unknown value shows tiles): the running game, or the download while no game runs, as a large
+  header image with the progress, the PC as a slim bar with the same buttons, *Details* and the
+  awake line, and the lists as segments in the same order (free space first, choice remembered).
+  Installed, updates and owned games are a grid of Steam capsule images with small state badges;
+  games with an update are framed, *Install all* and *Check for updates* stay. A tap on a game opens
+  a sheet from the bottom with its picture, state, size and last played and all its actions (start,
+  update, automatic updates, uninstall or install; uninstall and install still ask first). The
+  images load lazily from Steam's CDN; with `show_images: false`, or when Steam has no image, the
+  grid shows tinted tiles with the names. A progress tick no longer rebuilds parts of the card that
+  did not change, so images are not loaded again.
 - Settings: emptied text fields (Steam Web API key, Steam ID, the two links) are saved empty; before,
   the old value came back, so owned games could not be switched off again.
 - Settings: the notify service may be entered with or without "notify." in front; a changed one
