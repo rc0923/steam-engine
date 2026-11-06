@@ -1133,16 +1133,37 @@ test('resolved images: the model, the running game and the confirmations use the
   const m = card.buildModel(states, ids, '', images);
   assert.equal(m.current.picture, BF6_HEADER);
   assert.equal(m.images, images);
-  assert.deepEqual(card.unresolvedImages(m), ['440', '550']);
   // Without resolved images (older integration) the sensor's picture stays
   const plain = card.buildModel(states, ids);
   assert.equal(plain.current.picture, 'https://cdn.cloudflare.steamstatic.com/steam/apps/2807960/header.jpg');
   assert.deepEqual(plain.images, {});
-  assert.deepEqual(card.unresolvedImages(plain), ['2807960', '440', '550']);
-  assert.deepEqual(card.unresolvedImages(null), []);
   const config = card.normalizeConfig({});
   const request = { action: 'uninstall', appid: '2807960', name: 'Battlefield 6', size: 1000 };
   assert.equal(card.confirmContent('en', request, m, config, 'en').image, BF6_HEADER);
   assert.equal(card.confirmContent('en', request, plain, config, 'en').image, card.pictureUrl('2807960'));
-  assert.equal(card.IMAGES_EVENT, 'steam_engine_images_updated');
+});
+
+test('resolved images: a refused subscription is tried again a few times, then on a reconnect', () => {
+  assert.deepEqual(card.IMAGES_RETRY_MS, [5000, 15000, 60000]);
+  assert.equal(card.imagesRetryDelay(0), 5000);
+  assert.equal(card.imagesRetryDelay(1), 15000);
+  assert.equal(card.imagesRetryDelay(2), 60000);
+  // No poll: after the last wait the card waits for a reconnect or the integration's entities
+  assert.equal(card.imagesRetryDelay(3), 0);
+  assert.equal(card.imagesRetryDelay(100), 0);
+  assert.equal(card.imagesRetryDelay(-1), 0);
+  assert.equal(card.imagesRetryDelay(undefined), 0);
+});
+
+test("resolved images: the card subscribes again when the integration's entities appear", () => {
+  // Home Assistant restarted and loaded the integration after the tries ran out: its entities
+  // were missing and are back, no subscription runs
+  assert.equal(card.imagesResubscribeDue(true, false, false), true);
+  // A subscription runs or is being made: nothing
+  assert.equal(card.imagesResubscribeDue(true, false, true), false);
+  // Still missing, or present all along (the usual state update): nothing
+  assert.equal(card.imagesResubscribeDue(true, true, false), false);
+  assert.equal(card.imagesResubscribeDue(false, false, false), false);
+  assert.equal(card.imagesResubscribeDue(false, true, false), false);
+  assert.equal(card.imagesResubscribeDue(undefined, false, false), false);
 });

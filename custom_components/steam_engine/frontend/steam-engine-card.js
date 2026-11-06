@@ -4,8 +4,8 @@
 // itself. Every action carries the app ID of the row that was shown and calls the integration's
 // action (service) directly with return_response, so a list that changes in between cannot hit the
 // neighbouring game. Entity IDs come from the WebSocket command steam_engine/entities (they can be
-// renamed), never from fixed names; the image URLs of the games from steam_engine/images where the
-// integration resolved them (newer games have no picture at the CDN's old paths). The PC section uses the integration's PC switch and auto off
+// renamed), never from fixed names; the image URLs of the games from the subscription
+// steam_engine/subscribe_images where the integration resolved them (newer games have no picture at the CDN's old paths). The PC section uses the integration's PC switch and auto off
 // switch and the agent's shut down, restart, lock and close games buttons; those services answer
 // nothing, so they are called without return_response.
 //
@@ -40,9 +40,10 @@ export const STYLES = ['library', 'tiles'];
 const TAB_STORAGE_KEY = 'steam-engine-card.tab';
 const DETAILS_STORAGE_KEY = 'steam-engine-card.pc-details'; // '1' while the PC details are open
 const REFETCH_MS = 60 * 1000; // at most one steam_engine/entities request per minute
-// Fired by the integration when it resolved more image URLs (see steam_engine/images)
-export const IMAGES_EVENT = 'steam_engine_images_updated';
-const IMAGES_POLL_MS = 5 * 60 * 1000; // without the event (no permission to subscribe)
+// Waits before the next try when subscribing to the images failed (Home Assistant still starting:
+// the integration not loaded yet); after the last one the card waits for a reconnect or the next
+// answer of steam_engine/entities
+export const IMAGES_RETRY_MS = [5000, 15000, 60000];
 const UNINSTALL_WATCH_MS = 15 * 60 * 1000; // watch for the game to leave the library
 const JOB_WATCH_MS = 12 * 60 * 60 * 1000; // watch for the end of an install or update job
 const MESSAGE_MS = { success: 10000, info: 10000, error: 30000 };
@@ -645,7 +646,8 @@ export function capsuleUrl(appid) {
 // An image URL the integration resolved: https, or a path on Home Assistant itself (not "//host")
 const IMAGE_URL = /^(https:\/\/|\/(?!\/))\S+$/;
 
-/** The image URLs the integration resolved (WebSocket command steam_engine/images): a map app ID
+/** The image URLs the integration resolved (the event messages of the WebSocket subscription
+ * steam_engine/subscribe_images, or the answer of steam_engine/images): a map app ID
  * -> { header, capsule }, each URL or ''. Newer games have no picture at the CDN's old paths (Steam
  * answers those with a grey placeholder), only at paths with a hash that the store tells. Entries
  * that are not valid are left out. */
@@ -686,17 +688,18 @@ export function steamImageUrl(images, appid, kind = 'header', fallback = '') {
   return kind === 'capsule' ? capsuleUrl(id) : pictureUrl(id);
 }
 
-/** App IDs of the games the card can show an image of that have no resolved image (yet). */
-export function unresolvedImages(m) {
-  if (!m) return [];
-  const ids = new Set();
-  for (const game of [...(m.library || []), ...(m.updates || []), ...((m.notInstalled && m.notInstalled.games) || [])]) {
-    ids.add(game.appid);
-  }
-  if (m.current) ids.add(m.current.appid);
-  if (m.job && m.job.appid) ids.add(m.job.appid);
-  const images = m.images || {};
-  return [...ids].filter((id) => id && !Object.prototype.hasOwnProperty.call(images, id)).sort();
+/** The wait in ms before the next try to subscribe to the images, attempt being the number of
+ * failed tries since the last success; 0 when the card stops trying until a reconnect. */
+export function imagesRetryDelay(attempt) {
+  return Number.isInteger(attempt) && attempt >= 0 && attempt < IMAGES_RETRY_MS.length ? IMAGES_RETRY_MS[attempt] : 0;
+}
+
+/** True when the card should subscribe to the images again now: the integration's entities just
+ * appeared in hass.states (they were missing before), so it was loaded, and no subscription is
+ * running or being made. This ends the wait after a restart of Home Assistant whose integrations
+ * load after the tries of IMAGES_RETRY_MS ran out. */
+export function imagesResubscribeDue(wasMissing, missing, subscribed) {
+  return wasMissing === true && missing === false && !subscribed;
 }
 
 /** A hue (0-359) from the app ID, for the tinted placeholder of a game without a picture: the same
@@ -1651,7 +1654,7 @@ function store(key, value) {
   }
 }
 
-/** Ends an event subscription: unsub is the function subscribeEvents resolved to (or nothing). It
+/** Ends a subscription: unsub is the function subscribeMessage resolved to (or nothing). It
  * may fail once the connection is closed; that ends the subscription as well. */
 function dropSubscription(unsub) {
   if (typeof unsub !== 'function') return;
@@ -2943,20 +2946,16 @@ function defineElements() {
       this._sheetFocusKey = '';
       this._failedImages = new Set(); // image URLs that did not load
       this._imageRender = null;
-      // Image URLs the integration resolved (steam_engine/images), see _connectImages
+      // Image URLs the integration resolved (steam_engine/subscribe_images), see _connectImages
       this._images = {};
       this._imagesSig = '';
-      this._imagesConn = null; // the connection the images were fetched and subscribed on
-      this._imagesSub = null; // { unsub } of the event subscription on that connection
-      this._imagesFetching = false;
-      this._imagesAgain = false; // fetch once more when the running fetch is done
-      // The connection on which the command was unknown: an older integration, or Home Assistant
-      // still starting (the integration not set up yet)
-      this._imagesUnsupported = null;
-      this._imagesPoll = null;
-      // The connection is back: fetch what may have been missed, also after an unknown command
-      // (Home Assistant restarted, maybe with a newer integration)
-      this._onReady = () => this._retryImages();
+      this._imagesConn = null; // the connection the subscription is on
+      this._imagesSub = null; // { unsub } of the subscription (unsub null while it is being made)
+      this._imagesAttempt = 0; // failed tries since the last subscription
+      this._imagesRetry = null; // timer of the next try
+      this._entitiesWereMissing = false; // _entityMissing() at the last hass, see imagesResubscribeDue
+      // The connection is back after a break: the subscription ended with the old socket
+      this._onReady = () => this._resubscribeImages();
       this._tab = stored(TAB_STORAGE_KEY);
       this._details = detailsOpen(stored(DETAILS_STORAGE_KEY));
       this._built = false;
@@ -3000,7 +2999,10 @@ function defineElements() {
         return;
       }
       this._connectImages();
-      if (this._entityMissing()) this._fetchIds();
+      const missing = this._entityMissing();
+      if (missing) this._fetchIds();
+      else if (imagesResubscribeDue(this._entitiesWereMissing, missing, !!this._imagesSub)) this._resubscribeImages();
+      this._entitiesWereMissing = missing;
       if (this._statesChanged()) {
         this._checkTracked();
         this._render();
@@ -3032,14 +3034,15 @@ function defineElements() {
     }
 
     // --- resolved image URLs -------------------------------------------------------------
-    // Fetched with steam_engine/images once the entity IDs are known, and again on the event
-    // steam_engine_images_updated (the integration resolved more games), when the connection is
-    // back after a break (events may have been missed) and when the card is attached again. A user
-    // who may not subscribe to the event (Home Assistant allows only some events to non-admin users)
-    // gets a fetch every IMAGES_POLL_MS instead, only while games without a resolved image are shown.
-    // When the command is unknown (an older integration, or Home Assistant still starting) the card
-    // keeps the CDN's old paths, silently, and asks again only on the event, the poll or a
-    // reconnect: an older integration never fires the event, a starting one does once it resolved.
+    // The subscription steam_engine/subscribe_images sends the whole map at once and again whenever
+    // the integration resolved more games (also to users who are not administrators). The card
+    // subscribes once the entity IDs are known, on its own connection: again when hass brings a new
+    // one, when the card is attached again and when the connection is back after a break (the
+    // subscription is made with resubscribe off: the card resubscribes itself, so it sees a
+    // refusal). A refused subscription (the integration not loaded yet while Home Assistant starts,
+    // or an older integration) is tried again after IMAGES_RETRY_MS, and at once when the
+    // integration's entities appear in hass.states (it was loaded) or the connection is back after
+    // a break. Until then the card keeps the CDN's old paths.
 
     _connectImages() {
       const conn = this._hass && this._hass.connection;
@@ -3047,32 +3050,54 @@ function defineElements() {
       this._disconnectImages();
       this._imagesConn = conn;
       if (typeof conn.addEventListener === 'function') conn.addEventListener('ready', this._onReady);
-      this._startImages(conn);
+      this._subscribeImages();
     }
 
-    /** Fetches the images and subscribes to their event on conn (the connection of _imagesConn). */
-    _startImages(conn) {
-      this._fetchImages();
-      if (typeof conn.subscribeEvents !== 'function') return;
+    _subscribeImages() {
+      const conn = this._imagesConn;
+      if (!conn || this._imagesSub || this._imagesRetry || typeof conn.subscribeMessage !== 'function') return;
       const sub = { unsub: null };
       this._imagesSub = sub;
       Promise.resolve()
-        .then(() => conn.subscribeEvents(() => this._retryImages(), IMAGES_EVENT))
+        .then(() =>
+          conn.subscribeMessage(
+            (event) => {
+              if (this._imagesSub === sub) this._applyImages(normalizeImages(event));
+            },
+            { type: `${DOMAIN}/subscribe_images` },
+            { resubscribe: false },
+          ),
+        )
         .then((unsub) => {
-          if (this._imagesSub === sub) sub.unsub = unsub;
-          else dropSubscription(unsub); // disconnected in the meantime
+          if (this._imagesSub !== sub) {
+            dropSubscription(unsub); // disconnected or resubscribed in the meantime
+            return;
+          }
+          sub.unsub = unsub;
+          this._imagesAttempt = 0;
         })
         .catch(() => {
           if (this._imagesSub !== sub) return;
           this._imagesSub = null;
-          this._pollImages();
+          const delay = imagesRetryDelay(this._imagesAttempt);
+          this._imagesAttempt += 1;
+          if (!delay) return;
+          this._imagesRetry = setTimeout(() => {
+            this._imagesRetry = null;
+            this._subscribeImages();
+          }, delay);
         });
     }
 
-    /** Fetches the images, also on a connection where the command was unknown. */
-    _retryImages() {
-      if (this._imagesConn && this._imagesUnsupported === this._imagesConn) this._imagesUnsupported = null;
-      this._fetchImages();
+    /** Subscribes again now (the connection is back, or the integration's entities appeared). A subscription from before a reconnect ended with the old socket; its unsub is not
+     * called, its message ID may belong to another command on the new one. */
+    _resubscribeImages() {
+      if (!this._imagesConn) return;
+      this._imagesSub = null;
+      this._imagesAttempt = 0;
+      if (this._imagesRetry) clearTimeout(this._imagesRetry);
+      this._imagesRetry = null;
+      this._subscribeImages();
     }
 
     _disconnectImages() {
@@ -3081,37 +3106,9 @@ function defineElements() {
       if (this._imagesSub) dropSubscription(this._imagesSub.unsub);
       this._imagesSub = null;
       this._imagesConn = null;
-      if (this._imagesPoll) clearInterval(this._imagesPoll);
-      this._imagesPoll = null;
-    }
-
-    _pollImages() {
-      if (this._imagesPoll) return;
-      this._imagesPoll = setInterval(() => {
-        if (this._model && unresolvedImages(this._model).length) this._retryImages();
-      }, IMAGES_POLL_MS);
-    }
-
-    _fetchImages() {
-      if (!this._hass || !this._imagesConn || this._imagesUnsupported === this._imagesConn) return;
-      if (this._imagesFetching) {
-        this._imagesAgain = true;
-        return;
-      }
-      this._imagesFetching = true;
-      this._imagesAgain = false;
-      this._hass
-        .callWS({ type: `${DOMAIN}/images` })
-        .then((result) => this._applyImages(normalizeImages(result)))
-        .catch((err) => {
-          // Any other error: a later event, poll or reconnect tries again. An unknown command stops
-          // the requests until one of them; the subscription and the poll stay (see above)
-          if (err && err.code === 'unknown_command') this._imagesUnsupported = this._imagesConn;
-        })
-        .finally(() => {
-          this._imagesFetching = false;
-          if (this._imagesAgain) this._fetchImages();
-        });
+      this._imagesAttempt = 0;
+      if (this._imagesRetry) clearTimeout(this._imagesRetry);
+      this._imagesRetry = null;
     }
 
     /** Takes the resolved images; the body (and an open sheet) render once, only when they changed.

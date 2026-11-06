@@ -9,8 +9,10 @@ answers in a store of their own. An answer is asked again after REFRESH_AFTER; a
 no images for (removed, not sold in this region) after RETRY_FAILED_AFTER. New games are asked for
 soon after they appear, not all of them again at every start.
 
-The dashboard card reads the answers with the WebSocket command steam_engine/images (websocket.py)
-and asks again on the event EVENT_IMAGES_UPDATED; a game without an answer keeps the old CDN path.
+The dashboard card subscribes to the answers with the WebSocket command steam_engine/subscribe_images
+(websocket.py), which sends them again on SIGNAL_IMAGES_UPDATED; a game without an answer keeps the
+old CDN path. steam_engine/images and the event EVENT_IMAGES_UPDATED are for others (scripts,
+automations): Home Assistant lets only administrators subscribe to the event.
 """
 
 from __future__ import annotations
@@ -26,6 +28,7 @@ import aiohttp
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_call_later, async_track_state_change_event, async_track_time_interval
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
@@ -50,8 +53,12 @@ MAX_REFRESH_PER_ROUND = 50  # old answers asked again per round; new games are n
 BACKOFF_FIRST = timedelta(minutes=5)  # store busy (429) or not reachable: wait, doubling up to BACKOFF_MAX
 BACKOFF_MAX = timedelta(hours=2)
 FLUSH_EVERY = 10  # save after this many answers within a round (and tell the card if images changed)
-# Fired when answers were added or changed; the card asks steam_engine/images again
+# Fired when answers were added or changed (for automations; the card uses the subscription)
 EVENT_IMAGES_UPDATED = "steam_engine_images_updated"
+# Sent with resolved() when answers were added or changed, and when an instance starts (after a
+# reload its answers replace those of the one before); steam_engine/subscribe_images listens to it.
+# Not bound to an instance, so a subscription outlives a reload of the integration.
+SIGNAL_IMAGES_UPDATED = "steam_engine_images_signal"
 STORAGE_KEY = "steam_engine.images"
 STORAGE_VERSION = 1
 IMAGE_HOST = "steamstatic.com"  # the store's CDN; other URLs are not taken over
@@ -159,6 +166,7 @@ class SteamImages(Part):
         self._unsubs.append(self.updates.async_add_listener(self._on_games))
         self._unsubs.append(async_track_time_interval(self.hass, self._on_round, ROUND_EVERY))
         self._arm(START_DELAY)
+        async_dispatcher_send(self.hass, SIGNAL_IMAGES_UPDATED, self.resolved())
 
     @callback
     def async_stop(self) -> None:
@@ -316,6 +324,7 @@ class SteamImages(Part):
         await self._store.async_save({"apps": self._apps})
         if tell:
             self._notify_listeners()
+            async_dispatcher_send(self.hass, SIGNAL_IMAGES_UPDATED, self.resolved())
             self.hass.bus.async_fire(EVENT_IMAGES_UPDATED)
 
 

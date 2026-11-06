@@ -64,8 +64,13 @@ automatic updates and purchases can be limited to a time of day.
   `.storage/steam_engine.images` (removed with the integration) and asked again after 30 days, a game
   without images on the store after 7 days. The picture of `sensor.steam_engine_current_game` uses
   them (the old path while there is no answer). New WebSocket command `steam_engine/images`
-  (`{"images": {"<appid>": {"header", "capsule"}}}`, only games with an answer) and event
-  `steam_engine_images_updated` when answers were added or changed. No new entities.
+  (`{"images": {"<appid>": {"header", "capsule"}}}`, only games with an answer), the subscription
+  `steam_engine/subscribe_images` (the same map right away and again whenever answers were added or
+  changed, open to users who are not administrators) and the event `steam_engine_images_updated`
+  when answers were added or changed (for automations; Home Assistant lets only administrators
+  subscribe to it). The dashboard card uses the subscription, so it shows new images for every user
+  without polling; while Home Assistant starts it tries again after 5, 15 and 60 seconds, and at
+  once when the integration's entities appear or the connection is back. No new entities.
 
 - New settings section **Active hours** (off by default, 08:00 to 20:00 preset): automatic updates
   (with their second try), the automatic install of new purchases and switching the PC on for them

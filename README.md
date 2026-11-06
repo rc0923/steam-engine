@@ -276,7 +276,13 @@ has no images for (removed, not sold in your region) is asked again after 7 days
 `sensor.steam_engine_current_game` uses them, and the old path while a game has no answer yet. A
 custom card gets them from the WebSocket command `steam_engine/images`:
 `{"images": {"<appid>": {"header": "<url>", "capsule": "<url>"}}}`, only for games with an answer.
-The event `steam_engine_images_updated` (no data) says that answers were added or changed.
+The subscription `steam_engine/subscribe_images` sends the same map as an event message right after
+its result and again whenever answers were added or changed (and after a reload of the integration);
+like any subscription it ends with `unsubscribe_events` or when the connection closes, and while
+the integration is not loaded it answers `not_loaded`. Unlike the event below it is open to users
+who are not administrators. The event `steam_engine_images_updated` (no data) says that answers
+were added or changed; Home Assistant lets only administrators subscribe to it, so it is meant for
+automations.
 
 From the agent on the PC (device "Steam PC"; these are the entity IDs of a new install, entities
 that already exist keep theirs):
@@ -384,11 +390,12 @@ game Steam has no image for.
 
 Newer games (for example Battlefield 6) have no picture at these old paths: Steam answers them with
 a small grey placeholder. For those the card uses the image URLs the integration looked up in the
-Steam store (WebSocket command `steam_engine/images`); it fetches them when it starts and again when
-the integration fires the event `steam_engine_images_updated`. A game the integration has not looked
-up yet keeps the old path until then. Home Assistant lets only administrators subscribe to this
-event; for other users the card asks again every five minutes while games without a looked-up image
-are shown. With an older integration that does not know the command, the card keeps the old paths.
+Steam store: it subscribes to them (WebSocket subscription `steam_engine/subscribe_images`, open to
+all users), so a newly looked-up image shows without reloading the page and the card asks nothing
+on a timer. A game the integration has not looked up yet keeps the old path until then. While Home
+Assistant starts and the integration is not loaded yet, the card tries again after 5, 15 and 60
+seconds, and at once when the integration's entities appear (it was loaded) or the connection is
+back after a break; until then it keeps the old paths.
 
 ### Adding the card
 
