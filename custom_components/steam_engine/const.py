@@ -46,6 +46,11 @@ UNINSTALL_RESULT_TOPIC = "steam/uninstall"
 # Installed depots per game with their manifest IDs (report.ps1, retained): {"<appid>": {"<depot>": "<id>"}}.
 # Not in the library sensor, so its attributes stay small for the recorder.
 DEPOTS_TOPIC = "steam/depots"
+# Note for the lock script on the PC (retained, QoS 1): a game start from Home Assistant woke the PC,
+# so the lock at logon is left out once. {"appid": "<appid>", "until": "<UTC ISO 8601>"}; empty clears.
+LAUNCH_PENDING_TOPIC = "steam/launch_pending"
+# How long the note is valid (its "until"); the integration clears it after this time at the latest
+LAUNCH_PENDING_VALID = timedelta(minutes=10)
 # A second uninstall of the same game within this time is ignored (the list in the dashboard lags behind)
 UNINSTALL_GUARD = timedelta(minutes=2)
 # A Steam job without progress this long no longer keeps the PC on (and the stall push says so)
@@ -74,6 +79,8 @@ CONF_REMINDER_EVERY_HOURS = "every_hours"
 SECTION_PC = "pc"
 CONF_REACHABLE_ENTITY = "reachable_entity"
 CONF_WAKE_ENTITY = "wake_entity"
+# Start a game on a switched-off PC without the lock at logon (security trade-off, off by default)
+CONF_LAUNCH_UNLOCKED = "launch_unlocked"
 # Entity domains that can wake the PC, and how they are triggered
 WAKE_ACTIONS = {"button": "press", "input_button": "press", "switch": "turn_on", "script": "turn_on"}
 
@@ -95,6 +102,7 @@ DEFAULT_OPTIONS: dict[str, dict] = {
     SECTION_PC: {
         CONF_REACHABLE_ENTITY: "",
         CONF_WAKE_ENTITY: "",
+        CONF_LAUNCH_UNLOCKED: False,
     },
     SECTION_NOTIFY: {
         CONF_NOTIFY_SERVICE: "",

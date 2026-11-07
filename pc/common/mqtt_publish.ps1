@@ -1,6 +1,6 @@
 # Shared library of Steam Engine on the PC: settings, logging, Steam libraries and manifests, control
 # of the Steam client, the job lock, and a minimal MQTT 3.1.1 publisher (CONNECT + PUBLISH[+PUBACK] +
-# DISCONNECT over plain TCP, no external client needed).
+# DISCONNECT over plain TCP, no external client needed) with a reader for one retained message.
 # Dot-sourced by the agent, the jobs, the library report and the setup. The file keeps its old name
 # because plugins dot-source it by this path (they use Get-SteamEngineConfig, Get-MqttCredentials and
 # Publish-MqttRetained). It defines only functions with Steam or Mqtt in their name plus Get-AcfValue,
@@ -603,6 +603,115 @@ function Publish-MqttRetained {
     }
 }
 
+# Reads one packet (header byte and body) or returns $null when none starts before $DeadlineMs on
+# $Clock. A packet that starts but does not finish in time throws (read timeout of the stream).
+function Read-MqttPacketWithDeadline([System.Net.Sockets.NetworkStream]$Stream, [System.Diagnostics.Stopwatch]$Clock, [int]$DeadlineMs) {
+    while (-not $Stream.DataAvailable) {
+        if ($Clock.ElapsedMilliseconds -ge $DeadlineMs) { return $null }
+        Start-Sleep -Milliseconds 20
+    }
+    $Stream.ReadTimeout = [int][math]::Max(100, $DeadlineMs - $Clock.ElapsedMilliseconds)
+    $header = (Read-MqttExactBytes $Stream 1)[0]
+    $length = 0
+    $factor = 1
+    for ($i = 0; $i -lt 4; $i++) {
+        $b = (Read-MqttExactBytes $Stream 1)[0]
+        $length += ($b -band 0x7F) * $factor
+        $factor *= 128
+        if (($b -band 0x80) -eq 0) { break }
+    }
+    $body = if ($length -gt 0) { Read-MqttExactBytes $Stream $length } else { [byte[]]@() }
+    return [pscustomobject]@{ Header = [int]$header; Body = [byte[]]$body }
+}
+
+# The retained message of one topic: its own connection, SUBSCRIBE (QoS 0) and the payload of the
+# first message on the topic. $null when the broker has none (or an empty one): nothing arrives within
+# -WaitAfterSubAckMs after the SUBACK, or before -TimeoutMs in all. Throws on errors (with the cause,
+# never with credentials).
+function Get-MqttRetainedMessage {
+    param(
+        [Parameter(Mandatory)] [string]$BrokerHost,
+        [int]$Port = 1883,
+        [Parameter(Mandatory)] [string]$ClientId,
+        [string]$Username,
+        [string]$Password,
+        [Parameter(Mandatory)] [string]$Topic,
+        [int]$TimeoutMs = 3000,
+        [int]$WaitAfterSubAckMs = 1000
+    )
+
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    $client = [System.Net.Sockets.TcpClient]::new()
+    try {
+        $connected = $false
+        try {
+            $connected = $client.ConnectAsync($BrokerHost, $Port).Wait($TimeoutMs)
+        } catch {
+            throw "Cannot connect to ${BrokerHost}:${Port}: $($_.Exception.GetBaseException().Message)"
+        }
+        if (-not $connected) { throw "Timeout connecting to ${BrokerHost}:${Port}." }
+        $stream = $client.GetStream()
+        $stream.WriteTimeout = $TimeoutMs
+
+        # --- CONNECT ---
+        $connectBody = New-MqttConnectBody $ClientId $Username $Password 30
+        $packet = [System.Collections.Generic.List[byte]]::new()
+        $packet.Add(0x10)
+        $packet.AddRange((Get-MqttRemainingLengthBytes $connectBody.Length))
+        $packet.AddRange($connectBody)
+        $bytes = $packet.ToArray()
+        $stream.Write($bytes, 0, $bytes.Length)
+        $connAck = Read-MqttPacketWithDeadline $stream $clock $TimeoutMs
+        if ($null -eq $connAck) { throw "Timeout waiting for the CONNACK." }
+        if ($connAck.Header -ne 0x20 -or $connAck.Body.Length -ne 2) { throw "Unexpected CONNACK from the broker." }
+        if ($connAck.Body[1] -ne 0x00) { throw "MQTT connection refused by the broker, return code $($connAck.Body[1])." }
+
+        # --- SUBSCRIBE ---
+        $packetId = Get-Random -Minimum 1 -Maximum 65535
+        $subBody = [System.Collections.Generic.List[byte]]::new()
+        $subBody.Add([byte](($packetId -shr 8) -band 0xFF))
+        $subBody.Add([byte]($packetId -band 0xFF))
+        $subBody.AddRange((Get-MqttStringBytes $Topic))
+        $subBody.Add(0)   # QoS 0: no PUBACK needed
+        $packet = [System.Collections.Generic.List[byte]]::new()
+        $packet.Add(0x82)
+        $packet.AddRange((Get-MqttRemainingLengthBytes $subBody.Count))
+        $packet.AddRange($subBody)
+        $bytes = $packet.ToArray()
+        $stream.Write($bytes, 0, $bytes.Length)
+
+        # --- SUBACK, then the retained PUBLISH (the broker sends it right after the SUBACK) ---
+        $deadline = $TimeoutMs
+        $payload = $null
+        while ($true) {
+            $p = Read-MqttPacketWithDeadline $stream $clock $deadline
+            if ($null -eq $p) { break }
+            $type = $p.Header -band 0xF0
+            if ($type -eq 0x90) {
+                if ($p.Body.Length -ge 3 -and $p.Body[2] -eq 0x80) { throw "The broker refused the subscription." }
+                $deadline = [int][math]::Min($TimeoutMs, $clock.ElapsedMilliseconds + $WaitAfterSubAckMs)
+            } elseif ($type -eq 0x30 -and $p.Body.Length -ge 2) {
+                $topicLength = ([int]$p.Body[0] -shl 8) -bor [int]$p.Body[1]
+                $start = 2 + $topicLength
+                if ((($p.Header -shr 1) -band 0x03) -gt 0) { $start += 2 }   # packet ID
+                if ($start -gt $p.Body.Length) { throw "Malformed PUBLISH from the broker." }
+                $name = [System.Text.Encoding]::UTF8.GetString($p.Body, 2, $topicLength)
+                if ($name -ceq $Topic) {
+                    if ($start -lt $p.Body.Length) { $payload = [byte[]]$p.Body[$start..($p.Body.Length - 1)] }
+                    break
+                }
+            }
+        }
+
+        # --- DISCONNECT ---
+        $disconnect = [byte[]]@(0xE0, 0x00)
+        try { $stream.Write($disconnect, 0, 2) } catch { }
+        return ,$payload
+    } finally {
+        $client.Close()
+    }
+}
+
 # --- MQTT topics and discovery -------------------------------------------------------------------
 # Defined once for the agent, which announces the entities, and Uninstall-SteamEngine.ps1, which
 # clears them (see PROTOCOL.md).
@@ -617,6 +726,7 @@ $SteamEngineTopic = [ordered]@{
     Depots         = 'steam/depots'            # report.ps1
     History        = 'steam/history'           # report.ps1
     Uninstall      = 'steam/uninstall'         # uninstall.ps1, not retained
+    LaunchPending  = 'steam/launch_pending'    # set by HA, read and cleared by lock-at-logon.ps1
 }
 
 # The retained state topics (cleared by the uninstall)

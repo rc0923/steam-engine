@@ -148,6 +148,12 @@ powershell -ExecutionPolicy Bypass -File pc\setup\Install-SteamEngine.ps1 -Updat
 powershell -ExecutionPolicy Bypass -File pc\setup\Install-SteamEngine.ps1 -Update -LockAtLogon on
 ```
 
+Before it locks, the lock script looks for a note from Home Assistant that a game start woke the PC
+(see *Start games without the lock* under [Settings](#settings)). It does this after every automatic
+logon, because the PC does not know whether the option is on, so the desktop can stay open for up to
+about 3 s before the lock. Without a valid note, or when the broker cannot be reached, it locks as
+before.
+
 ### Updating
 
 Update the integration in HACS and restart Home Assistant (then reload the browser page so the
@@ -189,7 +195,7 @@ Then remove the integration under *Settings → Devices & services*.
 
 | Section | What you set |
 |---|---|
-| PC | "PC reachable" sensor and the entity that switches the PC on |
+| PC | "PC reachable" sensor, the entity that switches the PC on, and *Start games without the lock* (off by default, see below) |
 | Notifications | Companion App notify service, page to open when tapping a notification |
 | Auto off | Idle time, quiet time, minimum time after waking, network limit |
 | Idle prompt | When to ask about a PC that was started by hand |
@@ -217,6 +223,18 @@ The Steam ID field takes the SteamID64, the address of your Steam profile or its
 saved as SteamID64. When you change the key or the Steam ID, Steam Engine checks both with Steam
 before it saves them and says what is wrong (key rejected, profile not found, game details not
 public). If Steam cannot be reached, a SteamID64 is saved unchecked.
+
+**Start games without the lock** (section PC, off by default) is a security trade-off. With the lock
+at logon set up on the PC (see [The PC](#2-the-pc)), a game started from Home Assistant on a
+switched-off PC would run behind the lock screen. With this option on, Home Assistant leaves a note
+for the PC (valid for 10 minutes) before it wakes the PC for `steam_engine.launch` (also the *Start
+game* button and the card); the lock script finds it after the automatic logon, leaves the lock out
+once and the game starts. The desktop then stays open until you lock it or sign out: anyone at the PC
+can use your Windows account, Steam and everything you are signed in to. Only a start that has to wake
+the PC sets the note; a start while the PC is on, waking it by hand and install or uninstall jobs
+never do. Whoever can publish to your MQTT broker can set the note too, so give the broker its own
+users and an ACL that lets only Home Assistant and the PC write `steam/launch_pending`. It needs
+the PC side of 0.6 or newer; details in [PROTOCOL.md](PROTOCOL.md).
 
 Problems you have to fix yourself show up under *Settings → Repairs* and go away by themselves once
 fixed: the PC side has not reported yet, Steam rejects the key, the profile shows no games, the Steam
@@ -640,7 +658,7 @@ views:
 | `steam_engine.check_updates` | Check for updates now |
 | `steam_engine.check_owned` | Check for new purchases now |
 | `steam_engine.set_auto_update` | Switch automatic updates for one game on or off (`appid`, `enabled`; without `enabled` it toggles) |
-| `steam_engine.launch` | Start an installed game on the PC (`appid`), waking it first; Steam starts first if it does not run. Not while a game runs. A locked screen stays locked, the game runs behind it (e.g. for Steam Remote Play) |
+| `steam_engine.launch` | Start an installed game on the PC (`appid`), waking it first; Steam starts first if it does not run. Not while a game runs. A locked screen stays locked, the game runs behind it (e.g. for Steam Remote Play); with *Start games without the lock* a PC woken for the start is not locked (see [Settings](#settings)) |
 | `steam_engine.pc_wake` | Wake the PC and wait until it is ready (for your own automations) |
 | `steam_engine.pc_shutdown_when_idle` | Shut down a woken PC once nothing needs it any more |
 

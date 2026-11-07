@@ -8,6 +8,7 @@ busy plugins always keep the PC on. The wait times come from the settings page.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 import logging
 from typing import Any
@@ -539,15 +540,23 @@ class PcPower(Part):
         await self._press_wake()
 
     async def async_wake(
-        self, wait_for_entity: str | None, wait_for_state: str | None, timeout: timedelta
+        self,
+        wait_for_entity: str | None,
+        wait_for_state: str | None,
+        timeout: timedelta,
+        before_wake: Callable[[], Awaitable[None]] | None = None,
     ) -> dict[str, bool]:
         """Wake the PC if it is off (and mark it as woken, which allows auto off), then wait
-        until the Steam agent and optionally another entity are ready."""
+        until the Steam agent and optionally another entity are ready. before_wake runs right
+        before the PC is woken, only when it really has to be woken (a game start leaves a note
+        for the lock script there, steam_jobs.py)."""
         woken = False
         if not self.presence.on:
             if self._wake_action() is None:
                 _LOGGER.warning("No wake entity chosen (settings page, section PC), cannot wake the PC")
                 return {"woken": False, "ready": False}
+            if before_wake is not None:
+                await before_wake()
             await self._mark_and_wake()
             woken = True
         # On, but the agent gone or its buttons unavailable: maybe shutting down right now
@@ -579,6 +588,8 @@ class PcPower(Part):
                 and dt_util.utcnow() < going_down_until
                 and self._wake_action() is not None
             ):
+                if before_wake is not None:
+                    await before_wake()
                 await self._mark_and_wake()
                 woken = True
 

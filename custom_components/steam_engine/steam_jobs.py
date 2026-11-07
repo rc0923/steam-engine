@@ -32,8 +32,9 @@ download Steam started does. While the window is switched off (or all day) nothi
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from datetime import datetime, timedelta
+import json
 import logging
 from typing import Any
 
@@ -47,9 +48,13 @@ from . import protocol
 from .active_hours import ActiveHours
 from .agent_entities import AgentEntities, async_send_agent_command, library_games
 from .const import (
+    CONF_LAUNCH_UNLOCKED,
     CONF_NOTIFY_SERVICE,
     CONF_STEAM_LINK,
+    LAUNCH_PENDING_TOPIC,
+    LAUNCH_PENDING_VALID,
     SECTION_NOTIFY,
+    SECTION_PC,
     SECTION_STEAM,
     STORAGE_KEY,
     STORAGE_VERSION,
@@ -67,6 +72,8 @@ _LOGGER = logging.getLogger(__name__)
 WAKE_TIMEOUT = timedelta(minutes=6)
 SEND_TRIES = 3
 SEND_WAIT = timedelta(seconds=60)  # per try: the agent must report a state of the job
+# A clear of the launch note the broker did not take is sent again after this time
+LAUNCH_NOTE_RETRY = timedelta(minutes=1)
 QUEUE_DELAY = 20  # seconds after the end of a job before the queue moves on (unless a job starts)
 AUTO_TRIES = 2  # automatic jobs per game and public state (a second try after a failed one)
 # Lists in the store
@@ -111,6 +118,10 @@ class SteamJobs(Part):
         self.updates = updates
         self.notify_service: str = options[SECTION_NOTIFY][CONF_NOTIFY_SERVICE]
         self.link: str = options[SECTION_STEAM][CONF_STEAM_LINK]
+        # Start a game on a switched-off PC without the lock at logon (see async_launch)
+        self.launch_unlocked = bool(options[SECTION_PC][CONF_LAUNCH_UNLOCKED])
+        self._note_timer: CALLBACK_TYPE | None = None
+        self._note_until: datetime | None = None  # end of a note that may still be on the broker
         self._lock = asyncio.Lock()  # one job hand-over at a time; later calls wait their turn
         self._queue_timer: CALLBACK_TYPE | None = None
         self._was_running = False
@@ -153,6 +164,10 @@ class SteamJobs(Part):
         self._unsubs.append(self.hass.bus.async_listen(EVENT_CHECK_DONE, self._on_check_done))
         self._unsubs.append(self.hours.async_add_listener(self._on_hours))
         self._unsubs.append(self._cancel_queue_timer)
+        self._unsubs.append(self._cancel_note_timer)
+        # A note for the lock script left by an earlier run (restart or reload during a game start,
+        # or the option switched off since): nothing of this run set it
+        start_task(self.hass, self._entry, self._clear_launch_note(at_start=True), "launch note")
         self._was_running = self.progress.job_running
         # The job state as found after a restart or reload: settle the lists like after an end
         # read again (a running job ends later with a state change)
@@ -295,9 +310,11 @@ class SteamJobs(Part):
             },
         )
 
-    async def _agent_ready(self, title_key: str, tag: str, icon: str) -> bool:
+    async def _agent_ready(
+        self, title_key: str, tag: str, icon: str, before_wake: Callable[[], Awaitable[None]] | None = None
+    ) -> bool:
         """Wake the PC if needed and wait for the agent; a push when it does not come."""
-        wake = await self.power.async_wake(self.agent.agent_online, "on", WAKE_TIMEOUT)
+        wake = await self.power.async_wake(self.agent.agent_online, "on", WAKE_TIMEOUT, before_wake)
         if wake["ready"]:
             return True
         self._push_unreachable(title_key, tag, icon)
@@ -682,15 +699,87 @@ class SteamJobs(Part):
 
     async def async_launch(self, appid: str) -> dict[str, Any]:
         """Start a game on the PC (steam://rungameid through the agent), waking the PC first. Steam
-        starts itself if it does not run yet. Not while a game runs."""
+        starts itself if it does not run yet. Not while a game runs.
+
+        With the option "start games without the lock" a PC that has to be woken for it gets a note
+        first (LAUNCH_PENDING_TOPIC, retained): the lock script reads it at logon and leaves the lock
+        out once. The note goes again once the command was sent, when the agent does not come, and
+        after LAUNCH_PENDING_VALID at the latest. A PC that is on never gets it."""
         appid = str(appid).strip()
         if not appid.isdigit():
             return {"sent": False, "reason": "invalid_appid"}
         if self.game_running():
             return {"sent": False, "reason": "game_running"}
-        if not await self._agent_ready("launch_failed_title", TAG_LAUNCH, "mdi:gamepad-variant-outline"):
-            return {"sent": False, "reason": "agent_offline"}
-        if not await self._try_publish(f"launch:{appid}"):
-            return {"sent": False, "reason": "publish_failed"}
-        _LOGGER.info("Game %s started on the PC", appid)
-        return {"sent": True}
+        noted = False
+
+        async def leave_note() -> None:
+            nonlocal noted
+            if self.launch_unlocked and not noted:
+                noted = await self._set_launch_note(appid)
+
+        try:
+            if not await self._agent_ready(
+                "launch_failed_title", TAG_LAUNCH, "mdi:gamepad-variant-outline", leave_note
+            ):
+                return {"sent": False, "reason": "agent_offline"}
+            if not await self._try_publish(f"launch:{appid}"):
+                return {"sent": False, "reason": "publish_failed"}
+            _LOGGER.info("Game %s started on the PC", appid)
+            return {"sent": True}
+        finally:
+            if noted:
+                await self._clear_launch_note()
+
+    async def _publish_launch_note(self, payload: str) -> bool:
+        try:
+            await self.hass.services.async_call(
+                "mqtt",
+                "publish",
+                {"topic": LAUNCH_PENDING_TOPIC, "payload": payload, "qos": 1, "retain": True},
+                blocking=True,
+            )
+        except Exception:  # noqa: BLE001 - without the note the PC locks as usual
+            _LOGGER.warning("Could not send %s to %s", payload or "an empty note", LAUNCH_PENDING_TOPIC, exc_info=True)
+            return False
+        return True
+
+    async def _set_launch_note(self, appid: str) -> bool:
+        """Leave the note for the lock script, valid for LAUNCH_PENDING_VALID; a timer clears it then."""
+        until_time = dt_util.utcnow() + LAUNCH_PENDING_VALID
+        until = until_time.strftime("%Y-%m-%dT%H:%M:%SZ")
+        if not await self._publish_launch_note(json.dumps({"appid": appid, "until": until})):
+            return False
+        self._note_until = until_time
+        self._cancel_note_timer()
+        self._note_timer = async_call_later(self.hass, LAUNCH_PENDING_VALID, self._on_note_timer)
+        _LOGGER.info("Game %s: the PC is woken and not locked at logon (valid until %s)", appid, until)
+        return True
+
+    async def _clear_launch_note(self, at_start: bool = False) -> None:
+        """Clear the note (empty retained message). At the start only when MQTT is set up: there is
+        no note to clear otherwise, and a missing MQTT is not worth a warning there. A clear the
+        broker did not take is tried again every LAUNCH_NOTE_RETRY while the note may still be valid
+        (the lock script ignores it after its "until"; one an earlier run left is valid for
+        LAUNCH_PENDING_VALID from now at the most)."""
+        self._cancel_note_timer()
+        if at_start:
+            if not self.hass.services.has_service("mqtt", "publish"):
+                return
+            self._note_until = dt_util.utcnow() + LAUNCH_PENDING_VALID
+        if await self._publish_launch_note(""):
+            self._note_until = None
+            return
+        # Not when a new note was set meanwhile: it has its own timer
+        if self._note_timer is None and self._note_until is not None and dt_util.utcnow() < self._note_until:
+            self._note_timer = async_call_later(self.hass, LAUNCH_NOTE_RETRY, self._on_note_timer)
+
+    @callback
+    def _cancel_note_timer(self) -> None:
+        if self._note_timer is not None:
+            self._note_timer()
+            self._note_timer = None
+
+    @callback
+    def _on_note_timer(self, _now: datetime) -> None:
+        self._note_timer = None
+        start_task(self.hass, self._entry, self._clear_launch_note(), "launch note")

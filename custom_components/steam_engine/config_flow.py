@@ -34,6 +34,7 @@ from .const import (
     CONF_AFTER_GAME_MINUTES,
     CONF_CHECK_EVERY_HOURS,
     CONF_IDLE_MINUTES,
+    CONF_LAUNCH_UNLOCKED,
     CONF_LINK,
     CONF_MIN_AFTER_WAKE_MINUTES,
     CONF_NETWORK_LIMIT_KBS,
@@ -105,12 +106,17 @@ def _schema(hass: HomeAssistant, opts: dict[str, dict]) -> vol.Schema:
         {
             vol.Required(SECTION_PC): section(
                 vol.Schema(
-                    dict(
-                        [
-                            _entity(CONF_REACHABLE_ENTITY, pc[CONF_REACHABLE_ENTITY], ["binary_sensor"]),
-                            _entity(CONF_WAKE_ENTITY, pc[CONF_WAKE_ENTITY], sorted(WAKE_ACTIONS)),
-                        ]
-                    )
+                    {
+                        **dict(
+                            [
+                                _entity(CONF_REACHABLE_ENTITY, pc[CONF_REACHABLE_ENTITY], ["binary_sensor"]),
+                                _entity(CONF_WAKE_ENTITY, pc[CONF_WAKE_ENTITY], sorted(WAKE_ACTIONS)),
+                            ]
+                        ),
+                        vol.Required(
+                            CONF_LAUNCH_UNLOCKED, default=bool(pc[CONF_LAUNCH_UNLOCKED])
+                        ): BooleanSelector(),
+                    }
                 ),
                 {"collapsed": False},
             ),

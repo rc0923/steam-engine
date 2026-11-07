@@ -16,6 +16,7 @@ from custom_components.steam_engine.const import (
     CONF_ACTIVE_END,
     CONF_ACTIVE_START,
     CONF_API_KEY,
+    CONF_LAUNCH_UNLOCKED,
     CONF_NOTIFY_SERVICE,
     CONF_STEAM_ID,
     DEFAULT_OPTIONS,
@@ -155,3 +156,24 @@ async def test_options_active_hours(hass: HomeAssistant) -> None:
         CONF_ACTIVE_START: "22:00:00",
         CONF_ACTIVE_END: "06:00:00",
     }
+
+
+async def test_options_launch_unlocked(hass: HomeAssistant) -> None:
+    """Off by default (also when the form leaves it out); switched on it is saved in the PC section."""
+    entry = MockConfigEntry(domain=DOMAIN, data={}, options=merged_options({}))
+    entry.add_to_hass(hass)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    form = _form_input()
+    assert CONF_LAUNCH_UNLOCKED not in form[SECTION_PC]
+    with patch("custom_components.steam_engine.async_setup_entry", return_value=True):
+        result = await hass.config_entries.options.async_configure(result["flow_id"], form)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"][SECTION_PC][CONF_LAUNCH_UNLOCKED] is False
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    form = _form_input()
+    form[SECTION_PC][CONF_LAUNCH_UNLOCKED] = True
+    with patch("custom_components.steam_engine.async_setup_entry", return_value=True):
+        result = await hass.config_entries.options.async_configure(result["flow_id"], form)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"][SECTION_PC][CONF_LAUNCH_UNLOCKED] is True

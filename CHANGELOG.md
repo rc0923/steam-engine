@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.6.0 – unreleased
+
+### Changes (integration)
+
+- Start a game on a switched-off PC without the lock at logon (integration option *Start games
+  without the lock*, settings page, section PC, off by default). When a game is started from Home
+  Assistant and the PC has to be woken for it, the integration first leaves a retained note on
+  `steam/launch_pending` (game and a validity of 10 minutes, see PROTOCOL.md); the lock script reads
+  it after the automatic sign-in, leaves the lock out once and the game starts. The integration
+  clears the note once the start command was sent, when the PC does not come, after 10 minutes at
+  the latest and at each start of the integration (a clear that fails is tried again every minute
+  while the note is valid). A start while the PC is on, a manual wake and
+  other jobs never set it. Security trade-off: until you lock it, anyone at the PC can use it. Needs
+  the PC side of 0.6.
+
+### Changes (PC side)
+
+- The lock at logon (`lock-at-logon.ps1`, task "Steam Engine Lock") looks for the note on
+  `steam/launch_pending` before it locks, with a hard limit of about 3 s (it reads the retained
+  message with the agent's settings and stored MQTT login). A valid note (game as digits, validity
+  not over) leaves the lock out once, is written to `lock-at-logon.log` and is cleared. No note, an
+  expired or malformed one, a timeout or any error: it locks as before. The PC does not know the
+  option, so the desktop can stay open for up to about 3 s after each automatic logon.
+- Shared library: `Get-MqttRetainedMessage` reads the retained message of one topic.
+
+### Upgrading from 0.5.0
+
+1. Update the integration and restart Home Assistant.
+2. Update the PC with the 0.6.0 package (`Install.cmd`, or
+   `powershell -ExecutionPolicy Bypass -File pc\setup\Install-SteamEngine.ps1 -Update`). Without it
+   the option has no effect: the old lock script always locks.
+
 ## 0.5.0 – 2026-11-06
 
 A dashboard card of its own: add **Steam Engine** to a dashboard and it shows the running game, the
