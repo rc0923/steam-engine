@@ -6,7 +6,7 @@ switch), steam_progress.py (download state, Steam busy), plugin_busy.py (plugins
 busy), steam_updates.py (update check), steam_jobs.py (install, uninstall and launch jobs with a
 queue, automatic updates), active_hours.py (the time of day for automatic work), steam_owned.py
 (owned games and new purchases), steam_images.py (the games' image URLs from the Steam store),
-steam_notify.py (pushes), game_choice.py with select.py, button.py
+steam_notify.py (pushes), steam_events.py (events for automations), game_choice.py with select.py, button.py
 and switch.py (pick a game to install, uninstall, start or update automatically) and issues.py
 (hints under Repairs). parts.py has what they share. All settings are on one options page;
 steam_account.py checks the Steam key and account there, with the Steam Web API requests of
@@ -55,6 +55,7 @@ from .plugin_busy import PluginBusy
 from .presence import PcPresence
 from .steam_images import SteamImages, async_remove_store as async_remove_images
 from .steam_jobs import SteamJobs, parse_appids
+from .steam_events import SteamEvents
 from .steam_notify import SteamNotify
 from .steam_owned import SteamOwned
 from .steam_progress import SteamProgress
@@ -164,6 +165,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: SteamEngineConfigEntry) 
     images = SteamImages(hass, entry, agent, updates, owned)
     await images.async_load()
     notify = SteamNotify(hass, entry, options, presence, progress, jobs, updates, owned, agent)
+    events = SteamEvents(hass, agent, progress, jobs, owned)
     choice = GameChoice(hass)
     entry.runtime_data = SteamEngineData(
         agent,
@@ -182,7 +184,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: SteamEngineConfigEntry) 
 
     # In this order: each part reads the ones before it
     parts: tuple[Part, ...] = (
-        presence, progress, plugin_busy, power, updates, hours, jobs, owned, images, notify, issues
+        presence, progress, plugin_busy, power, updates, hours, jobs, owned, images, notify, events, issues
     )
 
     # Start only when HA is running, so the watched entities have their states.

@@ -662,6 +662,38 @@ views:
 | `steam_engine.pc_wake` | Wake the PC and wait until it is ready (for your own automations) |
 | `steam_engine.pc_shutdown_when_idle` | Shut down a woken PC once nothing needs it any more |
 
+## Events
+
+For automations of your own (trigger *Event*, or *Manual event* in the editor), fired whether
+pushes are set up or not. Every game is `{appid, name}`.
+
+| Event | Data |
+|---|---|
+| `steam_engine_job_done` | `result` (`done`, `done_with_errors`, `aborted`), `installed`, `updated`, `failed` (each with `reason`), `no_space` (each with `needed_gb`, `free_gb`, `drive`), `in_client` (left to the Steam client), `game_running` (skipped, the game ran), `open` (aborted: the games still to do; the job goes on by itself) |
+| `steam_engine_uninstalled` | `appid`, `name`, `success`, `reason` (on failure), `free_gb` |
+| `steam_engine_updates_found` | `games` (updates new since the last check), `total` (all open updates) |
+| `steam_engine_purchased` | `games` (new purchases, not installed), `auto_install` |
+| `steam_engine_game_started` | `appid`, `name` |
+| `steam_engine_game_ended` | `appid`, `name`, `minutes` (playing time) |
+| `steam_engine_check_done` | none (an update check ended) |
+| `steam_engine_images_updated` | none (new game images) |
+
+A job end that Home Assistant reads again after a restart or an MQTT reconnect is not fired again,
+nor is a restart of Home Assistant a game end. Example:
+
+```yaml
+triggers:
+  - trigger: event
+    event_type: steam_engine_job_done
+conditions:
+  - condition: template
+    value_template: "{{ trigger.event.data.failed | count > 0 }}"
+actions:
+  - action: persistent_notification.create
+    data:
+      message: "Failed: {{ trigger.event.data.failed | map(attribute='name') | join(', ') }}"
+```
+
 ## Plugins
 
 Your own automations can keep the PC on: give any entity the label **PC busy** (label ID `pc_busy`).

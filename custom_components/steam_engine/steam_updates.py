@@ -31,6 +31,7 @@ from . import protocol
 from .agent_entities import AgentEntities, async_send_agent_command, library_games
 from .const import CONF_CHECK_EVERY_HOURS, DEPOTS_TOPIC, SECTION_STEAM
 from .parts import Part, start_task
+from .steam_events import EVENT_UPDATES_FOUND, fire, game
 from .steam_progress import SteamProgress
 from .texts import Texts
 
@@ -244,9 +245,13 @@ class SteamUpdates(Part):
             outdated, fingerprints = await self._check_games([g for g in library if not g.get("unavailable")])
         finally:
             self.running = False
+        before = {str(g.get("appid")) for g in self.outdated}
         self.outdated, self.fingerprints = outdated, fingerprints
         self._last_check = dt_util.utcnow()
         self._notify_listeners()
+        found = [game(g.get("appid"), g.get("name")) for g in outdated if str(g.get("appid")) not in before]
+        if found:
+            fire(self.hass, EVENT_UPDATES_FOUND, {"games": found, "total": len(outdated)})
         return {"games": outdated, "skipped": False}
 
     async def _check_games(self, library: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, str]]:

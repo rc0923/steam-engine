@@ -15,6 +15,11 @@
   other jobs never set it. Security trade-off: until you lock it, anyone at the PC can use it. Needs
   the PC side of 0.6.
 
+- Events for automations of your own: `steam_engine_job_done`, `steam_engine_uninstalled`,
+  `steam_engine_updates_found`, `steam_engine_purchased`, `steam_engine_game_started` and
+  `steam_engine_game_ended`, with the games as `{appid, name}` (see README, Events). They are fired
+  whether pushes are set up or not.
+
 ### Changes (PC side)
 
 - The lock at logon (`lock-at-logon.ps1`, task "Steam Engine Lock") looks for the note on

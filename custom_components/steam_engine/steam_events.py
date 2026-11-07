@@ -1,0 +1,174 @@
+"""Events on Home Assistant's bus for automations of one's own, fired whether pushes are set up or not.
+
+    steam_engine_job_done      result (done, done_with_errors, aborted), installed, updated,
+                               failed (with reason), no_space (with needed_gb, free_gb, drive),
+                               in_client, game_running, open (aborted: games still to do)
+    steam_engine_uninstalled   appid, name, success, reason, free_gb
+    steam_engine_updates_found games (new since the last check), total
+    steam_engine_purchased     games, auto_install
+    steam_engine_game_started  appid, name
+    steam_engine_game_ended    appid, name, minutes
+
+Every game is {appid, name}. Here: the job end (only one that came from the PC just now, not one read
+again after a restart or an MQTT reconnect) and the games that start and end; the update check
+(steam_updates.py), the owned games (steam_owned.py) and the uninstall result (steam_notify.py) fire
+theirs with fire().
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import TYPE_CHECKING, Any
+
+from homeassistant.const import STATE_UNAVAILABLE
+from homeassistant.core import Event, EventStateChangedData, HomeAssistant, State, callback
+from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.util import dt as dt_util
+
+from . import protocol
+from .agent_entities import library_games
+from .const import ENTITY_CURRENT_GAME
+from .parts import Part
+from .texts import Texts
+
+if TYPE_CHECKING:  # these import fire() from here
+    from .agent_entities import AgentEntities
+    from .steam_jobs import SteamJobs
+    from .steam_owned import SteamOwned
+    from .steam_progress import SteamProgress
+
+EVENT_JOB_DONE = "steam_engine_job_done"
+EVENT_UNINSTALLED = "steam_engine_uninstalled"
+EVENT_UPDATES_FOUND = "steam_engine_updates_found"
+EVENT_PURCHASED = "steam_engine_purchased"
+EVENT_GAME_STARTED = "steam_engine_game_started"
+EVENT_GAME_ENDED = "steam_engine_game_ended"
+
+
+@callback
+def fire(hass: HomeAssistant, event_type: str, data: dict[str, Any]) -> None:
+    hass.bus.async_fire(event_type, data)
+
+
+def game(appid: Any, name: Any) -> dict[str, str]:
+    return {"appid": str(appid), "name": str(name)}
+
+
+def _ids(value: Any) -> list[str]:
+    if isinstance(value, (list, tuple)):
+        return [str(i) for i in value]
+    return [str(value)] if value not in (None, "") else []
+
+
+class SteamEvents(Part):
+    """Fires the job end and the start and end of a game."""
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        agent: AgentEntities,
+        progress: SteamProgress,
+        jobs: SteamJobs,
+        owned: SteamOwned,
+    ) -> None:
+        super().__init__(hass)
+        self.agent = agent
+        self.progress = progress
+        self.jobs = jobs
+        self.owned = owned
+        self._reasons: dict[str, str] = {}  # reason code of each game of the running job that failed
+
+    @callback
+    def async_start(self) -> None:
+        self._unsubs.append(self.progress.async_add_job_listener(self._on_job_state))
+        self._unsubs.append(async_track_state_change_event(self.hass, [ENTITY_CURRENT_GAME], self._on_game))
+
+    def _name(self, appid: str) -> str:
+        for g in (library_games(self.hass, self.agent) or []) + list(self.owned.missing):
+            if str(g.get("appid")) == appid and g.get("name"):
+                return str(g["name"])
+        return Texts(self.hass)("game_fallback", appid=appid)
+
+    def _games(self, appids: Any) -> list[dict[str, str]]:
+        return [game(i, self._name(i)) for i in _ids(appids)]
+
+    # --- job --------------------------------------------------------------------------------
+
+    @callback
+    def _on_job_state(self, old: State | None, new: State, live: bool) -> None:
+        if not live:
+            return
+        state = new.state
+        if state == protocol.ERROR and new.attributes.get("appid") is not None:
+            self._reasons[str(new.attributes["appid"])] = str(new.attributes.get("reason_code") or "")
+        if old is not None and old.state == state:
+            return
+        if state == protocol.STARTED:
+            self._reasons = {}
+        elif state in protocol.FINISHED:
+            self._done(state, new.attributes)
+        elif state == protocol.ABORTED:
+            open_ids = list(dict.fromkeys(self.jobs.job + self.jobs.queue))
+            fire(self.hass, EVENT_JOB_DONE, {**self._empty(), "result": state, "open": self._games(open_ids)})
+
+    @staticmethod
+    def _empty() -> dict[str, Any]:
+        keys = ("installed", "updated", "failed", "no_space", "in_client", "game_running", "open")
+        return {key: [] for key in keys}
+
+    def _done(self, state: str, attrs: dict[str, Any]) -> None:
+        ok_ids = _ids(attrs.get("ok"))
+        new_ids = set(_ids(attrs.get("new")))
+        job_code = str(attrs.get("reason_code") or "")
+        no_space = [
+            {
+                **game(k.get("appid"), self._name(str(k.get("appid")))),
+                "needed_gb": k.get("needed_gb"),
+                "free_gb": k.get("free_gb"),
+                "drive": k.get("drive"),
+            }
+            for k in attrs.get("no_space") or []
+            if isinstance(k, dict)
+        ]
+        data = {
+            **self._empty(),
+            "result": state,
+            "installed": self._games([i for i in ok_ids if i in new_ids]),
+            "updated": self._games([i for i in ok_ids if i not in new_ids]),
+            "failed": [
+                {**g, "reason": self._reasons.get(g["appid"]) or job_code} for g in self._games(attrs.get("failed"))
+            ],
+            "no_space": no_space,
+            "in_client": self._games(attrs.get("skipped")),
+            "game_running": self._games(attrs.get("game_running")),
+        }
+        fire(self.hass, EVENT_JOB_DONE, data)
+
+    # --- game -------------------------------------------------------------------------------
+
+    @callback
+    def _on_game(self, event: Event[EventStateChangedData]) -> None:
+        """From the sensor "Current game": it keeps its game over a restart of HA, so a restart is
+        neither an end nor a start. A sensor that is not there (yet or any more) is neither."""
+        old, new = event.data["old_state"], event.data["new_state"]
+        if old is None or new is None or STATE_UNAVAILABLE in (old.state, new.state):
+            return
+        old_id = str(old.attributes.get("appid") or "")
+        new_id = str(new.attributes.get("appid") or "")
+        if old_id == new_id:
+            return
+        if old_id:
+            fire(
+                self.hass,
+                EVENT_GAME_ENDED,
+                {**game(old_id, old.state), "minutes": _minutes(old.attributes.get("started"))},
+            )
+        if new_id:
+            fire(self.hass, EVENT_GAME_STARTED, game(new_id, new.state))
+
+
+def _minutes(started: Any) -> int | None:
+    begin = dt_util.parse_datetime(str(started or "")) if started else None
+    if not isinstance(begin, datetime):
+        return None
+    return max(0, round((dt_util.utcnow() - begin).total_seconds() / 60))

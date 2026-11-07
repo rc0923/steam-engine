@@ -33,6 +33,7 @@ from .own_entities import OwnEntities
 from .parts import Part, start_task
 from .push import TAG_PURCHASE, send_push
 from .steam_api import SteamUnreachable, async_get_owned
+from .steam_events import EVENT_PURCHASED, fire, game
 from .steam_jobs import SteamJobs
 from .texts import Texts
 
@@ -166,6 +167,15 @@ class SteamOwned(Part):
         self._notify_listeners()
         _LOGGER.info("Owned games: %s, not installed %s, new %s", len(owned), len(missing), new)
         if new:
+            auto = self.hass.states.get(self.own.auto_install_purchases)
+            fire(
+                self.hass,
+                EVENT_PURCHASED,
+                {
+                    "games": [game(g["appid"], g["name"]) for g in missing if g["appid"] in new],
+                    "auto_install": auto is not None and auto.state == "on",
+                },
+            )
             await self._report_purchases(new)
         return {"games": missing, "new": new, "skipped": False}
 

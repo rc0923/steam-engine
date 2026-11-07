@@ -32,6 +32,7 @@ from .const import (
 from .parts import Part, start_task
 from .presence import PcPresence
 from .push import TAG_AGENT, TAG_PROGRESS, TAG_STALLED, TAG_UNINSTALL, TAG_UNINSTALL_ASK, send_push
+from .steam_events import EVENT_UNINSTALLED, fire, game
 from .steam_jobs import SteamJobs
 from .steam_owned import SteamOwned
 from .steam_progress import SteamProgress
@@ -445,6 +446,16 @@ class SteamNotify(Part):
             return
         ok = data.get("result") == "ok"
         name = data.get("name") or data.get("appid")
+        fire(
+            self.hass,
+            EVENT_UNINSTALLED,
+            {
+                **game(data.get("appid"), name),
+                "success": ok,
+                "reason": None if ok else data.get("reason"),
+                "free_gb": data.get("free_gb"),
+            },
+        )
         if ok:
             message = self.tx("uninstalled_message", name=name)
             if data.get("free_gb") is not None:
