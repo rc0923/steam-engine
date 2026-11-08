@@ -503,9 +503,10 @@ async def test_update_push_waits_for_the_running_job(
     await _settle(hass)
     assert _update_pushes(pushes) == []
 
-    # The job is done and the library has the new build of Alpha
-    hass.states.async_set(LIBRARY, "2", {"games": [{**alpha, "buildid": "2"}, beta]})
+    # The job is done; asked for it after the download, the agent reports the new build of Alpha
     hass.states.async_set(STATUS, "done", _done(ok=["10"]))
+    await _settle(hass)
+    hass.states.async_set(LIBRARY, "2", {"games": [{**alpha, "buildid": "2"}, beta]})
     await _settle(hass)
     await hass.services.async_call(DOMAIN, "check_updates", {}, blocking=True, return_response=True)
     await _settle(hass)
