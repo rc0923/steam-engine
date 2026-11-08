@@ -61,8 +61,14 @@ build.
 
 ### 1. Home Assistant
 
-With HACS: *HACS → ⋮ → Custom repositories*, add this repository as type *Integration*, then
-install **Steam Engine** and restart Home Assistant.
+Home Assistant 2026.11 or newer, with the built-in Marketplace: [open this repository in the
+Marketplace](https://my.home-assistant.io/redirect/marketplace_repository/?owner=dust51490-spec&repository=steam-engine&category=integration), or *Settings → Marketplace → Add from link* (upper right) and enter
+`dust51490-spec/steam-engine`. Adding a repository from a link needs the GitHub connection of the
+Marketplace (it only reads public data). Then install **Steam Engine** and restart Home Assistant.
+
+Home Assistant 2026.8 to 2026.10, with HACS: *HACS → ⋮ → Custom repositories*, add this repository
+as type *Integration*, then install **Steam Engine** and restart Home Assistant. After the update to
+2026.11 the Marketplace takes it over and keeps updating it.
 
 Manually: download `steam_engine-<version>.zip` from the release, unzip it into
 `/config/custom_components/` (e.g. with the Samba share or the File editor app; you get
@@ -159,8 +165,9 @@ before.
 
 ### Updating
 
-Update the integration in HACS and restart Home Assistant (then reload the browser page so the
-dashboard card is the new one too). Then update the PC side with the scripts
+Update the integration in the Marketplace (HACS before Home Assistant 2026.11; the manual way: replace
+the folder) and restart Home Assistant (then reload the browser page so the dashboard card is the
+new one too). Then update the PC side with the scripts
 of the same version: extract the new `SteamEngine-PC-<version>.zip` and double-click `Install.cmd`
 (it keeps your settings and MQTT login), or run:
 
@@ -748,8 +755,8 @@ The logs are the first place to look when something does not work. They are UTF-
 
 ## Development
 
-Every push runs the workflow *Validate*: hassfest, the HACS validation (once the repository is
-public), the tests in `tests/`, the tests of the dashboard card (`tests/js`, Node without npm
+Every push runs the workflow *Validate*: hassfest, the HACS validation (the checks of the Marketplace
+catalog; once the repository is public), the tests in `tests/`, the tests of the dashboard card (`tests/js`, Node without npm
 packages: `node --test tests/js/*.test.mjs`), and checks of the PC side (every `.ps1`/`.psd1`
 parses, `pc/` is ASCII only, the `.cmd` files have CRLF line endings). To run the Python tests
 yourself (Python 3.14):
