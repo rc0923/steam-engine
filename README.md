@@ -55,7 +55,9 @@ build.
 - The Home Assistant Companion App for push notifications.
 - Optional: a Steam Web API key (steamcommunity.com/dev/apikey) and your Steam profile to notice new
   purchases and to pick games to install (without them the list of games that are not installed
-  stays empty). The game details of the profile must be public.
+  stays empty). The game details of the profile must be public. Games shared with you through Steam
+  Family are not in that list (the Steam Web API only returns your own games); once installed, they
+  are kept up to date like all others.
 
 ## Installation
 
