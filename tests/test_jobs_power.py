@@ -503,11 +503,13 @@ async def test_update_push_waits_for_the_running_job(
     await _settle(hass)
     assert _update_pushes(pushes) == []
 
-    # The job is done; asked for it after the download, the agent reports the new build of Alpha
-    hass.states.async_set(STATUS, "done", _done(ok=["10"]))
-    await _settle(hass)
-    hass.states.async_set(LIBRARY, "2", {"games": [{**alpha, "buildid": "2"}, beta]})
-    await _settle(hass)
+    # The job is done; asked for it after the download, the agent reports the new build of Alpha,
+    # and the check after the download runs (without its pause between two requests)
+    with patch("custom_components.steam_engine.steam_updates.REQUEST_PAUSE", 0):
+        hass.states.async_set(STATUS, "done", _done(ok=["10"]))
+        await _settle(hass)
+        hass.states.async_set(LIBRARY, "2", {"games": [{**alpha, "buildid": "2"}, beta]})
+        await _settle(hass)
     await hass.services.async_call(DOMAIN, "check_updates", {}, blocking=True, return_response=True)
     await _settle(hass)
     updates = _update_pushes(pushes)
