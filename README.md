@@ -13,6 +13,9 @@ on and off for it.
 - A dashboard card of its own: your Steam library with its artwork, updates, installs and the PC's
   buttons, with no extra download.
 - Optional active hours: automatic updates and installs only at a time of day you choose.
+- Start a game from Home Assistant on a switched-off PC: it wakes, skips the lock once (optional)
+  and the game is running when you sit down.
+- Events for automations of your own: job done, update found, new purchase, game started or ended.
 - One settings page in Home Assistant for all wait times.
 
 > **Status: early beta.** It runs on one setup so far. Names and notifications are in English or
