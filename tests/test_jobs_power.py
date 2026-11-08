@@ -798,8 +798,9 @@ async def test_refresh_reads_the_library_first(
     await setup_entry()
     publishes = async_mock_service(hass, "mqtt", "publish")
 
-    task = hass.async_create_task(
-        hass.services.async_call(DOMAIN, "refresh", {}, blocking=True, return_response=True)
+    # In the background, so the waits of the test do not wait for it
+    task = hass.async_create_background_task(
+        hass.services.async_call(DOMAIN, "refresh", {}, blocking=True, return_response=True), "refresh"
     )
     await _settle(hass)
     assert [c.data["payload"] for c in publishes] == ["library"]
