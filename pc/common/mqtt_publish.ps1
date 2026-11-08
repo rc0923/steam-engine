@@ -48,6 +48,7 @@ function Get-SteamEngineConfig {
         MqttHost       = 'homeassistant.local'
         MqttPort       = 1883
         InstallLibrary = ''
+        PcName         = ''
         SteamRoot      = 'C:\Program Files (x86)\Steam'
         ConfigProblem  = ''
     }
@@ -58,7 +59,7 @@ function Get-SteamEngineConfig {
     $f = Join-Path $env:LOCALAPPDATA 'SteamEngine\settings.psd1'
     if (Test-Path -LiteralPath $f) {
         try {
-            $d = Import-PowerShellDataFile -LiteralPath $f
+            $d = Import-PowerShellDataFile -LiteralPath $f -ErrorAction Stop
             foreach ($k in @($d.Keys)) {
                 if ($k -in @('InstallMethod', 'SteamCmdDir', 'ConfigProblem')) { continue }
                 if ($null -ne $d[$k] -and "$($d[$k])" -ne '') { $cfg[$k] = $d[$k] }
@@ -763,8 +764,31 @@ function Get-SteamEngineNames([string]$PcName = '') {
     }
 }
 
-$SteamEngineNames = Get-SteamEngineNames
-$SteamEngineTopic = $SteamEngineNames.Topic
+# The name of this PC from settings.psd1 ('' when there is none). Throws when the file is there but
+# cannot be read, or the name gives no ID: which PC this is would be unknown, and running as the
+# unnamed PC could take over the jobs of another computer.
+function Get-SteamEnginePcName {
+    $f = Join-Path $env:LOCALAPPDATA 'SteamEngine\settings.psd1'
+    if (-not (Test-Path -LiteralPath $f)) { return '' }
+    try {
+        $d = Import-PowerShellDataFile -LiteralPath $f -ErrorAction Stop
+    } catch {
+        throw "settings.psd1 not readable, so it is unknown which PC this is ($($_.Exception.Message))"
+    }
+    return "$($d.PcName)".Trim()
+}
+
+# The names of this PC, for every script that loads this file. When they cannot be known
+# ($SteamEngineNamesProblem says why), $SteamEngineNames and $SteamEngineTopic are $null and the
+# scripts stop instead of using another PC's topics.
+$SteamEngineNamesProblem = ''
+try {
+    $SteamEngineNames = Get-SteamEngineNames (Get-SteamEnginePcName)
+} catch {
+    $SteamEngineNames = $null
+    $SteamEngineNamesProblem = $_.Exception.Message
+}
+$SteamEngineTopic = if ($SteamEngineNames) { $SteamEngineNames.Topic } else { $null }
 
 # The retained state topics (cleared by the uninstall)
 function Get-SteamEngineRetainedTopics($Names = $SteamEngineNames) {

@@ -60,6 +60,7 @@ if (-not $owned) { exit 0 }
 Write-Log "Start (PID $PID)."
 try {
     . (Join-Path $seRoot 'mqtt_publish.ps1')
+    if ($SteamEngineNamesProblem) { throw $SteamEngineNamesProblem }
     $seCfg = Get-SteamEngineConfig
     # Milliseconds since the last keyboard or mouse input in this session; the path of a process's
     # executable (also of an elevated one, whose Process.Path cannot be read without admin rights)

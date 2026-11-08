@@ -194,11 +194,12 @@ The note is not signed: any MQTT client allowed to publish on `steam/launch_pend
 lock out at the next automatic sign-in. With the option on, give the broker an ACL that lets only
 Home Assistant's MQTT user and the PC's user write this topic.
 
-## PC names (since 0.7, prepared)
+## PC names (since 0.7, in progress)
 
-All topics and entities above belong to the PC without a name, the only one so far. The scripts take
-their names from one place (`Get-SteamEngineNames` in `mqtt_publish.ps1`), so that a later version
-can add named PCs on the same Home Assistant: topics `steam/pc/<id>/...` instead of `steam/...`,
+All topics and entities above belong to the PC without a name, the first and usual one. The scripts
+take their names from one place (`Get-SteamEngineNames` in `mqtt_publish.ps1`), from `PcName` in
+`settings.psd1` (asked by the setup; empty = no name). Home Assistant does not support named PCs yet.
+A named PC has topics `steam/pc/<id>/...` instead of `steam/...`,
 device `steam_pc_<id>` with the PC's name, unique IDs and entity IDs `steam_pc_<id>_<key>` (the key
 as at the end of the default entity IDs below, plugins `run_<name>` and `busy_<name>`). The ID comes
 from the name: lower case, umlauts as two letters, only `a-z` and `0-9`, at most 16 characters

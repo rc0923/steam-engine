@@ -59,6 +59,7 @@ try {
 }
 
 function Write-Log([string]$message) { Write-SteamEngineLog $logFile $message }
+if ($SteamEngineNamesProblem) { Write-Log "Stopped: $SteamEngineNamesProblem"; exit 1 }
 
 $mqttJobTopic = $SteamEngineTopic.Job
 

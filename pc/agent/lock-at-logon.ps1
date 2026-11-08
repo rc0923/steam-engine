@@ -33,6 +33,7 @@ $readNote = {
     param([string]$LibPath, [string]$CredFile)
     $ErrorActionPreference = 'Stop'
     . $LibPath
+    if ($SteamEngineNamesProblem) { throw $SteamEngineNamesProblem }
     $cfg = Get-SteamEngineConfig
     $cred = Get-MqttCredentials $CredFile
     if ($cred.Problem) { throw "MQTT login: $($cred.Problem)" }

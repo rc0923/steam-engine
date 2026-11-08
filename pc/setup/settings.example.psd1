@@ -10,4 +10,7 @@
     # Steam library for first installs (one of the Steam client's libraries); empty = the main Steam
     # folder. Updates stay in the library a game is in.
     InstallLibrary = ''
+    # Name of this PC: only for a second PC on the same Home Assistant (its topics, device and entity
+    # IDs then carry it, see PROTOCOL.md); empty for the first PC. Set by the setup, not changed later.
+    PcName         = ''
 }

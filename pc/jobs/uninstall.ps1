@@ -29,6 +29,7 @@ $mqttHost = $seCfg.MqttHost
 $mqttPort = $seCfg.MqttPort
 
 function Write-Log([string]$message) { Write-SteamEngineLog $logFile $message }
+if ($SteamEngineNamesProblem) { Write-Log "Stopped: $SteamEngineNamesProblem"; exit 1 }
 
 function Send-Result($result, $name, $reason, $freeGb) {
     try {

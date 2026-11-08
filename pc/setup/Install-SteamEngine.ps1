@@ -23,15 +23,17 @@ What it does:
   2. Copies the scripts from this repository. Of every script only the newest old version stays as
      .bak_<time>. Removes what SteamCMD left in jobs\ in versions before 0.5 (steam_login.txt and
      its logs); the SteamCMD folder itself stays and can be deleted by hand.
-  3. Creates settings.psd1 (MQTT address, library for new games; all keys in settings.example.psd1)
-     and mqtt_credentials.txt, only if they are missing or -New is given (the MQTT login also with
+  3. Creates settings.psd1 (MQTT address, library for new games, the PC's name; all keys in
+     settings.example.psd1) and mqtt_credentials.txt, only if they are missing or -New is given (the MQTT login also with
      -MqttLogin). -MqttHost and -InstallLibrary also change an existing settings.psd1, with -Update
      too; the library must be one of the Steam client's libraries. Passwords are asked for hidden and
      never printed. The MQTT password is stored encrypted with DPAPI, readable only for this Windows
      user on this PC; a password in plain text (older versions, or written by hand) is encrypted on
      every run, also with -Update. A new login is tried with the broker before it is saved (three
      tries; an unreachable broker asks for its address again if that was asked in this run); a kept
-     login is tried too, a failure then only warns.
+     login is tried too, a failure then only warns. The name is only for a second PC on the same
+     Home Assistant (the first one needs none); a new setup checks with the broker that no other
+     computer runs under that name (steam/.../agent/info) and stops unless you confirm.
   4. Creates the scheduled task "Steam Engine Agent" (at logon, without a window) if it is missing or
      on a new setup, and removes the task "Steam Engine Library" of 0.2 (the agent starts the library
      report itself now). Of the task definitions saved in agent\task_backup the newest three per task
@@ -54,7 +56,8 @@ param(
     [ValidateSet('on', 'off')][string]$Autologon,
     [ValidateSet('on', 'off')][string]$LockAtLogon,
     [string]$MqttHost,
-    [string]$InstallLibrary
+    [string]$InstallLibrary,
+    [string]$PcName
 )
 $ErrorActionPreference = 'Stop'
 
@@ -123,7 +126,7 @@ function ConvertTo-PsdString([string]$value) {
     return ($value -replace $quoteChars, '$0$0')
 }
 
-# Writes settings.psd1 from $MqttHost, $mqttPortSetting and $InstallLibrary
+# Writes settings.psd1 from $MqttHost, $mqttPortSetting, $InstallLibrary and $PcName
 function Save-Settings {
     # UTF-8 with BOM, so a library path with non-ASCII characters (E:\Jeux Video with an accent)
     # stays intact
@@ -134,15 +137,18 @@ function Save-Settings {
         "    MqttHost       = '$(ConvertTo-PsdString $MqttHost)'",
         "    MqttPort       = $mqttPortSetting",
         "    InstallLibrary = '$(ConvertTo-PsdString $InstallLibrary)'",
+        '    # Name of this PC: only for a second PC on the same Home Assistant, empty for the first one',
+        "    PcName         = '$(ConvertTo-PsdString $PcName)'",
         '}'
     ) | Set-Content -LiteralPath $cfgFile -Encoding UTF8
     # Read it back once: a file the scripts cannot read would make them run on defaults
     $check = $null
     try { $check = Import-PowerShellDataFile -LiteralPath $cfgFile } catch { }
-    if ($null -eq $check -or $check.InstallLibrary -ne $InstallLibrary -or $check.MqttHost -ne $MqttHost) {
+    if ($null -eq $check -or $check.InstallLibrary -ne $InstallLibrary -or $check.MqttHost -ne $MqttHost -or "$($check.PcName)" -ne $PcName) {
         throw "settings.psd1 could not be written readably ($cfgFile). Please check the values and run the setup again."
     }
-    Info "settings.psd1 saved (MQTT $MqttHost, library $InstallLibrary)."
+    $named = if ($PcName) { ", PC name $PcName" } else { '' }
+    Info "settings.psd1 saved (MQTT $MqttHost, library $InstallLibrary$named)."
 }
 
 # Changes one value of the existing settings.psd1 and keeps all else, comments too. The old file stays
@@ -348,6 +354,9 @@ if ((Test-Path -LiteralPath $cfgFile) -and -not $New) {
         try { $cmdExe = [System.IO.Path]::Combine($cmdDir, 'steamcmd.exe') } catch { }
         if ($cmdExe -and (Test-Path -LiteralPath $cmdExe)) { Info "The SteamCMD folder $cmdDir (with its stored Steam login) can be deleted by hand." }
     }
+    if ($PSBoundParameters.ContainsKey('PcName')) {
+        Warn 'The name of a PC that is set up cannot be changed with -PcName (its entities in Home Assistant would stay behind). Remove it with Uninstall.cmd and set it up again, or use -New.'
+    }
     if (-not $change -and -not $Update) { Info 'settings.psd1 exists, kept (use -New to create it again).' }
 } elseif (-not $Update) {
     Step 'Settings'
@@ -393,6 +402,31 @@ if ((Test-Path -LiteralPath $cfgFile) -and -not $New) {
     if (-not $MqttHost) {
         $suggestHost = if ($old -and "$($old.MqttHost)" -match '^\S+$') { "$($old.MqttHost)" } else { 'homeassistant.local' }
         $MqttHost = Read-Value 'Address of the MQTT broker (Home Assistant)' $suggestHost
+    }
+    # The name: none for the first PC (the usual case), one of its own for a second PC on the same
+    # Home Assistant. With -New the old name is offered ('-' for none).
+    $oldName = if ($old) { "$($old.PcName)".Trim() } else { '' }
+    if ($PSBoundParameters.ContainsKey('PcName')) {
+        $PcName = "$PcName".Trim()
+        $null = ConvertTo-SteamEnginePcId $PcName   # throws for a name without letters or digits
+    } else {
+        Info 'A name is only needed for a second PC on the same Home Assistant (e.g. Kids PC); the first PC needs none.'
+        $question = if ($oldName) { "Name of this PC ('-' for none)" } else { 'Name of this PC, or just Enter for none' }
+        for ($try = 1; ; $try++) {
+            $PcName = "$(Read-Value $question $oldName)".Trim()
+            if ($PcName -eq '-') { $PcName = '' }
+            try {
+                $null = ConvertTo-SteamEnginePcId $PcName
+                break
+            } catch {
+                if ($try -ge 3) { throw }
+                Warn $_.Exception.Message
+            }
+        }
+    }
+    if ($old -and $PcName -ne $oldName) {
+        $was = if ($oldName) { $oldName } else { 'Steam PC' }
+        Warn "This PC was '$was' before: its device and entities stay in Home Assistant, remove them there by hand."
     }
     if (Test-Path -LiteralPath $cfgFile) {
         Copy-Item -LiteralPath $cfgFile -Destination ($cfgFile + '.bak_' + (Get-Date -Format 'yyyyMMdd_HHmmss'))
@@ -481,6 +515,44 @@ if (-not $loginTested) {
         }
     }
     $kept = $null
+}
+
+# --- 3c. Another computer under this PC's name? -------------------------------------------------
+# Only on a setup (not -Update) with a working login. The agent of every PC tells on its info topic
+# which computer it runs on (since 0.7); an agent before 0.7 sends no info, but its status topic.
+if (-not $Update -and $loginOk) {
+    $names = Get-SteamEngineNames (Get-SteamEngineConfig).PcName
+    $cfg = Get-SteamEngineConfig
+    $kept = Get-MqttCredentials $credFile
+    $read = {
+        param($topic)
+        $bytes = Get-MqttRetainedMessage -BrokerHost $cfg.MqttHost -Port $cfg.MqttPort `
+            -ClientId ('steam-engine-setup-' + $env:COMPUTERNAME.ToLowerInvariant()) -Username $kept.Username `
+            -Password $kept.Password -Topic $topic -TimeoutMs 3000
+        if ($null -eq $bytes) { return $null }
+        return [System.Text.Encoding]::UTF8.GetString($bytes)
+    }
+    $other = $null
+    try {
+        $infoText = & $read $names.Topic.AgentInfo
+        if ($infoText) {
+            $info = $infoText | ConvertFrom-Json
+            if ("$($info.computer)" -and "$($info.computer)" -ne $env:COMPUTERNAME) { $other = "the computer $($info.computer)" }
+        } elseif ($firstSetup -and (& $read $names.Topic.AgentStatus)) {
+            $other = 'another computer (with a version before 0.7), or this one before a new Windows'
+        }
+    } catch {
+        Warn "Could not check whether another computer uses this PC name ($($_.Exception.Message))."
+    }
+    $kept = $null
+    if ($other) {
+        Warn "'$($names.DeviceName)' is already used by $other."
+        Warn 'Two computers under one name would both take its jobs. Give this PC a name of its own (run the setup with -New),'
+        Warn 'unless the other one no longer runs Steam Engine.'
+        if (-not (Read-YesNo "Use '$($names.DeviceName)' for this PC anyway?" $false)) {
+            throw "Setup stopped: '$($names.DeviceName)' is in use. Run Install.cmd -New and give this PC another name."
+        }
+    }
 }
 
 # --- 4. Scheduled task -------------------------------------------------------------------
@@ -574,7 +646,7 @@ if ($agentRuns -and -not $stopped -and $loginOk) {
 }
 if ($firstSetup) {
     Info 'Next, in Home Assistant: install Steam Engine with HACS and add it under Settings > Devices & services.'
-    Info 'The device "Steam PC" appears within a minute; the integration then picks it up by itself.'
+    Info "The device ""$((Get-SteamEngineNames (Get-SteamEngineConfig).PcName).DeviceName)"" appears within a minute; the integration then picks it up by itself."
 } else {
     Info 'Home Assistant needs the Steam Engine integration of the same version as these scripts.'
 }

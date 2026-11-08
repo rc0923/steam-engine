@@ -82,6 +82,7 @@ $cred = $null
 try {
     . $publish
     if (-not (Get-Command Get-SteamEngineDiscovery -ErrorAction SilentlyContinue)) { throw "$publish is of an older version" }
+    if ($SteamEngineNamesProblem) { throw $SteamEngineNamesProblem }
     $cfg = Get-SteamEngineConfig
     $cred = Get-MqttCredentials (Join-Path $root 'mqtt_credentials.txt')
     $topics = @(Get-SteamEngineDiscovery | ForEach-Object { $_.Topic })

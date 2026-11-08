@@ -9,6 +9,12 @@
   they stay exactly the same. The uninstall clears only this PC's topics and entities.
 - The agent sends on each connect who runs as this PC (`steam/agent/info`, retained, with the
   computer name), see PROTOCOL.md.
+- A new setup asks for the PC's name (`PcName` in `settings.psd1`; Enter = none, the first PC) and
+  checks with the broker that no other computer already runs under that name; it stops unless you
+  confirm. Home Assistant does not support named PCs yet (coming with 0.7).
+- A `settings.psd1` that is there but cannot be read (or a name without letters or digits) now stops
+  the agent, the jobs and the library report with a line in their logs, instead of running as the
+  PC without a name, which could take over the jobs of another computer.
 
 ## 0.6.0 – 2026-11-08
 
