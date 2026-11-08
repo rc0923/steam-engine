@@ -14,9 +14,11 @@ from datetime import datetime, timedelta
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.helpers.event import async_call_later
 
+from .const import KEY_GAME_TO_INSTALL, KEY_INSTALLED_GAME
+
 # Keys of the two picks, also the keys (translation, unique ID) of the selects
-PICK_INSTALL = "game_to_install"
-PICK_INSTALLED = "installed_game"
+PICK_INSTALL = KEY_GAME_TO_INSTALL
+PICK_INSTALLED = KEY_INSTALLED_GAME
 PICK_TIMEOUT = timedelta(minutes=10)
 
 

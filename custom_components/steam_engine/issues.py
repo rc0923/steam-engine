@@ -15,9 +15,9 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
 from homeassistant.const import STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
-from homeassistant.core import Event, EventStateChangedData, HomeAssistant, callback
+from homeassistant.core import CALLBACK_TYPE, Event, EventStateChangedData, HomeAssistant, callback
 from homeassistant.helpers import issue_registry as ir
-from homeassistant.helpers.event import async_track_state_change_event, async_track_time_interval
+from homeassistant.helpers.event import async_call_later, async_track_state_change_event
 from homeassistant.util import dt as dt_util
 
 from . import protocol
@@ -35,9 +35,6 @@ ISSUE_AGENT_DOWN = "agent_not_running"
 ISSUES = (ISSUE_AGENT_MISSING, ISSUE_API_KEY, ISSUE_PRIVATE, ISSUE_STEAM_LOGON, ISSUE_AGENT_DOWN)
 
 AGENT_DOWN_AFTER = timedelta(minutes=30)
-# Reason text of install.ps1 when the Steam client did not sign in: the PC side before 0.5 sends no
-# reason_code (protocol.CODE_NOT_LOGGED_ON). Remove in 0.6.
-REASON_NOT_LOGGED_ON = "did not log on"
 JOB_OK = (protocol.DONE, protocol.INSTALLED)
 
 
@@ -72,15 +69,31 @@ class SteamEngineIssues(Part):
         super().__init__(hass)
         self.agent = agent
         self.reachable: str = options[SECTION_PC].get(CONF_REACHABLE_ENTITY) or ""
+        self._agent_timer: CALLBACK_TYPE | None = None
 
     @callback
     def async_start(self) -> None:
         self._unsubs.append(async_track_state_change_event(self.hass, [self.agent.install_status], self._on_job))
         if self.reachable:
-            self._unsubs.append(async_track_time_interval(self.hass, self._check_agent, timedelta(minutes=5)))
+            self._unsubs.append(
+                async_track_state_change_event(
+                    self.hass, [self.reachable, self.agent.agent_online], self._on_agent_change
+                )
+            )
+            self._unsubs.append(self._cancel_agent_timer)
             self._check_agent(dt_util.utcnow())
         else:
             set_issue(self.hass, ISSUE_AGENT_DOWN, False)
+
+    @callback
+    def _cancel_agent_timer(self) -> None:
+        if self._agent_timer is not None:
+            self._agent_timer()
+            self._agent_timer = None
+
+    @callback
+    def _on_agent_change(self, _event: Event[EventStateChangedData]) -> None:
+        self._check_agent(dt_util.utcnow())
 
     @callback
     def _on_job(self, event: Event[EventStateChangedData]) -> None:
@@ -89,14 +102,13 @@ class SteamEngineIssues(Part):
             return
         if new.state in JOB_OK:
             set_issue(self.hass, ISSUE_STEAM_LOGON, False)
-        elif new.state == protocol.ERROR and (
-            new.attributes.get("reason_code") == protocol.CODE_NOT_LOGGED_ON
-            or REASON_NOT_LOGGED_ON in str(new.attributes.get("reason") or "")
-        ):
+        elif new.state == protocol.ERROR and new.attributes.get("reason_code") == protocol.CODE_NOT_LOGGED_ON:
             set_issue(self.hass, ISSUE_STEAM_LOGON, True)
 
     @callback
     def _check_agent(self, now: datetime) -> None:
+        """On every change of the two entities, and once more when AGENT_DOWN_AFTER would be over."""
+        self._cancel_agent_timer()
         reachable = self.hass.states.get(self.reachable)
         agent = self.hass.states.get(self.agent.agent_online)
         # No agent entity at all: agent_missing says it already
@@ -107,14 +119,14 @@ class SteamEngineIssues(Part):
             return  # HA's MQTT connection is down: nothing known about the agent
         if reachable is not None and reachable.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
             return
-        down = (
-            reachable is not None
-            and reachable.state == STATE_ON
-            and now - reachable.last_changed >= AGENT_DOWN_AFTER
-            and now - agent.last_changed >= AGENT_DOWN_AFTER
-        )
-        if down:
-            set_issue(self.hass, ISSUE_AGENT_DOWN, True, {"minutes": str(int(AGENT_DOWN_AFTER.total_seconds() // 60))})
-        elif reachable is None or reachable.state != STATE_ON:
+        if reachable is not None and reachable.state == STATE_ON:
+            # Reachable, the agent off: down once both have been so for AGENT_DOWN_AFTER
+            remaining = AGENT_DOWN_AFTER - (now - max(reachable.last_changed, agent.last_changed))
+            if remaining <= timedelta(0):
+                minutes = str(int(AGENT_DOWN_AFTER.total_seconds() // 60))
+                set_issue(self.hass, ISSUE_AGENT_DOWN, True, {"minutes": minutes})
+            else:
+                self._agent_timer = async_call_later(self.hass, remaining, self._check_agent)
+        else:
             # PC off: nothing to say about the agent
             set_issue(self.hass, ISSUE_AGENT_DOWN, False)

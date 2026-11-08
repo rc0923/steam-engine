@@ -13,7 +13,16 @@ from __future__ import annotations
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 
-from .const import DOMAIN, ENTITY_AUTO_INSTALL_PURCHASES, ENTITY_AUTO_OFF_ENABLED, ENTITY_WOKEN_BY_AUTOMATION
+from .const import (
+    DOMAIN,
+    ENTITY_AUTO_INSTALL_PURCHASES,
+    ENTITY_AUTO_OFF_ENABLED,
+    ENTITY_WOKEN_BY_AUTOMATION,
+    KEY_AUTO_INSTALL_PURCHASES,
+    KEY_AUTO_OFF_ENABLED,
+    KEY_WOKEN_BY_AUTOMATION,
+    unique_id,
+)
 
 
 class OwnEntities:
@@ -24,17 +33,17 @@ class OwnEntities:
         self._entry_id = entry_id
 
     def _find(self, domain: str, key: str, fallback: str) -> str:
-        found = self._registry.async_get_entity_id(domain, DOMAIN, f"{self._entry_id}_{key}")
+        found = self._registry.async_get_entity_id(domain, DOMAIN, unique_id(self._entry_id, key))
         return found or fallback
 
     @property
     def auto_off_enabled(self) -> str:
-        return self._find("switch", "auto_off_enabled", ENTITY_AUTO_OFF_ENABLED)
+        return self._find("switch", KEY_AUTO_OFF_ENABLED, ENTITY_AUTO_OFF_ENABLED)
 
     @property
     def woken_by_automation(self) -> str:
-        return self._find("switch", "woken_by_automation", ENTITY_WOKEN_BY_AUTOMATION)
+        return self._find("switch", KEY_WOKEN_BY_AUTOMATION, ENTITY_WOKEN_BY_AUTOMATION)
 
     @property
     def auto_install_purchases(self) -> str:
-        return self._find("switch", "auto_install_purchases", ENTITY_AUTO_INSTALL_PURCHASES)
+        return self._find("switch", KEY_AUTO_INSTALL_PURCHASES, ENTITY_AUTO_INSTALL_PURCHASES)

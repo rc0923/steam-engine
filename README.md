@@ -755,7 +755,8 @@ pip install -r requirements_test.txt
 pytest
 ```
 
-`requirements_test.txt` pins the Home Assistant version the tests run against.
+`requirements_test.txt` pins the Home Assistant version the tests run against; CI also runs them
+against the oldest supported one (`requirements_test_min.txt`, the version in `hacs.json`).
 
 ## License
 

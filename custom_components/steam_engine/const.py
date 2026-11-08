@@ -29,6 +29,32 @@ ENTITY_INSTALL_GAME = "button.steam_engine_install_game"
 ENTITY_UNINSTALL_GAME = "button.steam_engine_uninstall_game"
 ENTITY_LAUNCH_GAME = "button.steam_engine_launch_game"
 ENTITY_AUTO_UPDATE_PICKED = "switch.steam_engine_auto_update_picked_game"
+# Keys of the entities: unique ID "<entry ID>_<key>" (unique_id()) and translation key
+KEY_PC = "pc"
+KEY_AUTO_OFF_ENABLED = "auto_off_enabled"
+KEY_WOKEN_BY_AUTOMATION = "woken_by_automation"
+KEY_AUTO_INSTALL_PURCHASES = "auto_install_purchases"
+KEY_AUTO_UPDATE_PICKED = "auto_update_picked_game"
+KEY_SAFE_TO_SHUT_DOWN = "safe_to_shut_down"
+KEY_STEAM_BUSY = "steam_busy"
+KEY_PLUGIN_BUSY = "plugin_busy"
+KEY_UPDATES = "updates"
+KEY_LAST_ANSWER = "last_answer"
+KEY_QUERY = "query"
+KEY_NOT_INSTALLED = "not_installed"
+KEY_DOWNLOAD_PROGRESS = "download_progress"
+KEY_CURRENT_GAME = "current_game"
+KEY_GAME_TO_INSTALL = "game_to_install"
+KEY_INSTALLED_GAME = "installed_game"
+KEY_INSTALL_GAME = "install_game"
+KEY_UNINSTALL_GAME = "uninstall_game"
+KEY_LAUNCH_GAME = "launch_game"
+
+
+def unique_id(entry_id: str, key: str) -> str:
+    return f"{entry_id}_{key}"
+
+
 # The agent's MQTT device "Steam PC" (identifiers in steam-agent.ps1), parent of the device "Steam Engine"
 AGENT_DEVICE = ("mqtt", "steam_pc")
 

@@ -14,11 +14,20 @@
   while the note is valid). A start while the PC is on, a manual wake and
   other jobs never set it. Security trade-off: until you lock it, anyone at the PC can use it. Needs
   the PC side of 0.6.
-
 - Events for automations of your own: `steam_engine_job_done`, `steam_engine_uninstalled`,
   `steam_engine_updates_found`, `steam_engine_purchased`, `steam_engine_game_started` and
   `steam_engine_game_ended`, with the games as `{appid, name}` (see README, Events). They are fired
   whether pushes are set up or not.
+- The services are registered once when Home Assistant starts, so they stay available while the
+  integration reloads (after a settings change); a call while it is not loaded says so instead of
+  "service not found".
+- The hint *Agent not running* under Repairs comes exactly when the agent has been silent for 30
+  minutes while the PC is reachable, and goes as soon as it reports (before: checked every 5 minutes).
+- The Steam sign-in hint no longer reads the reason text of PC sides before 0.5 (only the reason
+  code); update the PC side if it is older.
+- Internal: one base class for all entities (unique ID, device, write on change), the keys of the
+  entities as constants, the start button as its own class; tests also run against the oldest
+  supported Home Assistant (2026.8.0).
 
 ### Changes (PC side)
 

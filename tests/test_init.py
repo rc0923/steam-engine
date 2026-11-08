@@ -183,3 +183,53 @@ async def test_current_game_forgets_the_start_once_the_game_ended(hass: HomeAssi
     await hass.async_block_till_done()
     assert _started(hass) > dt_util.utcnow() - timedelta(minutes=1)
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_services_without_a_loaded_entry(hass: HomeAssistant) -> None:
+    """The services stay registered while the entry is not loaded (a reload) and say so."""
+    entry = await _setup(hass)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert hass.services.has_service(DOMAIN, "check_updates")
+    with pytest.raises(ServiceValidationError) as err:
+        await hass.services.async_call(DOMAIN, "check_updates", {}, blocking=True)
+    assert err.value.translation_key == "not_loaded"
+
+
+async def test_agent_down_hint_after_the_wait(hass: HomeAssistant) -> None:
+    """PC reachable, agent off: the hint comes once both have been so for AGENT_DOWN_AFTER (a timer,
+    no polling) and goes as soon as the agent reports."""
+    reachable = "binary_sensor.pc_ping"
+    agent_online = "binary_sensor.steam_pc_agent_online"
+    hass.states.async_set(reachable, "on")
+    hass.states.async_set(agent_online, "off")
+    hass.states.async_set(LIBRARY, str(len(GAMES)), {"games": GAMES})
+    options = merged_options({const.SECTION_PC: {const.CONF_REACHABLE_ENTITY: reachable}})
+    entry = MockConfigEntry(domain=DOMAIN, data={}, options=options)
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    issues = ir.async_get(hass)
+    assert issues.async_get_issue(DOMAIN, "agent_not_running") is None
+
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=29))
+    await hass.async_block_till_done()
+    assert issues.async_get_issue(DOMAIN, "agent_not_running") is None
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=31))
+    await hass.async_block_till_done()
+    assert issues.async_get_issue(DOMAIN, "agent_not_running") is not None
+
+    hass.states.async_set(agent_online, "on")
+    await hass.async_block_till_done()
+    assert issues.async_get_issue(DOMAIN, "agent_not_running") is None
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+
+async def test_every_key_is_an_entity(hass: HomeAssistant, entry: MockConfigEntry) -> None:
+    """Each KEY_* of const.py is the unique ID key of one entity (own_entities.py relies on them)."""
+    keys = [value for name, value in vars(const).items() if name.startswith("KEY_")]
+    assert len(keys) == 19
+    registry = er.async_get(hass)
+    unique_ids = {e.unique_id for e in er.async_entries_for_config_entry(registry, entry.entry_id)}
+    assert {const.unique_id(entry.entry_id, key) for key in keys} == unique_ids

@@ -18,6 +18,7 @@ from homeassistant.helpers.event import async_track_state_change_event
 
 from .agent_entities import AgentEntities, library_games
 from .const import ENTITY_GAME_TO_INSTALL, ENTITY_INSTALLED_GAME
+from .entity import SteamEngineEntity
 from .game_choice import PICK_INSTALL, PICK_INSTALLED, GameChoice
 from .steam_owned import SteamOwned
 
@@ -34,22 +35,15 @@ async def async_setup_entry(
     )
 
 
-class _GameSelect(SelectEntity):
-    _attr_should_poll = False
-    _attr_has_entity_name = True
-
+class _GameSelect(SteamEngineEntity, SelectEntity):
     def __init__(self, entry: ConfigEntry, choice: GameChoice, key: str, entity_id: str, icon: str) -> None:
+        super().__init__(entry, key, entity_id)
         self._choice = choice
         self._key = key
-        self._attr_unique_id = f"{entry.entry_id}_{key}"
-        self._attr_device_info = entry.runtime_data.device
-        self.entity_id = entity_id
-        self._attr_translation_key = key
         self._attr_icon = icon
         self._attr_options = []
         self._attr_current_option = None
         self._appids: dict[str, str] = {}  # option -> app ID
-        self._last: Any = None
 
     def _games(self) -> list[Any]:
         raise NotImplementedError
@@ -77,10 +71,7 @@ class _GameSelect(SelectEntity):
             return  # the listener calls _refresh again
         self._attr_options = list(self._appids)
         self._attr_current_option = next((o for o, a in self._appids.items() if a == picked), None)
-        current = (self._attr_options, self._attr_current_option)
-        if current != self._last:
-            self._last = current
-            self.async_write_ha_state()
+        self._write_if_changed((self._attr_options, self._attr_current_option))
 
     async def async_select_option(self, option: str) -> None:
         self._choice.set(self._key, self._appids[option])

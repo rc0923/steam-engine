@@ -380,6 +380,9 @@
     }
   },
   "exceptions": {
+    "not_loaded": {
+      "message": "Steam Engine ist nicht geladen (nicht eingerichtet oder startet gerade neu). Gleich noch einmal versuchen."
+    },
     "no_game_picked": {
       "message": "Erst ein Spiel auswählen."
     },

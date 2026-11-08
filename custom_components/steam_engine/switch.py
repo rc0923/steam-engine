@@ -19,7 +19,13 @@ from .const import (
     ENTITY_AUTO_UPDATE_PICKED,
     ENTITY_PC,
     ENTITY_WOKEN_BY_AUTOMATION,
+    KEY_AUTO_INSTALL_PURCHASES,
+    KEY_AUTO_OFF_ENABLED,
+    KEY_AUTO_UPDATE_PICKED,
+    KEY_PC,
+    KEY_WOKEN_BY_AUTOMATION,
 )
+from .entity import SteamEngineEntity
 from .game_choice import PICK_INSTALLED, GameChoice
 from .pc_power import PcPower
 from .steam_jobs import SteamJobs
@@ -31,29 +37,24 @@ async def async_setup_entry(
     async_add_entities(
         [
             PcSwitch(entry, entry.runtime_data.power),
-            StoredSwitch(entry, "auto_off_enabled", ENTITY_AUTO_OFF_ENABLED, "mdi:power-sleep"),
-            StoredSwitch(entry, "woken_by_automation", ENTITY_WOKEN_BY_AUTOMATION, "mdi:alarm"),
-            StoredSwitch(entry, "auto_install_purchases", ENTITY_AUTO_INSTALL_PURCHASES, "mdi:cart-arrow-down"),
+            StoredSwitch(entry, KEY_AUTO_OFF_ENABLED, ENTITY_AUTO_OFF_ENABLED, "mdi:power-sleep"),
+            StoredSwitch(entry, KEY_WOKEN_BY_AUTOMATION, ENTITY_WOKEN_BY_AUTOMATION, "mdi:alarm"),
+            StoredSwitch(entry, KEY_AUTO_INSTALL_PURCHASES, ENTITY_AUTO_INSTALL_PURCHASES, "mdi:cart-arrow-down"),
             AutoUpdatePickedSwitch(entry, entry.runtime_data.choice, entry.runtime_data.jobs),
         ]
     )
 
 
-class PcSwitch(SwitchEntity):
+class PcSwitch(SteamEngineEntity, SwitchEntity):
     """The PC: on while reachable or the agent reports (presence.py). On wakes it (without the wake
     flag; nothing while it is on), off shuts it down unless Steam works or a plugin keeps it busy
     (then a push, and an error that names the reason)."""
 
-    _attr_should_poll = False
-    _attr_has_entity_name = True
-    _attr_translation_key = "pc"
     _attr_icon = "mdi:desktop-tower-monitor"
 
     def __init__(self, entry: ConfigEntry, power: PcPower) -> None:
+        super().__init__(entry, KEY_PC, ENTITY_PC)
         self._power = power
-        self._attr_unique_id = f"{entry.entry_id}_pc"
-        self._attr_device_info = entry.runtime_data.device
-        self.entity_id = ENTITY_PC
 
     async def async_added_to_hass(self) -> None:
         self.async_on_remove(self._power.async_add_listener(self._on_update))
@@ -61,10 +62,8 @@ class PcSwitch(SwitchEntity):
 
     @callback
     def _on_update(self) -> None:
-        is_on = self._power.pc_on()
-        if is_on != self._attr_is_on:
-            self._attr_is_on = is_on
-            self.async_write_ha_state()
+        self._attr_is_on = self._power.pc_on()
+        self._write_if_changed(self._attr_is_on)
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         if not await self._power.async_pc_turn_on():
@@ -78,7 +77,7 @@ class PcSwitch(SwitchEntity):
             )
 
 
-class StoredSwitch(SwitchEntity, RestoreEntity):
+class StoredSwitch(SteamEngineEntity, SwitchEntity, RestoreEntity):
     """A plain on/off setting that survives restarts; it starts off on the very first start.
 
     - auto_install_purchases: games bought on Steam are installed at once (read by steam_owned.py)
@@ -86,14 +85,8 @@ class StoredSwitch(SwitchEntity, RestoreEntity):
     - woken_by_automation: set by every wake path, allows auto off; pc_power.py resets it
     """
 
-    _attr_should_poll = False
-    _attr_has_entity_name = True
-
     def __init__(self, entry: ConfigEntry, key: str, entity_id: str, icon: str) -> None:
-        self._attr_unique_id = f"{entry.entry_id}_{key}"
-        self._attr_device_info = entry.runtime_data.device
-        self.entity_id = entity_id
-        self._attr_translation_key = key
+        super().__init__(entry, key, entity_id)
         self._attr_icon = icon
         self._attr_is_on = False
 
@@ -111,22 +104,17 @@ class StoredSwitch(SwitchEntity, RestoreEntity):
         self.async_write_ha_state()
 
 
-class AutoUpdatePickedSwitch(SwitchEntity):
+class AutoUpdatePickedSwitch(SteamEngineEntity, SwitchEntity):
     """Automatic updates of the game picked in installed_game (select.py): on while that game is
     in the auto update list of steam_jobs.py, off when none is picked. Switching it changes the
     list, as the action steam_engine.set_auto_update does, and starts the pick's time again."""
 
-    _attr_should_poll = False
-    _attr_has_entity_name = True
-    _attr_translation_key = "auto_update_picked_game"
     _attr_icon = "mdi:update"
 
     def __init__(self, entry: ConfigEntry, choice: GameChoice, jobs: SteamJobs) -> None:
+        super().__init__(entry, KEY_AUTO_UPDATE_PICKED, ENTITY_AUTO_UPDATE_PICKED)
         self._choice = choice
         self._jobs = jobs
-        self._attr_unique_id = f"{entry.entry_id}_auto_update_picked_game"
-        self._attr_device_info = entry.runtime_data.device
-        self.entity_id = ENTITY_AUTO_UPDATE_PICKED
         self._attr_is_on = False
 
     async def async_added_to_hass(self) -> None:
@@ -137,10 +125,8 @@ class AutoUpdatePickedSwitch(SwitchEntity):
     @callback
     def _on_update(self) -> None:
         picked = self._choice.get(PICK_INSTALLED)
-        is_on = picked is not None and picked in self._jobs.auto_update
-        if is_on != self._attr_is_on:
-            self._attr_is_on = is_on
-            self.async_write_ha_state()
+        self._attr_is_on = picked is not None and picked in self._jobs.auto_update
+        self._write_if_changed(self._attr_is_on)
 
     async def _set(self, enabled: bool) -> None:
         picked = self._choice.get(PICK_INSTALLED)

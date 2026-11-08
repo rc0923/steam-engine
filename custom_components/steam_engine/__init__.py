@@ -16,7 +16,7 @@ frontend/ (see _async_register_card).
 
 from __future__ import annotations
 
-from collections.abc import Coroutine
+from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
@@ -76,16 +76,6 @@ SERVICE_INSTALL = "install"
 SERVICE_UNINSTALL = "uninstall"
 SERVICE_SET_AUTO_UPDATE = "set_auto_update"
 SERVICE_LAUNCH = "launch"
-SERVICES = (
-    SERVICE_PC_WAKE,
-    SERVICE_PC_SHUTDOWN_WHEN_IDLE,
-    SERVICE_CHECK_UPDATES,
-    SERVICE_CHECK_OWNED,
-    SERVICE_INSTALL,
-    SERVICE_UNINSTALL,
-    SERVICE_SET_AUTO_UPDATE,
-    SERVICE_LAUNCH,
-)
 
 PC_WAKE_SCHEMA = vol.Schema(
     {
@@ -129,6 +119,7 @@ CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     async_register_websocket(hass)
+    _register_services(hass)
     await _async_register_card(hass)
     return True
 
@@ -198,17 +189,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: SteamEngineConfigEntry) 
         entry.async_on_unload(part.async_stop)
     entry.async_on_unload(choice.async_stop)
     entry.async_on_unload(entry.add_update_listener(_async_options_updated))
-    _register_services(hass, entry, entry.runtime_data)
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: SteamEngineConfigEntry) -> bool:
-    unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
-    if unloaded:
-        # An entry that stays loaded keeps its services
-        for service in SERVICES:
-            hass.services.async_remove(DOMAIN, service)
-    return unloaded
+    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: SteamEngineConfigEntry) -> None:
@@ -222,61 +207,102 @@ async def _async_options_updated(hass: HomeAssistant, entry: SteamEngineConfigEn
     await hass.config_entries.async_reload(entry.entry_id)
 
 
-def _register_services(hass: HomeAssistant, entry: SteamEngineConfigEntry, data: SteamEngineData) -> None:
-    power, updates, jobs, owned = data.power, data.updates, data.jobs, data.owned
+def _loaded_entry(hass: HomeAssistant) -> SteamEngineConfigEntry:
+    """The loaded entry (there is at most one); the services stay registered while it reloads."""
+    entries: list[SteamEngineConfigEntry] = hass.config_entries.async_loaded_entries(DOMAIN)
+    if not entries:
+        raise ServiceValidationError(translation_domain=DOMAIN, translation_key="not_loaded")
+    return entries[0]
 
-    async def respond_or_start(
-        call: ServiceCall, target: Coroutine[Any, Any, ServiceResponse], name: str
-    ) -> ServiceResponse:
-        """With a response the caller waits for the result. Without, the job runs on its own (waking
-        the PC can take minutes, and a plugin's own "PC busy" label would block its shutdown);
-        a reload cancels it with a log line."""
-        if call.return_response:
-            return await target
-        start_task(hass, entry, target, name)
-        return None
 
-    async def pc_wake(call: ServiceCall) -> ServiceResponse:
-        return await power.async_wake(
-            call.data.get("wait_for_entity"),
-            call.data.get("wait_for_state"),
-            timedelta(minutes=call.data["timeout_minutes"]),
+async def _respond_or_start(
+    hass: HomeAssistant,
+    entry: SteamEngineConfigEntry,
+    call: ServiceCall,
+    target: Coroutine[Any, Any, ServiceResponse],
+    name: str,
+) -> ServiceResponse:
+    """With a response the caller waits for the result. Without, the job runs on its own (waking
+    the PC can take minutes, and a plugin's own "PC busy" label would block its shutdown); a reload
+    cancels it with a log line."""
+    if call.return_response:
+        return await target
+    start_task(hass, entry, target, name)
+    return None
+
+
+async def _pc_wake(hass: HomeAssistant, entry: SteamEngineConfigEntry, call: ServiceCall) -> ServiceResponse:
+    return await entry.runtime_data.power.async_wake(
+        call.data.get("wait_for_entity"),
+        call.data.get("wait_for_state"),
+        timedelta(minutes=call.data["timeout_minutes"]),
+    )
+
+
+async def _pc_shutdown_when_idle(
+    hass: HomeAssistant, entry: SteamEngineConfigEntry, call: ServiceCall
+) -> ServiceResponse:
+    target = entry.runtime_data.power.async_shutdown_when_idle(timedelta(hours=call.data["max_wait_hours"]))
+    return await _respond_or_start(hass, entry, call, target, SERVICE_PC_SHUTDOWN_WHEN_IDLE)
+
+
+async def _check_updates(hass: HomeAssistant, entry: SteamEngineConfigEntry, call: ServiceCall) -> ServiceResponse:
+    return await _respond_or_start(hass, entry, call, entry.runtime_data.updates.async_check(), SERVICE_CHECK_UPDATES)
+
+
+async def _check_owned(hass: HomeAssistant, entry: SteamEngineConfigEntry, call: ServiceCall) -> ServiceResponse:
+    return await _respond_or_start(hass, entry, call, entry.runtime_data.owned.async_check(), SERVICE_CHECK_OWNED)
+
+
+async def _install(hass: HomeAssistant, entry: SteamEngineConfigEntry, call: ServiceCall) -> ServiceResponse:
+    target = entry.runtime_data.jobs.async_install(parse_appids(call.data["appid"]))
+    return await _respond_or_start(hass, entry, call, target, SERVICE_INSTALL)
+
+
+async def _uninstall(hass: HomeAssistant, entry: SteamEngineConfigEntry, call: ServiceCall) -> ServiceResponse:
+    target = entry.runtime_data.jobs.async_uninstall(call.data["appid"])
+    return await _respond_or_start(hass, entry, call, target, SERVICE_UNINSTALL)
+
+
+async def _launch(hass: HomeAssistant, entry: SteamEngineConfigEntry, call: ServiceCall) -> ServiceResponse:
+    jobs = entry.runtime_data.jobs
+    if not call.return_response and jobs.game_running():
+        # Said here: the answer of a job running on its own would be lost
+        raise ServiceValidationError(translation_domain=DOMAIN, translation_key="game_running")
+    return await _respond_or_start(hass, entry, call, jobs.async_launch(call.data["appid"]), SERVICE_LAUNCH)
+
+
+async def _set_auto_update(hass: HomeAssistant, entry: SteamEngineConfigEntry, call: ServiceCall) -> ServiceResponse:
+    result = await entry.runtime_data.jobs.async_set_auto_update(call.data["appid"], call.data.get("enabled"))
+    return result if call.return_response else None
+
+
+ServiceHandler = Callable[[HomeAssistant, SteamEngineConfigEntry, ServiceCall], Awaitable[ServiceResponse]]
+
+SERVICES: tuple[tuple[str, ServiceHandler, vol.Schema], ...] = (
+    (SERVICE_PC_WAKE, _pc_wake, PC_WAKE_SCHEMA),
+    (SERVICE_PC_SHUTDOWN_WHEN_IDLE, _pc_shutdown_when_idle, PC_SHUTDOWN_SCHEMA),
+    (SERVICE_CHECK_UPDATES, _check_updates, NO_FIELDS_SCHEMA),
+    (SERVICE_CHECK_OWNED, _check_owned, NO_FIELDS_SCHEMA),
+    (SERVICE_INSTALL, _install, INSTALL_SCHEMA),
+    (SERVICE_UNINSTALL, _uninstall, ONE_APPID_SCHEMA),
+    (SERVICE_LAUNCH, _launch, ONE_APPID_SCHEMA),
+    (SERVICE_SET_AUTO_UPDATE, _set_auto_update, AUTO_UPDATE_SCHEMA),
+)
+
+
+@callback
+def _register_services(hass: HomeAssistant) -> None:
+    """Once in async_setup, so the services are there while the entry reloads; a call without a
+    loaded entry fails with a clear message."""
+
+    def bind(handler: ServiceHandler) -> Callable[[ServiceCall], Awaitable[ServiceResponse]]:
+        async def call_handler(call: ServiceCall) -> ServiceResponse:
+            return await handler(hass, _loaded_entry(hass), call)
+
+        return call_handler
+
+    for name, handler, schema in SERVICES:
+        hass.services.async_register(
+            DOMAIN, name, bind(handler), schema=schema, supports_response=SupportsResponse.OPTIONAL
         )
-
-    async def pc_shutdown_when_idle(call: ServiceCall) -> ServiceResponse:
-        max_wait = timedelta(hours=call.data["max_wait_hours"])
-        return await respond_or_start(call, power.async_shutdown_when_idle(max_wait), "pc_shutdown_when_idle")
-
-    async def check_updates(call: ServiceCall) -> ServiceResponse:
-        return await respond_or_start(call, updates.async_check(), "check_updates")
-
-    async def check_owned(call: ServiceCall) -> ServiceResponse:
-        return await respond_or_start(call, owned.async_check(), "check_owned")
-
-    async def install(call: ServiceCall) -> ServiceResponse:
-        return await respond_or_start(call, jobs.async_install(parse_appids(call.data["appid"])), "install")
-
-    async def uninstall(call: ServiceCall) -> ServiceResponse:
-        return await respond_or_start(call, jobs.async_uninstall(call.data["appid"]), "uninstall")
-
-    async def launch(call: ServiceCall) -> ServiceResponse:
-        if not call.return_response and jobs.game_running():
-            # Said here: the answer of a job running on its own would be lost
-            raise ServiceValidationError(translation_domain=DOMAIN, translation_key="game_running")
-        return await respond_or_start(call, jobs.async_launch(call.data["appid"]), "launch")
-
-    async def set_auto_update(call: ServiceCall) -> ServiceResponse:
-        result = await jobs.async_set_auto_update(call.data["appid"], call.data.get("enabled"))
-        return result if call.return_response else None
-
-    for name, handler, schema in (
-        (SERVICE_PC_WAKE, pc_wake, PC_WAKE_SCHEMA),
-        (SERVICE_PC_SHUTDOWN_WHEN_IDLE, pc_shutdown_when_idle, PC_SHUTDOWN_SCHEMA),
-        (SERVICE_CHECK_UPDATES, check_updates, NO_FIELDS_SCHEMA),
-        (SERVICE_CHECK_OWNED, check_owned, NO_FIELDS_SCHEMA),
-        (SERVICE_INSTALL, install, INSTALL_SCHEMA),
-        (SERVICE_UNINSTALL, uninstall, ONE_APPID_SCHEMA),
-        (SERVICE_LAUNCH, launch, ONE_APPID_SCHEMA),
-        (SERVICE_SET_AUTO_UPDATE, set_auto_update, AUTO_UPDATE_SCHEMA),
-    ):
-        hass.services.async_register(DOMAIN, name, handler, schema=schema, supports_response=SupportsResponse.OPTIONAL)

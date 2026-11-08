@@ -11,7 +11,15 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.restore_state import RestoredExtraData, RestoreEntity
 from homeassistant.util import dt as dt_util
 
-from .const import ENTITY_PLUGIN_BUSY, ENTITY_STEAM_BUSY, SAFE_SENSOR_ENTITY_ID
+from .const import (
+    ENTITY_PLUGIN_BUSY,
+    ENTITY_STEAM_BUSY,
+    KEY_PLUGIN_BUSY,
+    KEY_SAFE_TO_SHUT_DOWN,
+    KEY_STEAM_BUSY,
+    SAFE_SENSOR_ENTITY_ID,
+)
+from .entity import SteamEngineEntity
 from .pc_power import PcPower
 from .plugin_busy import PluginBusy
 from .steam_progress import SteamProgress
@@ -30,24 +38,18 @@ async def async_setup_entry(
     )
 
 
-class SafeToShutDownSensor(BinarySensorEntity, RestoreEntity):
+class SafeToShutDownSensor(SteamEngineEntity, BinarySensorEntity, RestoreEntity):
     """On when the PC is idle long enough and nothing keeps it busy.
 
     Attributes safe_since, and off_at: when an automatically woken PC will shut down (for a countdown).
     Keeps over a restart which idle time the idle prompt was sent for (not shown).
     """
 
-    _attr_should_poll = False
     _attr_icon = "mdi:power-sleep"
-    _attr_has_entity_name = True
-    _attr_translation_key = "safe_to_shut_down"
 
     def __init__(self, entry: ConfigEntry, power: PcPower) -> None:
+        super().__init__(entry, KEY_SAFE_TO_SHUT_DOWN, SAFE_SENSOR_ENTITY_ID)
         self._power = power
-        self._attr_unique_id = f"{entry.entry_id}_safe_to_shut_down"
-        self._attr_device_info = entry.runtime_data.device
-        self.entity_id = SAFE_SENSOR_ENTITY_ID
-        self._last: tuple[Any, ...] | None = None
 
     async def async_added_to_hass(self) -> None:
         extra = await self.async_get_last_extra_data()
@@ -74,13 +76,10 @@ class SafeToShutDownSensor(BinarySensorEntity, RestoreEntity):
 
     @callback
     def _on_update(self) -> None:
-        current = (self._power.safe, self._power.safe_since, self._power.auto_off_at)
-        if current != self._last:
-            self._last = current
-            self.async_write_ha_state()
+        self._write_if_changed((self._power.safe, self._power.safe_since, self._power.auto_off_at))
 
 
-class SteamBusySensor(BinarySensorEntity, RestoreEntity):
+class SteamBusySensor(SteamEngineEntity, BinarySensorEntity, RestoreEntity):
     """On while the PC is on and our job runs with progress in the last 6 h (also between two
     of its games, protocol.job_active), while a job is handed to the agent, or while the Steam
     client itself downloads (agent). Keeps the PC from shutting down.
@@ -88,17 +87,11 @@ class SteamBusySensor(BinarySensorEntity, RestoreEntity):
     Attribute last_progress: last real progress of our job in any phase.
     """
 
-    _attr_should_poll = False
-    _attr_has_entity_name = True
-    _attr_translation_key = "steam_busy"
     _attr_device_class = BinarySensorDeviceClass.RUNNING
 
     def __init__(self, entry: ConfigEntry, progress: SteamProgress) -> None:
+        super().__init__(entry, KEY_STEAM_BUSY, ENTITY_STEAM_BUSY)
         self._progress = progress
-        self._attr_unique_id = f"{entry.entry_id}_steam_busy"
-        self._attr_device_info = entry.runtime_data.device
-        self.entity_id = ENTITY_STEAM_BUSY
-        self._last: tuple[Any, ...] | None = None
 
     async def async_added_to_hass(self) -> None:
         last = await self.async_get_last_state()
@@ -118,28 +111,20 @@ class SteamBusySensor(BinarySensorEntity, RestoreEntity):
 
     @callback
     def _on_update(self) -> None:
-        current = (self._progress.busy, self._progress.last_progress)
-        if current != self._last:
-            self._last = current
-            self.async_write_ha_state()
+        self._write_if_changed((self._progress.busy, self._progress.last_progress))
 
 
-class PluginBusySensor(BinarySensorEntity):
+class PluginBusySensor(SteamEngineEntity, BinarySensorEntity):
     """On while an entity with the label "PC busy" is busy (plugin_busy.py). Blocks shutting down.
 
     Attribute busy_by: names of the busy entities.
     """
 
-    _attr_should_poll = False
-    _attr_has_entity_name = True
-    _attr_translation_key = "plugin_busy"
     _attr_icon = "mdi:puzzle-check-outline"
 
     def __init__(self, entry: ConfigEntry, plugin_busy: PluginBusy) -> None:
+        super().__init__(entry, KEY_PLUGIN_BUSY, ENTITY_PLUGIN_BUSY)
         self._plugin_busy = plugin_busy
-        self._attr_unique_id = f"{entry.entry_id}_plugin_busy"
-        self._attr_device_info = entry.runtime_data.device
-        self.entity_id = ENTITY_PLUGIN_BUSY
 
     async def async_added_to_hass(self) -> None:
         self.async_on_remove(self._plugin_busy.async_add_listener(self.async_write_ha_state))

@@ -564,7 +564,6 @@ function Invoke-ClientInstall($appId, $appName, $installDir, $manifestPath, [boo
         if ($script:steamStartedUtc -and ([DateTime]::UtcNow - $script:steamStartedUtc).TotalSeconds -lt 300) {
             # the client was (re)started by this job just now: wait until it is logged on
             if (-not (Wait-SteamLoggedOn $script:steamStartedUtc.ToLocalTime().AddSeconds(-1) 180)) {
-                # 'did not log on' is matched by the integration (issues.py), keep the words
                 return @{ Result = 'error'; Reason = 'the Steam client did not log on'; Code = 'steam_not_logged_on' }
             }
             Start-Sleep -Seconds 5
