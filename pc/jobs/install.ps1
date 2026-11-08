@@ -30,7 +30,6 @@ $pendingCleanupFile = Join-Path $PSScriptRoot 'pending_manifest_cleanup.txt'
 $lastJobFile = Join-Path $PSScriptRoot 'install_last.txt'
 
 $mqttClientId       = ($env:COMPUTERNAME.ToLower() + '-steam-job')
-$mqttJobTopic       = 'steam/job'
 $mqttCredFile       = Join-Path $seRoot 'mqtt_credentials.txt'
 $mqttRetainedStates = @('done', 'done_with_errors')
 
@@ -60,6 +59,8 @@ try {
 }
 
 function Write-Log([string]$message) { Write-SteamEngineLog $logFile $message }
+
+$mqttJobTopic = $SteamEngineTopic.Job
 
 $seCfg              = Get-SteamEngineConfig
 $mqttHost           = $seCfg.MqttHost

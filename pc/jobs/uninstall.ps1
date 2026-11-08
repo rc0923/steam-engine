@@ -11,7 +11,6 @@ $ErrorActionPreference = 'Stop'
 $logFile      = Join-Path $PSScriptRoot 'uninstall.log'
 $installLock  = Join-Path $PSScriptRoot 'install.lock'
 $mqttClientId = ($env:COMPUTERNAME.ToLower() + '-steam-uninstall')
-$mqttTopic    = 'steam/uninstall'
 $seRoot = Join-Path $env:LOCALAPPDATA 'SteamEngine'
 $mqttCredFile = Join-Path $seRoot 'mqtt_credentials.txt'
 # Waiting for the job lock while another uninstall runs (an install job is answered at once)
@@ -24,6 +23,7 @@ try {
     try { [System.IO.File]::AppendAllText($logFile, ([DateTime]::Now.ToString('yyyy-MM-dd HH:mm:ss', [System.Globalization.CultureInfo]::InvariantCulture) + "  Stopped: mqtt_publish.ps1 not loaded: $($_.Exception.Message)`r`n")) } catch { }
     exit 1
 }
+$mqttTopic = $SteamEngineTopic.Uninstall
 $seCfg    = Get-SteamEngineConfig
 $mqttHost = $seCfg.MqttHost
 $mqttPort = $seCfg.MqttPort

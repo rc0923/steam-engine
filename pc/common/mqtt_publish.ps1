@@ -712,45 +712,103 @@ function Get-MqttRetainedMessage {
     }
 }
 
-# --- MQTT topics and discovery -------------------------------------------------------------------
-# Defined once for the agent, which announces the entities, and Uninstall-SteamEngine.ps1, which
-# clears them (see PROTOCOL.md).
+# --- Names of a PC: MQTT topics and discovery ------------------------------------------------------
+# Defined once for the agent, which announces the entities, the jobs and report.ps1, which send on the
+# topics, and Uninstall-SteamEngine.ps1, which clears them (see PROTOCOL.md).
+#
+# A PC without a name (the only PC, the default) keeps the names of the versions before 0.7: topics
+# steam/..., device "Steam PC" (identifier steam_pc), the legacy unique IDs and the entity IDs
+# <domain>.steam_pc_<key>. A named PC (one more PC on the same Home Assistant) gets names of its own:
+# topics steam/pc/<id>/..., device <name> (steam_pc_<id>), unique IDs steam_pc_<id>_<key> and entity
+# IDs <domain>.steam_pc_<id>_<key>. Its ID comes from the name: a-z and 0-9, at most 16 characters
+# (Kinder-PC -> kinderpc). Only the unnamed PC is used so far.
 
-$SteamEngineTopic = [ordered]@{
-    AgentState     = 'steam/agent/state'
-    AgentStatus    = 'steam/agent/status'      # online/offline; the broker sets offline by the last will
-    AgentCommand   = 'steam/agent/command'
-    AgentTelemetry = 'steam/agent/telemetry'   # every round: last input, network rate
-    Job            = 'steam/job'               # install.ps1, report.ps1
-    Library        = 'steam/library'           # report.ps1
-    Depots         = 'steam/depots'            # report.ps1
-    History        = 'steam/history'           # report.ps1
-    Uninstall      = 'steam/uninstall'         # uninstall.ps1, not retained
-    LaunchPending  = 'steam/launch_pending'    # set by HA, read and cleared by lock-at-logon.ps1
+# The ID of a PC name; '' for no name. Throws when a name gives no usable ID (e.g. only symbols).
+function ConvertTo-SteamEnginePcId([string]$Name) {
+    if ([string]::IsNullOrWhiteSpace($Name)) { return '' }
+    $id = $Name.Trim().ToLowerInvariant()
+    # Umlauts as two letters (the script itself stays ASCII)
+    foreach ($pair in @(@([char]0xE4, 'ae'), @([char]0xF6, 'oe'), @([char]0xFC, 'ue'), @([char]0xDF, 'ss'))) {
+        $id = $id.Replace([string]$pair[0], $pair[1])
+    }
+    $id = $id -replace '[^a-z0-9]', ''
+    if ($id.Length -gt 16) { $id = $id.Substring(0, 16) }
+    if (-not $id) { throw "The PC name '$Name' has no letters or digits to make an ID from." }
+    return $id
 }
 
+# All names of a PC (see above). PcName '' = the unnamed PC.
+function Get-SteamEngineNames([string]$PcName = '') {
+    $id = ConvertTo-SteamEnginePcId $PcName
+    $base = if ($id) { "steam/pc/$id" } else { 'steam' }
+    return [pscustomobject]@{
+        PcId         = $id
+        PcName       = if ($id) { $PcName.Trim() } else { '' }
+        DeviceId     = if ($id) { "steam_pc_$id" } else { 'steam_pc' }
+        DeviceName   = if ($id) { $PcName.Trim() } else { 'Steam PC' }
+        EntityPrefix = if ($id) { "steam_pc_${id}_" } else { 'steam_pc_' }
+        Topic        = [ordered]@{
+            AgentState     = "$base/agent/state"
+            AgentStatus    = "$base/agent/status"      # online/offline; the broker sets offline by the last will
+            AgentCommand   = "$base/agent/command"
+            AgentTelemetry = "$base/agent/telemetry"   # every round: last input, network rate
+            AgentInfo      = "$base/agent/info"        # who runs as this PC (computer name), retained
+            Job            = "$base/job"               # install.ps1, report.ps1
+            Library        = "$base/library"           # report.ps1
+            Depots         = "$base/depots"            # report.ps1
+            History        = "$base/history"           # report.ps1
+            Uninstall      = "$base/uninstall"         # uninstall.ps1, not retained
+            LaunchPending  = "$base/launch_pending"    # set by HA, read and cleared by lock-at-logon.ps1
+        }
+    }
+}
+
+$SteamEngineNames = Get-SteamEngineNames
+$SteamEngineTopic = $SteamEngineNames.Topic
+
 # The retained state topics (cleared by the uninstall)
-function Get-SteamEngineRetainedTopics {
-    $t = $SteamEngineTopic
-    return @($t.AgentState, $t.AgentStatus, $t.Job, $t.Library, $t.Depots, $t.History)
+function Get-SteamEngineRetainedTopics($Names = $SteamEngineNames) {
+    $t = $Names.Topic
+    return @($t.AgentState, $t.AgentStatus, $t.AgentInfo, $t.Job, $t.Library, $t.Depots, $t.History)
+}
+
+# What the agent says about itself on steam/.../agent/info (retained): the computer it runs on, so
+# that a second computer set up with the same PC name can be noticed.
+function Get-SteamEngineAgentInfo($Names = $SteamEngineNames) {
+    return [ordered]@{ computer = $env:COMPUTERNAME; pc_id = $Names.PcId; pc_name = $Names.PcName }
+}
+
+# The unique ID of an entity of the agent: the legacy ID for the unnamed PC (frozen, see below),
+# steam_pc_<id>_<key> for a named one
+function Get-SteamEngineUniqueId($Names, [string]$LegacyId, [string]$Key) {
+    if ($Names.PcId) { return $Names.EntityPrefix + $Key }
+    return $LegacyId
 }
 
 # The discovery of the agent's own entities: a list of Topic (homeassistant/<component>/<unique_id>/
-# config) and Config. The unique IDs, and with them the topics, are frozen legacy IDs and must never
-# change: Home Assistant knows each entity by its unique ID, a new one orphans the entity together with
-# its history, area and labels. The integration finds the entities by these IDs (agent_entities.py).
-# default_entity_id (HA 2025.10 or newer) only names entities new to Home Assistant; existing ones
-# keep their entity ID.
-function Get-SteamEngineDiscovery {
-    $t = $SteamEngineTopic
+# config) and Config. The unique IDs, and with them the topics, of the unnamed PC are frozen legacy
+# IDs and must never change: Home Assistant knows each entity by its unique ID, a new one orphans the
+# entity together with its history, area and labels. The integration finds the entities by these IDs
+# (agent_entities.py). default_entity_id (HA 2025.10 or newer) only names entities new to Home
+# Assistant; existing ones keep their entity ID.
+function Get-SteamEngineDiscovery($Names = $SteamEngineNames) {
+    $t = $Names.Topic
     # HA marks the state sensors unavailable when the agent is silent this long (it sends every 5 min);
     # telemetry comes every round, hence the short time
     $expireSec = 900
     $telemetryExpireSec = 90
-    $device = [ordered]@{ identifiers = @('steam_pc'); name = 'Steam PC'; manufacturer = 'Steam Engine' }
+    $device = [ordered]@{ identifiers = @($Names.DeviceId); name = $Names.DeviceName; manufacturer = 'Steam Engine' }
     $list = New-Object System.Collections.ArrayList
-    $add = { param([string]$component, [string]$uid, $cfg) [void]$list.Add([pscustomobject]@{ Topic = "homeassistant/$component/$uid/config"; Config = $cfg }) }
-    # key: the state field, also the end of the default entity ID (binary_sensor.steam_pc_<key>)
+    # name, unique_id and default_entity_id first, then the rest in its order (the payload of the
+    # unnamed PC stays the same as before 0.7)
+    $add = {
+        param([string]$component, [string]$legacyId, [string]$key, $cfg)
+        $uid = Get-SteamEngineUniqueId $Names $legacyId $key
+        $full = [ordered]@{ name = $cfg.name; unique_id = $uid; default_entity_id = "$component.$($Names.EntityPrefix)$key" }
+        foreach ($k in @($cfg.Keys)) { if ($k -ne 'name') { $full[$k] = $cfg[$k] } }
+        [void]$list.Add([pscustomobject]@{ Topic = "homeassistant/$component/$uid/config"; Config = $full })
+    }
+    # key: the state field, also the end of the entity ID (binary_sensor.steam_pc_<key>)
     $sensors = @(
         @{ uid = 'steam_laedt';  key = 'steam_downloading'; name = 'Steam downloading'; icon = 'mdi:download';        attrs = '{{ {"appids": value_json.downloading_appids} | tojson }}' },
         @{ uid = 'steam_laeuft'; key = 'steam_running';     name = 'Steam running';     icon = 'mdi:steam';           attrs = $null },
@@ -758,29 +816,25 @@ function Get-SteamEngineDiscovery {
     )
     foreach ($s in $sensors) {
         $cfg = [ordered]@{
-            name              = $s.name
-            unique_id         = 'steam_agent_' + $s.uid
-            default_entity_id = 'binary_sensor.steam_pc_' + $s.key
-            state_topic       = $t.AgentState
-            value_template    = '{{ value_json.' + $s.key + ' }}'
-            payload_on        = 'ON'
-            payload_off       = 'OFF'
-            device_class      = 'running'
-            icon              = $s.icon
-            expire_after      = $expireSec
-            device            = $device
+            name           = $s.name
+            state_topic    = $t.AgentState
+            value_template = '{{ value_json.' + $s.key + ' }}'
+            payload_on     = 'ON'
+            payload_off    = 'OFF'
+            device_class   = 'running'
+            icon           = $s.icon
+            expire_after   = $expireSec
+            device         = $device
         }
         if ($s.attrs) {
             $cfg['json_attributes_topic'] = $t.AgentState
             $cfg['json_attributes_template'] = $s.attrs
         }
-        & $add 'binary_sensor' ('steam_agent_' + $s.uid) $cfg
+        & $add 'binary_sensor' ('steam_agent_' + $s.uid) $s.key $cfg
     }
     # Free space: the state is the largest value, the list per library is an attribute
-    & $add 'sensor' 'steam_agent_bibliothek_frei' ([ordered]@{
+    & $add 'sensor' 'steam_agent_bibliothek_frei' 'library_free' ([ordered]@{
         name                     = 'Steam library free space'
-        unique_id                = 'steam_agent_bibliothek_frei'
-        default_entity_id        = 'sensor.steam_pc_library_free'
         state_topic              = $t.AgentState
         value_template           = '{{ value_json.free_gb }}'
         unit_of_measurement      = 'GB'
@@ -792,23 +846,19 @@ function Get-SteamEngineDiscovery {
         expire_after             = $expireSec
         device                   = $device
     })
-    & $add 'sensor' 'steam_agent_zuletzt_aktiv' ([ordered]@{
-        name              = 'Last input'
-        unique_id         = 'steam_agent_zuletzt_aktiv'
-        default_entity_id = 'sensor.steam_pc_last_input'
-        state_topic       = $t.AgentTelemetry
-        value_template    = '{{ value_json.last_input }}'
-        device_class      = 'timestamp'
-        icon              = 'mdi:clock-time-three-outline'
-        expire_after      = $telemetryExpireSec
-        device            = $device
+    & $add 'sensor' 'steam_agent_zuletzt_aktiv' 'last_input' ([ordered]@{
+        name           = 'Last input'
+        state_topic    = $t.AgentTelemetry
+        value_template = '{{ value_json.last_input }}'
+        device_class   = 'timestamp'
+        icon           = 'mdi:clock-time-three-outline'
+        expire_after   = $telemetryExpireSec
+        device         = $device
     })
     # A rate that could not be measured shows as 0: the integration takes a known value of this sensor
     # as a sign of life of the agent (the attribute adapter is then empty)
-    & $add 'sensor' 'steam_agent_netzwerk' ([ordered]@{
+    & $add 'sensor' 'steam_agent_netzwerk' 'network' ([ordered]@{
         name                     = 'Network throughput'
-        unique_id                = 'steam_agent_netzwerk'
-        default_entity_id        = 'sensor.steam_pc_network'
         state_topic              = $t.AgentTelemetry
         value_template           = '{{ value_json.network_bytes_s if value_json.network_bytes_s is not none else 0 }}'
         unit_of_measurement      = 'B/s'
@@ -821,10 +871,8 @@ function Get-SteamEngineDiscovery {
         device                   = $device
     })
     # Library and history from report.ps1 (retained), which only sends the states
-    & $add 'sensor' 'steam_bibliothek' ([ordered]@{
+    & $add 'sensor' 'steam_bibliothek' 'library' ([ordered]@{
         name                     = 'Steam library'
-        unique_id                = 'steam_bibliothek'
-        default_entity_id        = 'sensor.steam_pc_library'
         state_topic              = $t.Library
         value_template           = '{{ value_json.count }}'
         unit_of_measurement      = 'games'
@@ -833,10 +881,8 @@ function Get-SteamEngineDiscovery {
         json_attributes_template = '{{ {"count": value_json.count, "games": value_json.games} | tojson }}'
         device                   = $device
     })
-    & $add 'sensor' 'steam_verlauf' ([ordered]@{
+    & $add 'sensor' 'steam_verlauf' 'history' ([ordered]@{
         name                     = 'Update history'
-        unique_id                = 'steam_verlauf'
-        default_entity_id        = 'sensor.steam_pc_history'
         state_topic              = $t.History
         value_template           = '{{ value_json.latest }}'
         device_class             = 'timestamp'
@@ -846,27 +892,23 @@ function Get-SteamEngineDiscovery {
         device                   = $device
     })
     # Job state from install.ps1 and report.ps1
-    & $add 'sensor' 'steam_installation_status' ([ordered]@{
+    & $add 'sensor' 'steam_installation_status' 'install_status' ([ordered]@{
         name                  = 'Steam job'
-        unique_id             = 'steam_installation_status'
-        default_entity_id     = 'sensor.steam_pc_install_status'
         state_topic           = $t.Job
         value_template        = '{{ value_json.state }}'
         json_attributes_topic = $t.Job
         icon                  = 'mdi:tray-arrow-down'
         device                = $device
     })
-    # PC buttons, available while the agent is online (key: the command, also the end of the default
-    # entity ID button.steam_pc_<key>). Close games: since 0.5; an older agent ignores the command.
+    # PC buttons, available while the agent is online (key: the command, also the end of the entity
+    # ID button.steam_pc_<key>). Close games: since 0.5; an older agent ignores the command.
     foreach ($k in @(
             @{ uid = 'herunterfahren'; key = 'shutdown';    name = 'Shut down PC'; icon = 'mdi:power' },
             @{ uid = 'neustarten';     key = 'restart';     name = 'Restart PC';   icon = 'mdi:restart' },
             @{ uid = 'sperren';        key = 'lock';        name = 'Lock PC';      icon = 'mdi:lock' },
             @{ uid = 'close_games';    key = 'close_games'; name = 'Close games';  icon = 'mdi:close-box-multiple' })) {
-        & $add 'button' ('steam_agent_' + $k.uid) ([ordered]@{
+        & $add 'button' ('steam_agent_' + $k.uid) $k.key ([ordered]@{
             name                  = $k.name
-            unique_id             = 'steam_agent_' + $k.uid
-            default_entity_id     = 'button.steam_pc_' + $k.key
             command_topic         = $t.AgentCommand
             payload_press         = $k.key
             availability_topic    = $t.AgentStatus
@@ -877,41 +919,41 @@ function Get-SteamEngineDiscovery {
         })
     }
     # Agent reachable: online on connect, offline by the last will (PC off, agent crashed)
-    & $add 'binary_sensor' 'steam_agent_online' ([ordered]@{
-        name              = 'Agent online'
-        unique_id         = 'steam_agent_online'
-        default_entity_id = 'binary_sensor.steam_pc_agent_online'
-        state_topic       = $t.AgentStatus
-        payload_on        = 'online'
-        payload_off       = 'offline'
-        device_class      = 'connectivity'
-        icon              = 'mdi:lan-connect'
-        device            = $device
+    & $add 'binary_sensor' 'steam_agent_online' 'agent_online' ([ordered]@{
+        name         = 'Agent online'
+        state_topic  = $t.AgentStatus
+        payload_on   = 'online'
+        payload_off  = 'offline'
+        device_class = 'connectivity'
+        icon         = 'mdi:lan-connect'
+        device       = $device
     })
     return @($list.ToArray())
 }
 
 # The discovery topic of a plugin entity: Kind 'command' (button "Run <name>") or 'busy' (binary
 # sensor "Busy <name>"). The name in lower case, as the agent announces it.
-function Get-SteamEnginePluginTopic([string]$Kind, [string]$Name) {
+function Get-SteamEnginePluginTopic([string]$Kind, [string]$Name, $Names = $SteamEngineNames) {
     $n = $Name.ToLowerInvariant()
-    if ($Kind -eq 'command') { return "homeassistant/button/steam_agent_cmd_$n/config" }
-    return "homeassistant/binary_sensor/steam_agent_busy_$n/config"
+    if ($Kind -eq 'command') {
+        return 'homeassistant/button/' + (Get-SteamEngineUniqueId $Names "steam_agent_cmd_$n" "run_$n") + '/config'
+    }
+    return 'homeassistant/binary_sensor/' + (Get-SteamEngineUniqueId $Names "steam_agent_busy_$n" "busy_$n") + '/config'
 }
 
 # The discovery of the plugin entities (Topic and Config, like Get-SteamEngineDiscovery). The names
 # must be checked before (the agent takes only A-Z, a-z, 0-9 and _).
-function Get-SteamEnginePluginDiscovery($CommandNames, $BusyNames) {
-    $t = $SteamEngineTopic
-    $device = [ordered]@{ identifiers = @('steam_pc'); name = 'Steam PC'; manufacturer = 'Steam Engine' }
+function Get-SteamEnginePluginDiscovery($CommandNames, $BusyNames, $Names = $SteamEngineNames) {
+    $t = $Names.Topic
+    $device = [ordered]@{ identifiers = @($Names.DeviceId); name = $Names.DeviceName; manufacturer = 'Steam Engine' }
     $list = New-Object System.Collections.ArrayList
     foreach ($name in @($CommandNames)) {
         if (-not "$name") { continue }
         $n = "$name".ToLowerInvariant()
-        [void]$list.Add([pscustomobject]@{ Topic = (Get-SteamEnginePluginTopic 'command' $n); Config = [ordered]@{
+        [void]$list.Add([pscustomobject]@{ Topic = (Get-SteamEnginePluginTopic 'command' $n $Names); Config = [ordered]@{
                 name                  = 'Run ' + $n
-                unique_id             = 'steam_agent_cmd_' + $n
-                default_entity_id     = 'button.steam_pc_run_' + $n
+                unique_id             = Get-SteamEngineUniqueId $Names "steam_agent_cmd_$n" "run_$n"
+                default_entity_id     = 'button.' + $Names.EntityPrefix + 'run_' + $n
                 command_topic         = $t.AgentCommand
                 payload_press         = 'run:' + $n
                 availability_topic    = $t.AgentStatus
@@ -924,10 +966,10 @@ function Get-SteamEnginePluginDiscovery($CommandNames, $BusyNames) {
     foreach ($name in @($BusyNames)) {
         if (-not "$name") { continue }
         $n = "$name".ToLowerInvariant()
-        [void]$list.Add([pscustomobject]@{ Topic = (Get-SteamEnginePluginTopic 'busy' $n); Config = [ordered]@{
+        [void]$list.Add([pscustomobject]@{ Topic = (Get-SteamEnginePluginTopic 'busy' $n $Names); Config = [ordered]@{
                 name              = 'Busy ' + $n
-                unique_id         = 'steam_agent_busy_' + $n
-                default_entity_id = 'binary_sensor.steam_pc_busy_' + $n
+                unique_id         = Get-SteamEngineUniqueId $Names "steam_agent_busy_$n" "busy_$n"
+                default_entity_id = 'binary_sensor.' + $Names.EntityPrefix + 'busy_' + $n
                 state_topic       = $t.AgentState
                 value_template    = '{{ value_json.busy.' + $n + ' | default("OFF") }}'
                 payload_on        = 'ON'

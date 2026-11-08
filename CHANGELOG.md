@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.7.0 – unreleased
+
+### Changes (PC side)
+
+- Preparation for several PCs: the scripts take their MQTT topics and entity names from one place
+  (`Get-SteamEngineNames` in `mqtt_publish.ps1`); for the PC without a name, the only one so far,
+  they stay exactly the same. The uninstall clears only this PC's topics and entities.
+- The agent sends on each connect who runs as this PC (`steam/agent/info`, retained, with the
+  computer name), see PROTOCOL.md.
+
 ## 0.6.0 – 2026-11-08
 
 ### Changes (integration)

@@ -12,6 +12,7 @@ Retained topics keep their last message, so Home Assistant has the state again a
 | `steam/agent/state` | yes | agent | Steam and game state, libraries, plugin busy flags |
 | `steam/agent/status` | yes (last will) | agent | `online` / `offline` |
 | `steam/agent/telemetry` | no | agent | last input, network rate |
+| `steam/agent/info` (since 0.7) | yes | agent | who runs as this PC: `{"computer": "<computer name>", "pc_id": "", "pc_name": ""}`, sent on each connect; cleared by the uninstall. Home Assistant does not read it yet |
 | `steam/agent/command` | no | HA | commands, see below |
 | `steam/job` | final states only | `install.ps1`, `report.ps1` (`aborted`, or an end state `install.ps1` could not send) | job state |
 | `steam/library` | yes | `report.ps1` | installed games |
@@ -192,6 +193,16 @@ and always lock.
 The note is not signed: any MQTT client allowed to publish on `steam/launch_pending` can leave the
 lock out at the next automatic sign-in. With the option on, give the broker an ACL that lets only
 Home Assistant's MQTT user and the PC's user write this topic.
+
+## PC names (since 0.7, prepared)
+
+All topics and entities above belong to the PC without a name, the only one so far. The scripts take
+their names from one place (`Get-SteamEngineNames` in `mqtt_publish.ps1`), so that a later version
+can add named PCs on the same Home Assistant: topics `steam/pc/<id>/...` instead of `steam/...`,
+device `steam_pc_<id>` with the PC's name, unique IDs and entity IDs `steam_pc_<id>_<key>` (the key
+as at the end of the default entity IDs below, plugins `run_<name>` and `busy_<name>`). The ID comes
+from the name: lower case, umlauts as two letters, only `a-z` and `0-9`, at most 16 characters
+(`Kinder-PC` becomes `kinderpc`). The unnamed PC keeps all names below unchanged.
 
 ## Entities by MQTT discovery
 

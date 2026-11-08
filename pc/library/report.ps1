@@ -7,7 +7,6 @@
 # ASCII only in this file (Windows PowerShell 5.1 reads .ps1 without BOM as ANSI).
 $ErrorActionPreference = 'Stop'
 
-$mqttTopic = 'steam/library'
 $mqttClientId = ($env:COMPUTERNAME.ToLower() + '-steam-library')
 $seRoot = Join-Path $env:LOCALAPPDATA 'SteamEngine'
 $credFile = Join-Path $seRoot 'mqtt_credentials.txt'
@@ -25,6 +24,8 @@ try {
 }
 
 function Write-Log([string]$message) { Write-SteamEngineLog $logFile $message }
+
+$mqttTopic = $SteamEngineTopic.Library
 
 # One report at a time: install.ps1 runs it at the end of a job, the agent on its timer and on HA's
 # command, often in the same second. Two at once added history entries twice and shared the MQTT
@@ -134,7 +135,7 @@ try {
                     $what = "state 'aborted' sent"
                 }
                 Publish-MqttRetained -BrokerHost $mqttHost -Port $mqttPort -ClientId ($env:COMPUTERNAME.ToLower() + '-steam-job-check') `
-                    -Username $mqttCreds.Username -Password $mqttCreds.Password -Topic 'steam/job' -PayloadBytes $stateBytes -Qos 1 -Retain $true
+                    -Username $mqttCreds.Username -Password $mqttCreds.Password -Topic $SteamEngineTopic.Job -PayloadBytes $stateBytes -Qos 1 -Retain $true
                 Remove-Item -LiteralPath $finalFile -Force -ErrorAction SilentlyContinue
                 Remove-Item -LiteralPath $installLock -Force -ErrorAction SilentlyContinue
                 Write-SteamEngineLog (Join-Path $jobsDir 'install.log') "Interrupted job found (lock file without a running install.ps1) - $what."
@@ -276,7 +277,7 @@ try {
     # Compares the build IDs with the last known state and writes every change to history.jsonl
     # (one JSON line per event). The latest entries go retained to steam/history. Source: see
     # New-HistoryEntry.
-    $historyTopic  = 'steam/history'
+    $historyTopic  = $SteamEngineTopic.History
     $stateFile     = Join-Path $PSScriptRoot 'history_state.json'
     $historyFile   = Join-Path $PSScriptRoot 'history.jsonl'
     $historyShown  = 30
@@ -368,7 +369,7 @@ try {
         # already compare with the depots after the download
         $depotBytes = [System.Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $depotsByApp -Depth 4 -Compress))
         Publish-MqttRetained -BrokerHost $mqttHost -Port $mqttPort -ClientId ($mqttClientId + '-depots') `
-            -Username $mqttCreds.Username -Password $mqttCreds.Password -Topic 'steam/depots' -PayloadBytes $depotBytes -Qos 1 -Retain $true
+            -Username $mqttCreds.Username -Password $mqttCreds.Password -Topic $SteamEngineTopic.Depots -PayloadBytes $depotBytes -Qos 1 -Retain $true
         Publish-MqttRetained -BrokerHost $mqttHost -Port $mqttPort -ClientId $mqttClientId `
             -Username $mqttCreds.Username -Password $mqttCreds.Password -Topic $mqttTopic -PayloadBytes $bodyBytes -Qos 1 -Retain $true
         Write-Log "OK: $($games.Count) installed games sent over MQTT (retained, topic $mqttTopic)."

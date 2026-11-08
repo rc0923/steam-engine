@@ -457,6 +457,7 @@ function Connect-Mqtt {
     Write-MqttPacket 0x82 $sub.ToArray()
 
     Send-MqttText $statusTopic 'online' $true
+    Send-MqttText $SteamEngineTopic.AgentInfo (Get-SteamEngineAgentInfo | ConvertTo-Json -Compress) $true
 }
 
 function Send-MqttText($topic, [string]$text, [bool]$retain) {
@@ -473,9 +474,12 @@ function Send-MqttText($topic, [string]$text, [bool]$retain) {
 # config removes the entity in HA). Nothing is cleared while plugins.psd1 is not readable.
 function Send-Discovery {
     $sent = New-Object System.Collections.ArrayList
-    foreach ($d in @(Get-SteamEngineDiscovery) + @(Get-SteamEnginePluginDiscovery @($script:plugins.Commands.Keys) @($script:plugins.Busy.Keys))) {
+    foreach ($d in @(Get-SteamEngineDiscovery)) {
         Send-MqttText $d.Topic ($d.Config | ConvertTo-Json -Compress -Depth 6) $true
-        if ($d.Topic -match '/steam_agent_(cmd|busy)_') { [void]$sent.Add($d.Topic) }
+    }
+    foreach ($d in @(Get-SteamEnginePluginDiscovery @($script:plugins.Commands.Keys) @($script:plugins.Busy.Keys))) {
+        Send-MqttText $d.Topic ($d.Config | ConvertTo-Json -Compress -Depth 6) $true
+        [void]$sent.Add($d.Topic)
     }
     $announced = @()
     $text = Read-SharedTextFile $announcedFile
