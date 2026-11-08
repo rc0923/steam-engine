@@ -72,6 +72,8 @@ UNINSTALL_RESULT_TOPIC = "steam/uninstall"
 # Installed depots per game with their manifest IDs (report.ps1, retained): {"<appid>": {"<depot>": "<id>"}}.
 # Not in the library sensor, so its attributes stay small for the recorder.
 DEPOTS_TOPIC = "steam/depots"
+# The installed games (report.ps1, retained); the agent's library sensor reads it
+LIBRARY_TOPIC = "steam/library"
 # Note for the lock script on the PC (retained, QoS 1): a game start from Home Assistant woke the PC,
 # so the lock at logon is left out once. {"appid": "<appid>", "until": "<UTC ISO 8601>"}; empty clears.
 LAUNCH_PENDING_TOPIC = "steam/launch_pending"

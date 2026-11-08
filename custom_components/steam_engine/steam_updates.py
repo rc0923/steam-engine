@@ -18,6 +18,7 @@ import aiohttp
 from homeassistant.components import mqtt
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import Event, HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import (
     async_call_later,
@@ -29,7 +30,7 @@ from homeassistant.util import dt as dt_util
 
 from . import protocol
 from .agent_entities import AgentEntities, async_send_agent_command, library_games
-from .const import CONF_CHECK_EVERY_HOURS, DEPOTS_TOPIC, SECTION_STEAM
+from .const import CONF_CHECK_EVERY_HOURS, DEPOTS_TOPIC, LIBRARY_TOPIC, SECTION_STEAM
 from .parts import Part, start_task
 from .steam_events import EVENT_UPDATES_FOUND, fire, game
 from .steam_progress import SteamProgress
@@ -192,21 +193,34 @@ class SteamUpdates(Part):
 
     async def async_refresh_library(self) -> bool:
         """Ask the agent for its library now and wait up to LIBRARY_WAIT for it. False when the agent
-        is offline (nothing asked) or no fresh library came; the old one is used then."""
+        is offline (nothing asked) or no fresh library came; the old one is used then.
+
+        A library that did not change leaves the sensor's state as it is (no state change), so the
+        fresh message on its topic counts too: one sent now, not the retained one the subscription
+        gets first. The sensor subscribed long before, so it has read the message already."""
         agent = self.hass.states.get(self.agent.agent_online)
         if agent is None or agent.state != "on":
             return False
-        library_changed = asyncio.Event()
+        fresh = asyncio.Event()
 
         @callback
         def _on_library(_event: Event) -> None:
-            library_changed.set()
+            fresh.set()
 
-        unsub = async_track_state_change_event(self.hass, [self.agent.library], _on_library)
+        @callback
+        def _on_message(msg: mqtt.ReceiveMessage) -> None:
+            if not msg.retain:
+                fresh.set()
+
+        unsubs = [async_track_state_change_event(self.hass, [self.agent.library], _on_library)]
         try:
+            try:
+                unsubs.append(await mqtt.async_subscribe(self.hass, LIBRARY_TOPIC, _on_message))
+            except HomeAssistantError:
+                pass  # MQTT not set up: the state change alone (the command below fails then anyway)
             await async_send_agent_command(self.hass, "library")
             try:
-                await asyncio.wait_for(library_changed.wait(), LIBRARY_WAIT)
+                await asyncio.wait_for(fresh.wait(), LIBRARY_WAIT)
             except TimeoutError:
                 _LOGGER.info("No fresh library within %s s, checking with the old one", LIBRARY_WAIT)
                 return False
@@ -214,7 +228,8 @@ class SteamUpdates(Part):
             _LOGGER.warning("Could not ask the Steam agent for the library", exc_info=True)
             return False
         finally:
-            unsub()
+            for unsub in unsubs:
+                unsub()
         return True
 
     @callback

@@ -29,6 +29,7 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
+    async_fire_mqtt_message,
     async_fire_time_changed,
     async_mock_service,
 )
@@ -814,4 +815,28 @@ async def test_refresh_reads_the_library_first(
     assert response["skipped"] is False
     assert response["new_purchases"] == []
     assert response["owned_skipped"] is True  # no Steam key in the settings
+
+
+async def test_refresh_with_an_unchanged_library(
+    hass: HomeAssistant, setup_entry: Setup, aioclient_mock: AiohttpClientMocker, mqtt_mock: Any
+) -> None:
+    """The agent sends the same library again: the sensor does not change, the fresh message on its
+    topic ends the wait (the retained copy the subscription gets first does not)."""
+    _pc_on(hass)
+    hass.states.async_set(LIBRARY, "1", {"games": [{"appid": "10", "name": "Alpha", "buildid": "1", "size_mb": 100}]})
+    _build_answer(aioclient_mock, "10", "1")
+    await setup_entry()
+    await _settle(hass, 11)  # no depot list on the broker: the update check stops waiting for it
+
+    task = hass.async_create_background_task(
+        hass.services.async_call(DOMAIN, "refresh", {}, blocking=True, return_response=True), "refresh"
+    )
+    await _settle(hass)
+    async_fire_mqtt_message(hass, "steam/library", "{}", retain=True)
+    await _settle(hass)
+    assert not task.done()
+    async_fire_mqtt_message(hass, "steam/library", "{}")
+    response = await task
+    assert response["library_refreshed"] is True
+    assert response["games"] == []
 
