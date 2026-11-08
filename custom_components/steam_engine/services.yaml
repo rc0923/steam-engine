@@ -29,6 +29,7 @@ pc_shutdown_when_idle:
           unit_of_measurement: h
 check_updates:
 check_owned:
+refresh:
 install:
   fields:
     appid:

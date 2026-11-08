@@ -187,6 +187,15 @@ class SteamUpdates(Part):
         start_task(self.hass, self._entry, self._after_steam_activity(), "check after download")
 
     async def _after_steam_activity(self) -> None:
+        await self.async_refresh_library()
+        await self.async_check()
+
+    async def async_refresh_library(self) -> bool:
+        """Ask the agent for its library now and wait up to LIBRARY_WAIT for it. False when the agent
+        is offline (nothing asked) or no fresh library came; the old one is used then."""
+        agent = self.hass.states.get(self.agent.agent_online)
+        if agent is None or agent.state != "on":
+            return False
         library_changed = asyncio.Event()
 
         @callback
@@ -200,11 +209,13 @@ class SteamUpdates(Part):
                 await asyncio.wait_for(library_changed.wait(), LIBRARY_WAIT)
             except TimeoutError:
                 _LOGGER.info("No fresh library within %s s, checking with the old one", LIBRARY_WAIT)
+                return False
         except Exception:  # noqa: BLE001 - MQTT missing must not stop the check
             _LOGGER.warning("Could not ask the Steam agent for the library", exc_info=True)
+            return False
         finally:
             unsub()
-        await self.async_check()
+        return True
 
     @callback
     def _on_query_tick(self, _now: datetime) -> None:

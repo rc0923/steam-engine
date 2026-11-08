@@ -274,6 +274,10 @@
         }
       }
     },
+    "refresh": {
+      "name": "Sync now",
+      "description": "Asks the PC for its game library (when the agent is online), then checks for updates and new purchases. Response: library_refreshed, games (updates), skipped, new_purchases, owned_skipped."
+    },
     "check_owned": {
       "name": "Check owned games",
       "description": "Compares the owned games (Steam Web API) with the installed ones and reports new purchases. Response: games (not installed), new, skipped."

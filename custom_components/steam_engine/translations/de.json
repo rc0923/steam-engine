@@ -274,6 +274,10 @@
         }
       }
     },
+    "refresh": {
+      "name": "Jetzt abgleichen",
+      "description": "Holt die Spielebibliothek vom PC (wenn der Agent online ist) und sucht dann nach Updates und neuen Käufen. Antwort: library_refreshed, games (Updates), skipped, new_purchases, owned_skipped."
+    },
     "check_owned": {
       "name": "Gekaufte Spiele abgleichen",
       "description": "Vergleicht die gekauften Spiele (Steam-Web-API) mit den installierten und meldet Neukäufe. Antwort: games (nicht installiert), new, skipped."

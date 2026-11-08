@@ -76,6 +76,7 @@ SERVICE_INSTALL = "install"
 SERVICE_UNINSTALL = "uninstall"
 SERVICE_SET_AUTO_UPDATE = "set_auto_update"
 SERVICE_LAUNCH = "launch"
+SERVICE_REFRESH = "refresh"
 
 PC_WAKE_SCHEMA = vol.Schema(
     {
@@ -254,6 +255,25 @@ async def _check_owned(hass: HomeAssistant, entry: SteamEngineConfigEntry, call:
     return await _respond_or_start(hass, entry, call, entry.runtime_data.owned.async_check(), SERVICE_CHECK_OWNED)
 
 
+async def _refresh(hass: HomeAssistant, entry: SteamEngineConfigEntry, call: ServiceCall) -> ServiceResponse:
+    """Everything fresh: the PC's library (if the agent is online), then updates and purchases."""
+
+    async def refresh() -> dict[str, Any]:
+        data = entry.runtime_data
+        library = await data.updates.async_refresh_library()
+        updates = await data.updates.async_check()
+        owned = await data.owned.async_check()
+        return {
+            "library_refreshed": library,
+            "games": updates["games"],
+            "skipped": updates["skipped"],
+            "new_purchases": [g for g in owned["games"] if g["appid"] in owned["new"]],
+            "owned_skipped": owned["skipped"],
+        }
+
+    return await _respond_or_start(hass, entry, call, refresh(), SERVICE_REFRESH)
+
+
 async def _install(hass: HomeAssistant, entry: SteamEngineConfigEntry, call: ServiceCall) -> ServiceResponse:
     target = entry.runtime_data.jobs.async_install(parse_appids(call.data["appid"]))
     return await _respond_or_start(hass, entry, call, target, SERVICE_INSTALL)
@@ -284,6 +304,7 @@ SERVICES: tuple[tuple[str, ServiceHandler, vol.Schema], ...] = (
     (SERVICE_PC_SHUTDOWN_WHEN_IDLE, _pc_shutdown_when_idle, PC_SHUTDOWN_SCHEMA),
     (SERVICE_CHECK_UPDATES, _check_updates, NO_FIELDS_SCHEMA),
     (SERVICE_CHECK_OWNED, _check_owned, NO_FIELDS_SCHEMA),
+    (SERVICE_REFRESH, _refresh, NO_FIELDS_SCHEMA),
     (SERVICE_INSTALL, _install, INSTALL_SCHEMA),
     (SERVICE_UNINSTALL, _uninstall, ONE_APPID_SCHEMA),
     (SERVICE_LAUNCH, _launch, ONE_APPID_SCHEMA),

@@ -158,8 +158,8 @@ export const TEXTS = {
     action_update: 'Update',
     action_update_for: 'Update {name}',
     action_install_all: 'Install all',
-    action_check: 'Check for updates',
-    action_checking: 'Checking …',
+    action_check: 'Sync now',
+    action_checking: 'Syncing …',
     action_launch: 'Start',
     action_launch_for: 'Start {name}',
     action_uninstall: 'Uninstall',
@@ -202,8 +202,10 @@ export const TEXTS = {
     msg_skipped: '{name}: already running in the Steam client',
     msg_game_running: '{name}: not started, a game is running. Starts by itself when the game is closed.',
     msg_aborted: '{name}: the Steam job was interrupted. It continues by itself once the PC is on.',
-    msg_check_done: 'Update check done: {result}',
+    msg_check_done: 'Sync done: {result}',
     msg_check_skipped: 'No update check right now (one is running, or the PC has not reported its games).',
+    new_purchases_one: '{count} new purchase',
+    new_purchases_other: '{count} new purchases',
     reason_invalid_appid: 'invalid app ID',
     reason_game_running: 'a game is running',
     reason_agent_offline: 'the Steam agent on the PC cannot be reached',
@@ -351,8 +353,8 @@ export const TEXTS = {
     action_update: 'Update',
     action_update_for: '{name} aktualisieren',
     action_install_all: 'Alle installieren',
-    action_check: 'Nach Updates suchen',
-    action_checking: 'Sucht …',
+    action_check: 'Jetzt abgleichen',
+    action_checking: 'Gleicht ab …',
     action_launch: 'Starten',
     action_launch_for: '{name} starten',
     action_uninstall: 'Deinstallieren',
@@ -395,8 +397,10 @@ export const TEXTS = {
     msg_skipped: '{name}: läuft schon im Steam-Client',
     msg_game_running: '{name}: nicht gestartet, ein Spiel läuft. Startet von selbst, sobald das Spiel beendet ist.',
     msg_aborted: '{name}: Der Steam-Auftrag wurde unterbrochen. Er wird von selbst fortgesetzt, sobald der PC an ist.',
-    msg_check_done: 'Update-Suche fertig: {result}',
+    msg_check_done: 'Abgleich fertig: {result}',
     msg_check_skipped: 'Gerade keine Update-Suche (eine läuft schon, oder der PC hat seine Spiele noch nicht gemeldet).',
+    new_purchases_one: '{count} neuer Kauf',
+    new_purchases_other: '{count} neue Käufe',
     reason_invalid_appid: 'ungültige App-ID',
     reason_game_running: 'es läuft gerade ein Spiel',
     reason_agent_offline: 'der Steam-Agent auf dem PC ist nicht erreichbar',
@@ -1557,7 +1561,9 @@ export function responseMessage(lang, action, name, response) {
   if (action === 'check') {
     if (r.skipped === true) return { type: 'info', text: t(lang, 'msg_check_skipped'), track: false };
     const count = Array.isArray(r.games) ? r.games.length : 0;
-    const result = count ? tn(lang, 'updates_count', count) : t(lang, 'all_up_to_date');
+    const bought = Array.isArray(r.new_purchases) ? r.new_purchases.length : 0;
+    let result = count ? tn(lang, 'updates_count', count) : t(lang, 'all_up_to_date');
+    if (bought) result += `, ${tn(lang, 'new_purchases', bought)}`;
     return { type: 'success', text: t(lang, 'msg_check_done', { result }), track: false };
   }
   if (action === 'auto_update') {
@@ -3621,7 +3627,7 @@ function defineElements() {
           break;
         }
         case 'check':
-          this._run('check', 'check', 'check_updates', {}, []);
+          this._run('check', 'check', 'refresh', {}, []);
           break;
         case 'purchases':
           if (m) this._switchEntity('purchases:all', m.purchasesEntity, target.getAttribute('aria-checked') !== 'true', 'auto_purchases');

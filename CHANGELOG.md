@@ -18,6 +18,9 @@
   `steam_engine_updates_found`, `steam_engine_purchased`, `steam_engine_game_started` and
   `steam_engine_game_ended`, with the games as `{appid, name}` (see README, Events). They are fired
   whether pushes are set up or not.
+- *Sync now* in the card (was *Check for updates*) and the new action `steam_engine.refresh`: asks
+  the PC for its game library first (when the agent is online), then checks for updates and new
+  purchases; the card says how many of each it found.
 - The services are registered once when Home Assistant starts, so they stay available while the
   integration reloads (after a settings change); a call while it is not loaded says so instead of
   "service not found".

@@ -340,7 +340,7 @@ danger). From top to bottom:
 - **Status** (always shown): the game running on the PC with its header image and since when (a
   compact tile instead when `show_images` is off), chips for PC on or off, a download running (with
   percent), the number of updates and the free space, and the Steam job as a tile with game,
-  percent, progress bar, phase and the queue. *Check for updates* is here while the *Updates* tab is
+  percent, progress bar, phase and the queue. *Sync now* is here while the *Updates* tab is
   not shown. While automatic work waits for the active hours (see [Settings](#settings)), a calm
   row says so and when it starts, e.g. "Waiting for active hours – starts at 08:00" (with
   "tomorrow" or the date when it is not today), and names the waiting games.
@@ -359,7 +359,7 @@ danger). From top to bottom:
   state shows as small coloured tags.
   - **Space** (`free_space`): free space and use of each Steam library on the PC.
   - **Updates** (only while there are any, with their number): each game with its size and an
-    *Update* button, a mark for games with automatic updates, *Install all* and *Check for updates*.
+    *Update* button, a mark for games with automatic updates, *Install all* and *Sync now*.
   - **Installed**: all installed games sorted by name, with size, last played, a switch for
     automatic updates, *Start* and *Uninstall*. Tags show the state: running, downloading in the
     job, waiting for the active hours, queued, update available. The running game has no *Start* and *Uninstall*; a game on
@@ -393,7 +393,7 @@ With `style: library` (the default) the card looks like a game library:
   badges for the state (running, downloading, waiting for the active hours, queued, update, new
   purchase, drive missing) and a mark
   for automatic updates; games with an update have a coloured frame. *Updates* keeps *Install all*
-  and *Check for updates* above the grid, *Owned* the switch for new purchases. *History* and
+  and *Sync now* above the grid, *Owned* the switch for new purchases. *History* and
   *Space* are simple lists as in the tiles style.
 - A tap on a game opens its **sheet** from the bottom (a centred dialog on a wide screen): the
   header image, the state and size, last played and the size of a pending update, and every action
@@ -465,7 +465,7 @@ actions_when_pc_off: false
 ### Actions
 
 Every game button carries the app ID of the game in its row and calls the integration's action
-(`steam_engine.install`, `uninstall`, `launch`, `set_auto_update`, `check_updates`) for exactly that
+(`steam_engine.install`, `uninstall`, `launch`, `set_auto_update`, `refresh`) for exactly that
 game, so a list that changes in between (e.g. right after another uninstall) cannot hit the game
 next to it. A button stays locked until the action answers. In the library style the buttons are in
 the game's sheet, which keeps the app ID of the game tapped in the same way.
@@ -490,7 +490,7 @@ the game's sheet, which keeps the app ID of the game tapped in the same way.
   the PC on and then runs the action, as the actions do anyway. The card shows "Switching the PC on
   …" meanwhile, and the button stays locked until the action answers, which can take a few minutes
   while the PC starts. With `false` these buttons are hidden while the PC is off; the lists, the auto-update
-  switches, *Install new purchases automatically* and *Check for updates* stay.
+  switches, *Install new purchases automatically* and *Sync now* stay.
 
 ### PC buttons
 
@@ -657,6 +657,7 @@ views:
 | `steam_engine.uninstall` | Uninstall a game (`appid`, one) |
 | `steam_engine.check_updates` | Check for updates now |
 | `steam_engine.check_owned` | Check for new purchases now |
+| `steam_engine.refresh` | Sync now: ask the PC for its game library (when the agent is online, up to 1 min), then check for updates and new purchases (the card's *Sync now*) |
 | `steam_engine.set_auto_update` | Switch automatic updates for one game on or off (`appid`, `enabled`; without `enabled` it toggles) |
 | `steam_engine.launch` | Start an installed game on the PC (`appid`), waking it first; Steam starts first if it does not run. Not while a game runs. A locked screen stays locked, the game runs behind it (e.g. for Steam Remote Play); with *Start games without the lock* a PC woken for the start is not locked (see [Settings](#settings)) |
 | `steam_engine.pc_wake` | Wake the PC and wait until it is ready (for your own automations) |

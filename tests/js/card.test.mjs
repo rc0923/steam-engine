@@ -617,8 +617,12 @@ test('answers of the actions become messages with the game name', () => {
   assert.equal(pending.track, true);
   assert.equal(card.responseMessage('en', 'auto_update', 'Raft', { appid: '1', auto_update: true }), null);
   assert.equal(card.responseMessage('en', 'auto_update', 'Raft', { appid: 'x', auto_update: null, reason: 'invalid_appid' }).type, 'error');
-  assert.equal(card.responseMessage('en', 'check', '', { games: [{}, {}], skipped: false }).text, 'Update check done: 2 updates');
-  assert.equal(card.responseMessage('de', 'check', '', { games: [], skipped: false }).text, 'Update-Suche fertig: alles aktuell');
+  assert.equal(card.responseMessage('en', 'check', '', { games: [{}, {}], skipped: false }).text, 'Sync done: 2 updates');
+  assert.equal(card.responseMessage('de', 'check', '', { games: [], skipped: false }).text, 'Abgleich fertig: alles aktuell');
+  assert.equal(
+    card.responseMessage('de', 'check', '', { games: [{}], skipped: false, new_purchases: [{ appid: '1', name: 'A' }] }).text,
+    'Abgleich fertig: 1 Update, 1 neuer Kauf',
+  );
   assert.equal(card.responseMessage('en', 'check', '', { games: [], skipped: true }).type, 'info');
 });
 

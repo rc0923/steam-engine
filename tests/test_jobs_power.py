@@ -785,3 +785,32 @@ async def test_update_push_says_when_automatic_updates_start(
     assert len(updates) == 1
     start = dt_util.as_local(entry.runtime_data.jobs.hours.next_start).strftime("%H:%M")
     assert updates[0].data["message"] == f"Beta · 1 runs automatically at {start}"
+
+
+async def test_refresh_reads_the_library_first(
+    hass: HomeAssistant, setup_entry: Setup, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """Sync now (refresh): asks the agent for its library, waits for it, then checks with it."""
+    _pc_on(hass)
+    alpha = {"appid": "10", "name": "Alpha", "buildid": "1", "size_mb": 100}
+    hass.states.async_set(LIBRARY, "1", {"games": [alpha]})
+    _build_answer(aioclient_mock, "10", "2")
+    await setup_entry()
+    publishes = async_mock_service(hass, "mqtt", "publish")
+
+    task = hass.async_create_task(
+        hass.services.async_call(DOMAIN, "refresh", {}, blocking=True, return_response=True)
+    )
+    await _settle(hass)
+    assert [c.data["payload"] for c in publishes] == ["library"]
+    assert not task.done()
+
+    # The agent answers: Alpha is already at the new build (Steam updated it by itself)
+    hass.states.async_set(LIBRARY, "1", {"games": [{**alpha, "buildid": "2"}]})
+    response = await task
+    assert response["library_refreshed"] is True
+    assert response["games"] == []
+    assert response["skipped"] is False
+    assert response["new_purchases"] == []
+    assert response["owned_skipped"] is True  # no Steam key in the settings
+
