@@ -9,6 +9,8 @@
     steam_engine_game_started  appid, name
     steam_engine_game_ended    appid, name, minutes
 
+Every event also has "pc": the PC's name ("" for the PC without a name).
+
 Every game is {appid, name}. Here: the job end (only one that came from the PC just now, not one read
 again after a restart or an MQTT reconnect) and the games that start and end; the update check
 (steam_updates.py), the owned games (steam_owned.py) and the uninstall result (steam_notify.py) fire
@@ -29,6 +31,7 @@ from . import protocol
 from .agent_entities import library_games
 from .const import ENTITY_CURRENT_GAME
 from .parts import Part
+from .pc import UNNAMED, PcNames
 from .texts import Texts
 
 if TYPE_CHECKING:  # these import fire() from here
@@ -46,8 +49,9 @@ EVENT_GAME_ENDED = "steam_engine_game_ended"
 
 
 @callback
-def fire(hass: HomeAssistant, event_type: str, data: dict[str, Any]) -> None:
-    hass.bus.async_fire(event_type, data)
+def fire(hass: HomeAssistant, event_type: str, data: dict[str, Any], names: PcNames = UNNAMED) -> None:
+    """Fire an event with the PC it is about ("pc": its name, "" for the PC without a name)."""
+    hass.bus.async_fire(event_type, {**data, "pc": names.pc_name})
 
 
 def game(appid: Any, name: Any) -> dict[str, str]:
@@ -70,10 +74,11 @@ class SteamEvents(Part):
         progress: SteamProgress,
         jobs: SteamJobs,
         owned: SteamOwned,
-        current_game: str = ENTITY_CURRENT_GAME,
+        names: PcNames = UNNAMED,
     ) -> None:
         super().__init__(hass)
-        self.current_game = current_game  # the sensor "Current game" of this PC
+        self.names = names
+        self.current_game = names.own(ENTITY_CURRENT_GAME)  # the sensor "Current game" of this PC
         self.agent = agent
         self.progress = progress
         self.jobs = jobs
@@ -111,7 +116,7 @@ class SteamEvents(Part):
             self._done(state, new.attributes)
         elif state == protocol.ABORTED:
             open_ids = list(dict.fromkeys(self.jobs.job + self.jobs.queue))
-            fire(self.hass, EVENT_JOB_DONE, {**self._empty(), "result": state, "open": self._games(open_ids)})
+            fire(self.hass, EVENT_JOB_DONE, {**self._empty(), "result": state, "open": self._games(open_ids)}, self.names)
 
     @staticmethod
     def _empty() -> dict[str, Any]:
@@ -144,7 +149,7 @@ class SteamEvents(Part):
             "in_client": self._games(attrs.get("skipped")),
             "game_running": self._games(attrs.get("game_running")),
         }
-        fire(self.hass, EVENT_JOB_DONE, data)
+        fire(self.hass, EVENT_JOB_DONE, data, self.names)
 
     # --- game -------------------------------------------------------------------------------
 
@@ -164,9 +169,10 @@ class SteamEvents(Part):
                 self.hass,
                 EVENT_GAME_ENDED,
                 {**game(old_id, old.state), "minutes": _minutes(old.attributes.get("started"))},
+                self.names,
             )
         if new_id:
-            fire(self.hass, EVENT_GAME_STARTED, game(new_id, new.state))
+            fire(self.hass, EVENT_GAME_STARTED, game(new_id, new.state), self.names)
 
 
 def _minutes(started: Any) -> int | None:

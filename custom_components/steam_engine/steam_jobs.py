@@ -619,7 +619,9 @@ class SteamJobs(Part):
     # --- automatic updates -----------------------------------------------------------------
 
     @callback
-    def _on_check_done(self, _event: Event) -> None:
+    def _on_check_done(self, event: Event) -> None:
+        if event.data.get("pc", "") != self.names.pc_name:
+            return  # another PC's check
         start_task(self.hass, self._entry, self.async_auto_update(), "auto update")
 
     def auto_given_up(self) -> set[str]:

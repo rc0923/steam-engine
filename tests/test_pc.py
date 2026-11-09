@@ -205,3 +205,9 @@ async def test_pc_name_in_titles_only_with_several_pcs(hass: HomeAssistant) -> N
     assert pushes[-2].data["title"] == "Kinder-PC: Steam: 2 updates"
     assert pushes[-1].data["title"] == "Steam: 2 updates"
 
+
+def test_buttons_of_another_pc_keep_their_mark() -> None:
+    push = {"title": "t", "data": {"actions": [{"action": "STEAM_ENGINE_INSTALL_PURCHASES_50@office", "title": "x"}]}}
+    out = for_pc(push, pc_names("Kinder-PC"))
+    assert out["data"]["actions"][0]["action"] == "STEAM_ENGINE_INSTALL_PURCHASES_50@office"
+

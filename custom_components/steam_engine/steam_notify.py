@@ -457,6 +457,7 @@ class SteamNotify(Part):
                 "reason": None if ok else data.get("reason"),
                 "free_gb": data.get("free_gb"),
             },
+            self.names,
         )
         if ok:
             message = self.tx("uninstalled_message", name=name)
@@ -587,7 +588,9 @@ class SteamNotify(Part):
     # --- new updates -----------------------------------------------------------------------
 
     @callback
-    def _on_check_done(self, _event: Event) -> None:
+    def _on_check_done(self, event: Event) -> None:
+        if event.data.get("pc", "") != self.names.pc_name:
+            return  # another PC's check
         if self._reporting_updates:
             return  # one report at a time; a check that ends meanwhile is left to the next one
         start_task(self.hass, self._entry, self._report_updates(), "report updates")

@@ -14,13 +14,14 @@ from typing import Any
 
 import aiohttp
 
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import Event, HomeAssistant, State, callback
 from homeassistant.helpers.event import async_track_state_change_event, async_track_time_change
 
 from .agent_entities import AgentEntities, library_games
 from .const import (
+    DOMAIN,
     CONF_API_KEY,
     CONF_NOTIFY_SERVICE,
     CONF_STEAM_ID,
@@ -39,6 +40,9 @@ from .steam_jobs import SteamJobs
 from .texts import Texts
 
 _LOGGER = logging.getLogger(__name__)
+
+# Button of the purchase push on several PCs: install these games on this PC ("-" between the app IDs)
+ACTION_INSTALL_PURCHASES = "STEAM_ENGINE_INSTALL_PURCHASES_"
 
 REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=30)
 
@@ -87,6 +91,7 @@ class SteamOwned(Part):
 
     @callback
     def async_start(self) -> None:
+        self._unsubs.append(self.hass.bus.async_listen("mobile_app_notification_action", self._on_push_action))
         if not self.api_key or not self.steam_id:
             # Optional: without key and Steam ID nothing to check (a change of the settings reloads)
             set_issue(self.hass, ISSUE_API_KEY, False, names=self.names)
@@ -169,7 +174,9 @@ class SteamOwned(Part):
         self.missing, self.owned, self.new, self.with_free = missing, owned, new, True
         self._notify_listeners()
         _LOGGER.info("Owned games: %s, not installed %s, new %s", len(owned), len(missing), new)
-        if new:
+        if new and not self._is_main():
+            _LOGGER.debug("New purchases %s: reported by the main PC of this Steam account", new)
+        elif new:
             auto = self.hass.states.get(self.own.auto_install_purchases)
             fire(
                 self.hass,
@@ -178,6 +185,7 @@ class SteamOwned(Part):
                     "games": [game(g["appid"], g["name"]) for g in missing if g["appid"] in new],
                     "auto_install": auto is not None and auto.state == "on",
                 },
+                self.names,
             )
             await self._report_purchases(new)
         return {"games": missing, "new": new, "skipped": False}
@@ -207,6 +215,55 @@ class SteamOwned(Part):
                 set_issue(self.hass, ISSUE_PRIVATE, True, names=self.names)
         games = answer.get("games") if answer is not None else None
         return games if isinstance(games, list) else None
+
+    # --- one Steam account on several PCs ---------------------------------------------------
+
+    def _sharing(self) -> list[tuple[ConfigEntry, PcNames, AgentEntities]]:
+        """The PCs with this Steam account, this one too, in the order they were set up."""
+        found = []
+        for entry in self.hass.config_entries.async_entries(DOMAIN):
+            if entry.entry_id == self._entry.entry_id:
+                found.append((entry, self.names, self.agent))
+                continue
+            data = getattr(entry, "runtime_data", None)
+            if data is not None and entry.state is ConfigEntryState.LOADED and data.owned.steam_id == self.steam_id:
+                found.append((entry, data.names, data.agent))
+        return found
+
+    def _is_main(self) -> bool:
+        """New purchases of a Steam account on several PCs are reported (and installed by
+        themselves) by one of them only: the PC without a name, else the first one set up."""
+        sharing = self._sharing()
+        main = next((e for e, n, _ in sharing if not n.named), sharing[0][0])
+        return main.entry_id == self._entry.entry_id
+
+    def _install_buttons(self, new: list[str]) -> list[dict[str, str]]:
+        """With several PCs on this account: a button per PC that lacks a new game (at most 3)."""
+        sharing = self._sharing()
+        if len(sharing) < 2:
+            return []
+        buttons = []
+        for _entry, names, agent in sharing:
+            installed = {str(g.get("appid")) for g in library_games(self.hass, agent) or []}
+            missing = [a for a in new if a not in installed]
+            if missing:
+                buttons.append(
+                    {
+                        "action": names.action(ACTION_INSTALL_PURCHASES + "-".join(missing)),
+                        "title": self.tx("purchase_install_on", pc=names.pc_name or "Steam PC"),
+                    }
+                )
+        return buttons[:3]
+
+    @callback
+    def _on_push_action(self, event: Event) -> None:
+        """"Install on <PC>" of the purchase push: only the PC the button is for installs."""
+        action = self.names.action_of(str(event.data.get("action") or ""))
+        if action is None or not action.startswith(ACTION_INSTALL_PURCHASES):
+            return
+        appids = [a for a in action.removeprefix(ACTION_INSTALL_PURCHASES).split("-") if a.isdigit()]
+        if appids:
+            start_task(self.hass, self._entry, self.jobs.async_install(appids), "install purchases from push")
 
     async def _report_purchases(self, new: list[str]) -> None:
         """New purchases that are not installed. With the switch on, they are installed at once, or
@@ -240,6 +297,7 @@ class SteamOwned(Part):
                     "tag": TAG_PURCHASE,
                     "channel": self.tx("channel_steam"),
                     "notification_icon": icon,
+                    **({"actions": buttons} if (buttons := self._install_buttons(new)) else {}),
                 },
             },
             self.names,

@@ -255,7 +255,7 @@ class SteamUpdates(Part):
                 self._again = False
                 result = await self._check()
         if not result["skipped"]:
-            self.hass.bus.async_fire(EVENT_CHECK_DONE)
+            self.hass.bus.async_fire(EVENT_CHECK_DONE, {"pc": self.names.pc_name})
         return result
 
     async def _check(self) -> dict[str, Any]:
@@ -280,7 +280,7 @@ class SteamUpdates(Part):
         self._notify_listeners()
         found = [game(g.get("appid"), g.get("name")) for g in outdated if str(g.get("appid")) not in before]
         if found:
-            fire(self.hass, EVENT_UPDATES_FOUND, {"games": found, "total": len(outdated)})
+            fire(self.hass, EVENT_UPDATES_FOUND, {"games": found, "total": len(outdated)}, self.names)
         return {"games": outdated, "skipped": False}
 
     async def _check_games(self, library: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, str]]:

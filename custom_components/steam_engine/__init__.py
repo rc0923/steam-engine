@@ -44,7 +44,7 @@ from .agent_entities import (
     async_reload_when_agent_appears,
     resolve_agent_entities,
 )
-from .const import CONF_REACHABLE_ENTITY, DOMAIN, ENTITY_CURRENT_GAME, SECTION_PC, STORAGE_VERSION, merged_options
+from .const import CONF_REACHABLE_ENTITY, DOMAIN, SECTION_PC, STORAGE_VERSION, merged_options
 from .device import steam_engine_device
 from .game_choice import GameChoice
 from .issues import SteamEngineIssues, delete_all
@@ -164,7 +164,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: SteamEngineConfigEntry) 
     images = SteamImages(hass, entry, agent, updates, owned, names)
     await images.async_load()
     notify = SteamNotify(hass, entry, options, presence, progress, jobs, updates, owned, agent, names)
-    events = SteamEvents(hass, agent, progress, jobs, owned, names.own(ENTITY_CURRENT_GAME))
+    events = SteamEvents(hass, agent, progress, jobs, owned, names)
     choice = GameChoice(hass)
     entry.runtime_data = SteamEngineData(
         agent,

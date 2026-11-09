@@ -16,6 +16,10 @@
   MQTT topics, agent entities, job lists and image cache; the dashboard card's WebSocket commands
   take `pc` like the actions. The PC's name shows in push titles only while there is more than
   one PC.
+- One Steam account on several PCs: a new purchase is reported once, by the PC without a name (else
+  the first one set up), with a button per PC that lacks the game ("Install on <PC>"); only that
+  PC installs new purchases by itself. Every event has `pc` (the PC's name, empty for the PC
+  without a name).
 - Per PC (prepared, for named PCs only): pushes carry the PC's name in the title, a tag and button
   actions of their own (a button acts only on its PC), hints under Repairs, the job lists in
   `.storage` and the label "PC busy" are kept apart. The PC without a name keeps all of them as they

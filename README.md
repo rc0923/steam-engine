@@ -684,7 +684,8 @@ name; with only one PC you never need it.
 ## Events
 
 For automations of your own (trigger *Event*, or *Manual event* in the editor), fired whether
-pushes are set up or not. Every game is `{appid, name}`.
+pushes are set up or not. Every game is `{appid, name}`, and every event has `pc`: the PC's name
+(empty for the PC without a name).
 
 | Event | Data |
 |---|---|

@@ -16,10 +16,13 @@ from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
     async_fire_time_changed,
+    async_mock_service,
     mock_restore_cache,
 )
+from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
 
 from custom_components.steam_engine import const
+from custom_components.steam_engine.steam_api import OWNED_URL
 from custom_components.steam_engine.const import (
     DOMAIN,
     ENTITY_AUTO_UPDATE_PICKED,
@@ -282,5 +285,57 @@ async def test_two_pcs(hass: HomeAssistant, entry: MockConfigEntry) -> None:
     assert entry.runtime_data.jobs.auto_update == ["10"]
 
     assert await hass.config_entries.async_unload(kids.entry_id)
+    await hass.async_block_till_done()
+
+
+async def test_one_steam_account_on_two_pcs(hass: HomeAssistant, aioclient_mock: AiohttpClientMocker) -> None:
+    """A new purchase on an account two PCs share: one push (from the PC without a name) with a
+    button per PC that lacks the game; the Kinder-PC's button installs on the Kinder-PC only."""
+    pushes = async_mock_service(hass, "notify", "phone")
+    publishes = async_mock_service(hass, "mqtt", "publish")
+    owned = lambda *ids: {"response": {"game_count": len(ids), "games": [{"appid": int(i), "name": f"Game {i}"} for i in ids]}}  # noqa: E731
+    aioclient_mock.get(OWNED_URL, json=owned("10"))
+    hass.states.async_set(LIBRARY, str(len(GAMES)), {"games": GAMES})
+    hass.states.async_set("sensor.steam_pc_kinderpc_library", "0", {"games": []})
+    hass.states.async_set("binary_sensor.steam_pc_kinderpc_agent_online", "on")
+    hass.states.async_set("binary_sensor.steam_pc_kinderpc_game_running", "off", {"appid": 0})
+    options = merged_options(
+        {
+            const.SECTION_NOTIFY: {const.CONF_NOTIFY_SERVICE: "phone"},
+            const.SECTION_STEAM: {const.CONF_API_KEY: "KEY", const.CONF_STEAM_ID: "76561198000000001"},
+        }
+    )
+    first = MockConfigEntry(domain=DOMAIN, data={}, options=options)
+    kids = MockConfigEntry(domain=DOMAIN, data={"pc_name": "Kinder-PC"}, options=options, unique_id="kinderpc")
+    for item in (first, kids):
+        item.add_to_hass(hass)
+        assert await hass.config_entries.async_setup(item.entry_id)
+        await hass.async_block_till_done()
+
+    # Game 50 bought: both PCs find it, only the PC without a name reports it
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(OWNED_URL, json=owned("10", "50"))
+    await hass.services.async_call(DOMAIN, "check_owned", {"pc": "Kinder-PC"}, blocking=True, return_response=True)
+    await hass.services.async_call(DOMAIN, "check_owned", {}, blocking=True, return_response=True)
+    await hass.async_block_till_done()
+    purchases = [c for c in pushes if c.data.get("data", {}).get("tag", "").startswith("steam_engine_new_purchase")]
+    assert len(purchases) == 1
+    push = purchases[0].data
+    assert push["data"]["tag"] == "steam_engine_new_purchase"
+    assert push["data"]["actions"] == [
+        {"action": "STEAM_ENGINE_INSTALL_PURCHASES_50", "title": "Install on Steam PC"},
+        {"action": "STEAM_ENGINE_INSTALL_PURCHASES_50@kinderpc", "title": "Install on Kinder-PC"},
+    ]
+    assert first.runtime_data.owned.new == ["50"]
+    assert kids.runtime_data.owned.new == ["50"]
+
+    # The Kinder-PC's button: its agent gets the job, not the other PC's
+    hass.bus.async_fire("mobile_app_notification_action", {"action": "STEAM_ENGINE_INSTALL_PURCHASES_50@kinderpc"})
+    await hass.async_block_till_done()
+    installs = [c.data for c in publishes if str(c.data.get("payload", "")).startswith("install:")]
+    assert installs == [{"topic": "steam/pc/kinderpc/agent/command", "payload": "install:50,"}]
+
+    for item in (kids, first):
+        assert await hass.config_entries.async_unload(item.entry_id)
     await hass.async_block_till_done()
 

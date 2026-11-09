@@ -45,7 +45,8 @@ def _without_empty_links(data: dict[str, Any]) -> dict[str, Any]:
 
 def for_pc(data: dict[str, Any], names: PcNames, show_name: bool = True) -> dict[str, Any]:
     """A push of a named PC: its own tag (so it does not replace the other PCs' pushes), its
-    buttons marked as its own (@<id>, see PcNames.action_of) and, with show_name, its name before
+    buttons marked as its own (@<id>, see PcNames.action_of; a button already marked for another PC
+    stays so) and, with show_name, its name before
     the title. The unnamed PC's pushes stay as they are."""
     if not names.named:
         return data
@@ -59,7 +60,7 @@ def for_pc(data: dict[str, Any], names: PcNames, show_name: bool = True) -> dict
             extra["tag"] = names.tag(str(extra["tag"]))
         if "actions" in extra:
             extra["actions"] = [
-                a if a.get("action") == "URI" else {**a, "action": names.action(str(a.get("action")))}
+                a if a.get("action") == "URI" or "@" in str(a.get("action")) else {**a, "action": names.action(str(a.get("action")))}
                 for a in extra["actions"]
             ]
         data["data"] = extra

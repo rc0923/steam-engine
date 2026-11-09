@@ -137,6 +137,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "purchase_auto_deferred": "{names} will be installed automatically at {time}, when the active hours "
         "begin. The PC is switched on for it if needed.",
         "purchase_manual": "{names} — not installed yet.",
+        "purchase_install_on": "Install on {pc}",
     },
     "de": {
         "channel_pc": "PC",
@@ -260,6 +261,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "purchase_auto_deferred": "{names} wird um {time} automatisch installiert, wenn die Aktivitätszeit "
         "beginnt. Der PC wird dafür bei Bedarf eingeschaltet.",
         "purchase_manual": "{names} — noch nicht installiert.",
+        "purchase_install_on": "Auf {pc} installieren",
     },
 }
 
