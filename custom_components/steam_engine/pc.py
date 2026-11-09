@@ -191,6 +191,10 @@ def pc_names(pc_name: str = "") -> PcNames:
 
 # The unnamed PC, the only one so far
 UNNAMED = pc_names()
+# Its name where one is shown (its device is "Steam PC"; the actions take it as "pc" too)
+UNNAMED_PC = "Steam PC"
+# The unique ID of its config entry when it was found by MQTT discovery
+UNNAMED_UNIQUE_ID = "steampc"
 
 
 def entry_pc_names(data: dict) -> PcNames:

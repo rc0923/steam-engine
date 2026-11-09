@@ -174,9 +174,10 @@ PC up as above; it needs no name. For every further PC:
 
 1. On that PC, run `Install.cmd` and give it a name when the setup asks (e.g. `Kids PC`). The setup
    checks that no other computer uses that name.
-2. In Home Assistant, add the integration again: *Settings → Devices & services → Add integration →
-   Steam Engine*. It asks for the PC's name (the same as on the PC), then for its settings, filled in
-   with those of the first PC. Set *Turn on with* to what wakes this PC.
+2. In Home Assistant, the PC shows as found under *Settings → Devices & services* once its agent
+   runs: *Add*, then its settings follow, filled in with those of the first PC. Set *Turn on with*
+   to what wakes this PC. (Or add the integration again by hand: it asks for the PC's name, the same
+   as on the PC.)
 
 Each PC gets a device "Steam Engine <name>" with entities of its own (`switch.steam_engine_<id>_pc`,
 ...; the ID is the name in lower case, letters and digits only). The actions take an optional field

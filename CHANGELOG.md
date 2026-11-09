@@ -22,6 +22,8 @@
   without a name).
 - Dashboard card: one card per PC, option `pc` (the card editor offers it once there is more
   than one PC). New WebSocket command `steam_engine/pcs`.
+- A PC whose agent runs but that is not set up yet shows as found under *Devices & services*
+  (MQTT discovery of `agent/info`), the first PC as well as further ones.
 - Per PC (prepared, for named PCs only): pushes carry the PC's name in the title, a tag and button
   actions of their own (a button acts only on its PC), hints under Repairs, the job lists in
   `.storage` and the label "PC busy" are kept apart. The PC without a name keeps all of them as they

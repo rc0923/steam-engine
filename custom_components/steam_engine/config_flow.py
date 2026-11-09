@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import voluptuous as vol
@@ -9,6 +10,7 @@ import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlow
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.data_entry_flow import section
+from homeassistant.helpers.service_info.mqtt import MqttServiceInfo
 from homeassistant.helpers.selector import (
     BooleanSelector,
     EntitySelector,
@@ -60,7 +62,7 @@ from .const import (
     WAKE_ACTIONS,
     merged_options,
 )
-from .pc import CONF_PC_NAME, entry_pc_names, matches, pc_id_of
+from .pc import CONF_PC_NAME, UNNAMED_PC, UNNAMED_UNIQUE_ID, entry_pc_names, matches, pc_id_of, pc_names
 from .steam_account import async_check_account
 
 
@@ -259,6 +261,44 @@ class SteamEngineConfigFlow(ConfigFlow, domain=DOMAIN):
 
     def __init__(self) -> None:
         self._pc_name = ""
+        self._computer = ""
+
+    async def async_step_mqtt(self, discovery_info: MqttServiceInfo) -> ConfigFlowResult:
+        """A PC's agent reported itself (retained steam/agent/info, steam/pc/<id>/agent/info for a
+        named PC): Home Assistant shows it as found until it is set up or ignored."""
+        try:
+            info = json.loads(discovery_info.payload or "")
+        except ValueError:
+            info = None
+        if not isinstance(info, dict):
+            return self.async_abort(reason="not_supported")  # cleared by the uninstall
+        name = str(info.get("pc_name") or "").strip()
+        try:
+            pc_id = pc_id_of(name)
+        except ValueError:
+            return self.async_abort(reason="not_supported")
+        if discovery_info.topic != pc_names(name).topic("agent/info"):
+            return self.async_abort(reason="not_supported")
+        await self.async_set_unique_id(pc_id or UNNAMED_UNIQUE_ID)
+        self._abort_if_unique_id_configured()
+        entries = self._async_current_entries()
+        if any(entry_pc_names(e.data).pc_id == pc_id for e in entries):
+            return self.async_abort(reason="already_configured")  # e.g. a first PC set up by hand
+        self._pc_name = name
+        self._computer = str(info.get("computer") or "")
+        self.context["title_placeholders"] = {"name": name or UNNAMED_PC}
+        return await self.async_step_found()
+
+    async def async_step_found(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Confirm the found PC, then its settings."""
+        if user_input is not None:
+            if not self._async_current_entries() and not self._pc_name:
+                return await self.async_step_user()
+            return await self.async_step_settings()
+        return self.async_show_form(
+            step_id="found",
+            description_placeholders={"pc": self._pc_name or UNNAMED_PC, "computer": self._computer or "?"},
+        )
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         if self._async_current_entries():
@@ -267,6 +307,8 @@ class SteamEngineConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             options, errors = await _checked(self.hass, user_input, merged_options(DEFAULT_OPTIONS))
             if not errors:
+                # the first PC is the one without a name: a found one (MQTT) is then set up already
+                await self.async_set_unique_id(UNNAMED_UNIQUE_ID, raise_on_progress=False)
                 return self.async_create_entry(title="Steam Engine", data={}, options=options)
         return self.async_show_form(step_id="user", data_schema=_schema(self.hass, options), errors=errors)
 
@@ -294,15 +336,15 @@ class SteamEngineConfigFlow(ConfigFlow, domain=DOMAIN):
         )
 
     async def async_step_settings(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """The settings of a further PC, filled in with those of the first one."""
-        first = self._async_current_entries()[0]
-        before = merged_options(dict(first.options))
+        """The settings of a further PC, filled in with those of the first one (if there is one)."""
+        entries = self._async_current_entries()
+        before = merged_options(dict(entries[0].options) if entries else DEFAULT_OPTIONS)
         options, errors = before, {}
         if user_input is not None:
             options, errors = await _checked(self.hass, user_input, before)
             if not errors:
                 return self.async_create_entry(
-                    title=f"Steam Engine {self._pc_name}", data={CONF_PC_NAME: self._pc_name}, options=options
+                    title=f"Steam Engine {self._pc_name}".strip(), data={CONF_PC_NAME: self._pc_name}, options=options
                 )
         return self.async_show_form(
             step_id="settings",

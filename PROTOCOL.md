@@ -12,7 +12,7 @@ Retained topics keep their last message, so Home Assistant has the state again a
 | `steam/agent/state` | yes | agent | Steam and game state, libraries, plugin busy flags |
 | `steam/agent/status` | yes (last will) | agent | `online` / `offline` |
 | `steam/agent/telemetry` | no | agent | last input, network rate |
-| `steam/agent/info` (since 0.7) | yes | agent | who runs as this PC: `{"computer": "<computer name>", "pc_id": "", "pc_name": ""}`, sent on each connect; cleared by the uninstall. Home Assistant does not read it yet |
+| `steam/agent/info` (since 0.7) | yes | agent | who runs as this PC: `{"computer": "<computer name>", "pc_id": "", "pc_name": ""}`, sent on each connect; cleared by the uninstall. Home Assistant shows a PC that is not set up yet as found (MQTT discovery) |
 | `steam/agent/command` | no | HA | commands, see below |
 | `steam/job` | final states only | `install.ps1`, `report.ps1` (`aborted`, or an end state `install.ps1` could not send) | job state |
 | `steam/library` | yes | `report.ps1` | installed games |

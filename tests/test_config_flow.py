@@ -5,9 +5,10 @@ from __future__ import annotations
 from typing import Any
 from unittest.mock import patch
 
-from homeassistant.config_entries import SOURCE_USER
+from homeassistant.config_entries import SOURCE_MQTT, SOURCE_USER
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers.service_info.mqtt import MqttServiceInfo
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
 
@@ -212,3 +213,75 @@ async def test_second_pc_asks_its_name(hass: HomeAssistant, aioclient_mock: Aioh
     result = await hass.config_entries.flow.async_configure(result["flow_id"], {"pc_name": "kinder pc"})
     assert result["errors"] == {"base": "pc_exists"}
 
+
+
+def _info(topic: str, payload: str) -> MqttServiceInfo:
+    return MqttServiceInfo(topic=topic, payload=payload, qos=0, retain=True, subscribed_topic=topic, timestamp=0)
+
+
+async def test_found_pc(hass: HomeAssistant, aioclient_mock: AiohttpClientMocker) -> None:
+    """A named PC's agent/info shows the PC as found; confirmed, its settings follow (the first
+    PC's), the entry gets the PC's name. The PC without a name is set up already: no flow."""
+    first_options = merged_options({SECTION_NOTIFY: {CONF_NOTIFY_SERVICE: "mobile_app_phone"}})
+    MockConfigEntry(domain=DOMAIN, data={}, options=first_options).add_to_hass(hass)
+
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_MQTT}, data=_info("steam/agent/info", '{"computer": "A", "pc_id": "", "pc_name": ""}')
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "already_configured"
+
+    payload = '{"computer": "KIDS-1", "pc_id": "kinderpc", "pc_name": "Kinder-PC"}'
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_MQTT}, data=_info("steam/pc/kinderpc/agent/info", payload)
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "found"
+    assert result["description_placeholders"] == {"pc": "Kinder-PC", "computer": "KIDS-1"}
+    flow_id = result["flow_id"]
+    result = await hass.config_entries.flow.async_configure(flow_id, {})
+    assert result["step_id"] == "settings"
+    with patch("custom_components.steam_engine.async_setup_entry", return_value=True):
+        result = await hass.config_entries.flow.async_configure(flow_id, _form_input(options=first_options))
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["title"] == "Steam Engine Kinder-PC"
+    assert result["data"] == {"pc_name": "Kinder-PC"}
+    assert result["options"][SECTION_NOTIFY][CONF_NOTIFY_SERVICE] == "mobile_app_phone"
+    assert result["result"].unique_id == "kinderpc"
+    assert aioclient_mock.call_count == 0
+
+    # Found again (each connect of its agent): set up already
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_MQTT}, data=_info("steam/pc/kinderpc/agent/info", payload)
+    )
+    assert result["reason"] == "already_configured"
+
+
+async def test_found_pc_refused(hass: HomeAssistant) -> None:
+    """No flow for a cleared agent/info (uninstall), another payload, or a name not matching its topic."""
+    for topic, payload in (
+        ("steam/pc/kinderpc/agent/info", ""),
+        ("steam/pc/kinderpc/agent/info", "online"),
+        ("steam/pc/kinderpc/agent/info", '{"pc_name": "Büro"}'),
+        ("steam/pc/kinderpc/agent/info", '{"pc_name": "!!!"}'),
+    ):
+        result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_MQTT}, data=_info(topic, payload))
+        assert result["type"] is FlowResultType.ABORT
+        assert result["reason"] == "not_supported"
+
+
+async def test_found_first_pc(hass: HomeAssistant) -> None:
+    """With nothing set up, the PC without a name is found: confirmed, the full settings follow."""
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_MQTT}, data=_info("steam/agent/info", '{"computer": "PC", "pc_id": "", "pc_name": ""}')
+    )
+    assert result["step_id"] == "found"
+    assert result["description_placeholders"] == {"pc": "Steam PC", "computer": "PC"}
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+    assert result["step_id"] == "user"
+    with patch("custom_components.steam_engine.async_setup_entry", return_value=True):
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], _form_input())
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["title"] == "Steam Engine"
+    assert result["data"] == {}
+    assert result["result"].unique_id == "steampc"

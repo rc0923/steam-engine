@@ -205,6 +205,10 @@
             }
           }
         }
+      },
+      "found": {
+        "title": "Found PC",
+        "description": "The Steam Engine agent of the PC \"{pc}\" (computer {computer}) reports to Home Assistant. Set it up? Its settings come next."
       }
     },
     "error": {
@@ -218,8 +222,11 @@
       "pc_exists": "Steam Engine is set up for this PC already."
     },
     "abort": {
-      "already_configured": "Steam Engine is set up for this PC already."
-    }
+      "already_configured": "Steam Engine is set up for this PC already.",
+      "not_supported": "This message is not from a Steam Engine agent.",
+      "already_in_progress": "This PC is being set up already."
+    },
+    "flow_title": "{name}"
   },
   "options": {
     "step": {

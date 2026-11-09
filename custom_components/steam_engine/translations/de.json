@@ -205,6 +205,10 @@
             }
           }
         }
+      },
+      "found": {
+        "title": "PC gefunden",
+        "description": "Der Steam-Engine-Agent des PCs „{pc}“ (Rechner {computer}) meldet sich bei Home Assistant. Einrichten? Als Nächstes kommen seine Einstellungen."
       }
     },
     "error": {
@@ -218,8 +222,11 @@
       "pc_exists": "Steam Engine ist für diesen PC schon eingerichtet."
     },
     "abort": {
-      "already_configured": "Steam Engine ist für diesen PC schon eingerichtet."
-    }
+      "already_configured": "Steam Engine ist für diesen PC schon eingerichtet.",
+      "not_supported": "Diese Meldung stammt nicht von einem Steam-Engine-Agenten.",
+      "already_in_progress": "Dieser PC wird schon eingerichtet."
+    },
+    "flow_title": "{name}"
   },
   "options": {
     "step": {
