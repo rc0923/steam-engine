@@ -147,6 +147,8 @@ export const TEXTS = {
     progress_label: 'Progress of {name}',
     agent_never: 'The PC has not reported its games yet. Is the Steam Engine agent running on the PC?',
     not_loaded: 'Steam Engine is not set up.',
+    unknown_pc: 'Steam Engine is not set up for the PC "{pc}".',
+    pc_needed: 'Steam Engine is set up for several PCs: choose this card\'s PC in its settings.',
     load_error: 'Steam Engine could not be read: {error}',
     loading: 'Loading …',
     auto_update: 'Automatic updates',
@@ -215,6 +217,7 @@ export const TEXTS = {
     reason_unknown: 'no answer from the PC',
     game_fallback: 'Game {appid}',
     editor_title: 'Title (empty: none)',
+    editor_pc: 'PC',
     editor_show_images: 'Show game images',
     editor_actions_when_pc_off: 'Show actions while the PC is off (a tap switches it on)',
     tabs_label: 'Games',
@@ -342,6 +345,8 @@ export const TEXTS = {
     progress_label: 'Fortschritt von {name}',
     agent_never: 'Der PC hat seine Spiele noch nicht gemeldet. Läuft der Steam-Engine-Agent auf dem PC?',
     not_loaded: 'Steam Engine ist nicht eingerichtet.',
+    unknown_pc: 'Steam Engine ist für den PC „{pc}“ nicht eingerichtet.',
+    pc_needed: 'Steam Engine ist für mehrere PCs eingerichtet: Wähle den PC dieser Karte in ihren Einstellungen.',
     load_error: 'Steam Engine konnte nicht gelesen werden: {error}',
     loading: 'Lädt …',
     auto_update: 'Automatische Updates',
@@ -410,6 +415,7 @@ export const TEXTS = {
     reason_unknown: 'keine Antwort vom PC',
     game_fallback: 'Spiel {appid}',
     editor_title: 'Titel (leer: keiner)',
+    editor_pc: 'PC',
     editor_show_images: 'Spielbilder zeigen',
     editor_actions_when_pc_off: 'Aktionen auch bei ausgeschaltetem PC zeigen (Tippen schaltet ihn ein)',
     tabs_label: 'Spiele',
@@ -753,7 +759,31 @@ export function normalizeConfig(config) {
     sections: sectionList(config.sections, SECTIONS, 'sections'),
     show_images: config.show_images !== false,
     actions_when_pc_off: config.actions_when_pc_off !== false,
+    pc: config.pc === undefined || config.pc === null ? '' : String(config.pc).trim(),
   };
+}
+
+/** The name of the PC without one, as the actions and the card's pc option take it. */
+export const UNNAMED_PC = 'Steam PC';
+
+/** The field "pc" for the integration's WebSocket commands and actions: a card shows one PC (its
+ * option pc; without it the only PC, else the PC without a name). */
+export function pcField(config) {
+  return config && config.pc ? { pc: config.pc } : {};
+}
+
+/** The PC names of the answer of steam_engine/pcs ("" for the PC without a name). */
+export function editorPcs(result) {
+  const pcs = result && Array.isArray(result.pcs) ? result.pcs : [];
+  return pcs.map((p) => (p && typeof p.pc === 'string' ? p.pc : '')).filter((p, i, all) => all.indexOf(p) === i);
+}
+
+/** The text when steam_engine/entities was refused. */
+export function loadErrorText(lang, err, config) {
+  const code = err && err.code;
+  if (code === 'not_loaded' || code === 'pc_needed') return t(lang, code);
+  if (code === 'unknown_pc') return t(lang, 'unknown_pc', { pc: (config && config.pc) || '' });
+  return t(lang, 'load_error', { error: errorText(err) });
 }
 
 /** The sections shown at the top (status, PC), in the order of config.sections. */
@@ -2984,7 +3014,9 @@ function defineElements() {
     }
 
     setConfig(config) {
+      const before = this._config;
       this._config = normalizeConfig(config);
+      if (before && before.pc !== this._config.pc) this._changePc();
       const renderer = rendererFor(this._config);
       if (renderer !== this._renderer) {
         this._dismissDialog();
@@ -3070,7 +3102,7 @@ function defineElements() {
             (event) => {
               if (this._imagesSub === sub) this._applyImages(normalizeImages(event));
             },
-            { type: `${DOMAIN}/subscribe_images` },
+            { type: `${DOMAIN}/subscribe_images`, ...pcField(this._config) },
             { resubscribe: false },
           ),
         )
@@ -3155,14 +3187,30 @@ function defineElements() {
 
     // --- entity IDs and states -----------------------------------------------------------
 
+    /** The card shows another PC now: its entity IDs and images are fetched anew. */
+    _changePc() {
+      this._disconnectImages();
+      this._ids = null;
+      this._idsError = null;
+      this._lastFetch = 0;
+      this._images = {};
+      this._imagesSig = '';
+      this._seen.clear();
+      this._model = null;
+      this._lastBody = '';
+      this._fetchIds();
+    }
+
     _fetchIds() {
-      if (!this._hass || this._fetching) return;
+      if (!this._hass || this._fetching || !this._config) return;
       if (this._lastFetch && Date.now() - this._lastFetch < REFETCH_MS) return;
       this._fetching = true;
       this._lastFetch = Date.now();
+      const pc = this._config.pc;
       this._hass
-        .callWS({ type: `${DOMAIN}/entities` })
+        .callWS({ type: `${DOMAIN}/entities`, ...pcField(this._config) })
         .then((result) => {
+          if (!this._config || this._config.pc !== pc) return; // the card was set to another PC meanwhile
           this._ids = result && typeof result === 'object' ? result : { entities: {}, agent: {} };
           this._idsError = null;
           this._seen.clear();
@@ -3171,6 +3219,7 @@ function defineElements() {
           this._connectImages();
         })
         .catch((err) => {
+          if (!this._config || this._config.pc !== pc) return;
           if (!this._ids) {
             this._idsError = err || {};
             this._render();
@@ -3325,11 +3374,7 @@ function defineElements() {
       const lang = this._lang;
       let parts; // [key, html of one element]
       if (!this._ids) {
-        const text = !this._idsError
-          ? t(lang, 'loading')
-          : (this._idsError.code === 'not_loaded'
-            ? t(lang, 'not_loaded')
-            : t(lang, 'load_error', { error: errorText(this._idsError) }));
+        const text = !this._idsError ? t(lang, 'loading') : loadErrorText(lang, this._idsError, this._config);
         parts = [['hint', `<p class="hint">${escapeHtml(text)}</p>`]];
       } else {
         this._model = buildModel(this._hass.states, this._ids, this._hass.config && this._hass.config.time_zone, this._images);
@@ -3719,7 +3764,7 @@ function defineElements() {
           type: 'call_service',
           domain: DOMAIN,
           service,
-          service_data: data,
+          service_data: { ...data, ...pcField(this._config) },
           return_response: true,
         });
         const message = responseMessage(lang, action, name, result ? result.response : undefined);
@@ -3812,10 +3857,10 @@ function defineElements() {
     }
   }
 
-  // The editor: title, style, game images and actions while the PC is off. sections stays a YAML
-  // option (collapsed is deprecated and ignored). Uses ha-form when the frontend has it, plain inputs
-  // otherwise.
-  const EDITOR_FIELDS = ['title', 'style', 'show_images', 'actions_when_pc_off'];
+  // The editor: title, style, game images, actions while the PC is off and, with several PCs, the
+  // card's PC. sections stays a YAML option (collapsed is deprecated and ignored). Uses ha-form when
+  // the frontend has it, plain inputs otherwise.
+  const EDITOR_FIELDS = ['title', 'style', 'show_images', 'actions_when_pc_off', 'pc'];
 
   class SteamEngineCardEditor extends HTMLElement {
     constructor() {
@@ -3825,6 +3870,22 @@ function defineElements() {
       this._hass = null;
       this._form = null;
       this._waiting = false;
+      this._pcs = null; // names of the PCs (steam_engine/pcs), "" for the PC without a name
+      this._pcsAsked = false;
+    }
+
+    /** Asks the integration once for its PCs; the PC field shows only with more than one. */
+    _askPcs() {
+      if (this._pcsAsked || !this._hass || typeof this._hass.callWS !== 'function') return;
+      this._pcsAsked = true;
+      this._hass
+        .callWS({ type: `${DOMAIN}/pcs` })
+        .then((result) => {
+          this._pcs = editorPcs(result);
+          this._form = null; // the schema changes
+          this._render();
+        })
+        .catch(() => {});
     }
 
     setConfig(config) {
@@ -3834,17 +3895,30 @@ function defineElements() {
 
     set hass(hass) {
       this._hass = hass;
+      this._askPcs();
       if (this._form) this._form.hass = hass;
       else this._render();
     }
 
+    /** The PCs to choose from, or [] when there is only one (and the card has none set). */
+    _pcChoices() {
+      const pcs = this._pcs || [];
+      const own = this._config && this._config.pc ? String(this._config.pc).trim() : '';
+      if (pcs.length < 2 && !own) return [];
+      const choices = pcs.map((pc) => pc || UNNAMED_PC);
+      if (own && !choices.some((c) => c.toLowerCase() === own.toLowerCase())) choices.push(own);
+      return choices;
+    }
+
     _data() {
       const c = this._config || {};
+      const pcs = this._pcs || [];
       return {
         title: c.title === undefined || c.title === null ? '' : String(c.title),
         style: normalizeStyle(c.style),
         show_images: c.show_images !== false,
         actions_when_pc_off: c.actions_when_pc_off !== false,
+        pc: c.pc ? String(c.pc).trim() : (pcs.includes('') ? UNNAMED_PC : ''),
       };
     }
 
@@ -3852,6 +3926,7 @@ function defineElements() {
       if (!this._config) return;
       const lang = languageOf(this._hass);
       const data = this._data();
+      const choices = this._pcChoices();
       if (typeof customElements !== 'undefined' && customElements.get('ha-form')) {
         if (!this._form) {
           this.shadowRoot.innerHTML = '';
@@ -3870,6 +3945,9 @@ function defineElements() {
           },
           { name: 'show_images', selector: { boolean: {} } },
           { name: 'actions_when_pc_off', selector: { boolean: {} } },
+          ...(choices.length
+            ? [{ name: 'pc', selector: { select: { mode: 'dropdown', options: choices.map((value) => ({ value, label: value })) } } }]
+            : []),
         ];
         this._form.computeLabel = (field) => t(languageOf(this._hass), `editor_${field.name}`);
         this._form.data = data;
@@ -3893,7 +3971,10 @@ function defineElements() {
         <label><input type="checkbox" name="show_images"${data.show_images ? ' checked' : ''}>
           ${escapeHtml(t(lang, 'editor_show_images'))}</label>
         <label><input type="checkbox" name="actions_when_pc_off"${data.actions_when_pc_off ? ' checked' : ''}>
-          ${escapeHtml(t(lang, 'editor_actions_when_pc_off'))}</label>`;
+          ${escapeHtml(t(lang, 'editor_actions_when_pc_off'))}</label>${choices.length ? `
+        <label>${escapeHtml(t(lang, 'editor_pc'))}
+          <select name="pc">${choices.map((value) => `<option value="${escapeHtml(value)}"${value === data.pc ? ' selected' : ''}>
+            ${escapeHtml(value)}</option>`).join('')}</select></label>` : ''}`;
       this.shadowRoot.querySelectorAll('input, select').forEach((input) => {
         input.addEventListener('change', () => {
           const value = {};
@@ -3914,6 +3995,11 @@ function defineElements() {
           const title = String(value.title || '').trim();
           if (title) config.title = String(value.title);
           else delete config.title;
+        } else if (field === 'pc') {
+          const pc = String(value.pc || '').trim();
+          // the PC without a name is the default (with several PCs the one the card shows without pc)
+          if (pc && pc.toLowerCase() !== UNNAMED_PC.toLowerCase()) config.pc = pc;
+          else delete config.pc;
         } else if (field === 'style') {
           const style = normalizeStyle(value.style);
           if (style === STYLES[0]) delete config.style; // the default style is not written

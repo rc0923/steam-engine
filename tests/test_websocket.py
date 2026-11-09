@@ -90,6 +90,43 @@ async def test_entities_by_unique_id(hass: HomeAssistant, hass_ws_client: WebSoc
     await hass.async_block_till_done()
 
 
+async def test_one_card_per_pc(hass: HomeAssistant, hass_ws_client: WebSocketGenerator) -> None:
+    """steam_engine/pcs names the PCs; entities answers the PC asked for (pc), without one the PC
+    without a name, an unknown PC is refused."""
+    first = MockConfigEntry(domain=DOMAIN, data={}, options=merged_options({}))
+    first.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(first.entry_id)
+    await hass.async_block_till_done()
+    kids = MockConfigEntry(domain=DOMAIN, data={"pc_name": "Kinder-PC"}, options=merged_options({}), unique_id="kinderpc")
+    kids.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(kids.entry_id)
+    await hass.async_block_till_done()
+
+    client = await hass_ws_client(hass)
+    await client.send_json_auto_id({"type": "steam_engine/pcs"})
+    msg = await client.receive_json()
+    assert msg["result"] == {"pcs": [{"pc": ""}, {"pc": "Kinder-PC"}]}
+
+    await client.send_json_auto_id({"type": "steam_engine/entities"})
+    msg = await client.receive_json()
+    assert msg["result"]["entities"]["pc"] == ENTITY_PC
+    assert msg["result"]["agent"]["library"] == "sensor.steam_pc_library"
+
+    await client.send_json_auto_id({"type": "steam_engine/entities", "pc": "kinder-pc"})
+    msg = await client.receive_json()
+    assert msg["result"]["entities"]["pc"] != ENTITY_PC
+    assert msg["result"]["agent"]["library"] != "sensor.steam_pc_library"
+
+    await client.send_json_auto_id({"type": "steam_engine/entities", "pc": "Büro"})
+    msg = await client.receive_json()
+    assert not msg["success"]
+    assert msg["error"]["code"] == "unknown_pc"
+
+    for entry in (kids, first):
+        assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+
 async def test_error_without_entry(hass: HomeAssistant, hass_ws_client: WebSocketGenerator) -> None:
     assert await async_setup_component(hass, DOMAIN, {})
     msg = await _entities(hass_ws_client, hass)

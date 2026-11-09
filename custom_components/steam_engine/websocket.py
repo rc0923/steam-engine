@@ -12,6 +12,11 @@ steam_engine/images: the image URLs the Steam store gave for the games the integ
 (steam_images.py), {"images": {"<appid>": {"header": "<url>", "capsule": "<url>"}}}. Only resolved
 games are in it; for the others the card keeps the old CDN paths.
 
+steam_engine/pcs: the PCs Steam Engine is set up for, in the order they were set up,
+{"pcs": [{"pc": "<name>"}]} ("" for the PC without a name); the card's editor offers them.
+
+Every command but pcs takes "pc" as the actions do (pc.py, pick_entry): one card per PC.
+
 steam_engine/subscribe_images: the same map as a subscription, for the card. It sends the map as an
 event message right after the result and again whenever answers were added or changed, or a reload
 of the integration started a new instance (SIGNAL_IMAGES_UPDATED). A subscription command needs no
@@ -34,7 +39,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
 from .agent_entities import PLATFORM as AGENT_PLATFORM
 from .const import DOMAIN
-from .pc import CARD_AGENT_ENTITIES, pick_entry
+from .pc import CARD_AGENT_ENTITIES, entry_pc_names, pick_entry
 from .steam_images import images_signal
 
 # Agent entities the card reads besides those of AgentEntities (the logic does not need them): the
@@ -59,6 +64,14 @@ def async_register_websocket(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_entities)
     websocket_api.async_register_command(hass, ws_images)
     websocket_api.async_register_command(hass, ws_subscribe_images)
+    websocket_api.async_register_command(hass, ws_pcs)
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/pcs"})
+@callback
+def ws_pcs(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    entries = hass.config_entries.async_entries(DOMAIN)
+    connection.send_result(msg["id"], {"pcs": [{"pc": entry_pc_names(e.data).pc_name} for e in entries]})
 
 
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/entities", **PC_FIELD})

@@ -183,7 +183,7 @@ Each PC gets a device "Steam Engine <name>" with entities of its own (`switch.st
 `pc`; without it they go to the PC without a name. The PC's name shows in push titles only while there
 is more than one PC. When several PCs share one Steam account, a new purchase is reported once, with
 a button per PC to install it there; only the PC without a name (else the first one set up) installs
-new purchases by itself. The dashboard card shows the PC without a name for now.
+new purchases by itself. A dashboard card shows one PC: add a card per PC and set its `pc` option.
 
 ### Updating
 
@@ -478,8 +478,9 @@ pop-up): add it to the pop-up's cards like any other card.
 | `collapsed` | – | **Deprecated**: the lists are tabs now. The option is still accepted and ignored, so older cards keep working; remove it when you edit the card |
 | `show_images` | `true` | Images of the games from the Steam CDN: in the tiles style the header image of the running game and in the confirmations (the lists have no images); in the library style also the hero, the capsules of the grid and the sheet. Off, the library style shows tinted tiles with the names |
 | `actions_when_pc_off` | `true` | Show *Start*, *Uninstall*, *Install*, *Update* and *Install all* while the PC is off (see below); the PC area's *Switch the PC on* always shows while the PC is off |
+| `pc` | the only PC, else the PC without a name | With [more PCs](#more-pcs): the name of the PC this card shows. One card per PC |
 
-The card editor sets `title`, `style`, `show_images` and `actions_when_pc_off`; `sections` is set in YAML
+The card editor sets `title`, `style`, `show_images`, `actions_when_pc_off` and, with more than one PC, `pc`; `sections` is set in YAML
 (*Show code editor*). An example:
 
 ```yaml

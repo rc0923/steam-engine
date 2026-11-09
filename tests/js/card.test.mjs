@@ -82,6 +82,22 @@ test('the configuration gets its defaults and refuses unknown sections', () => {
   assert.throws(() => card.normalizeConfig(null));
 });
 
+test('one card per PC: the option pc goes to every command and action', () => {
+  assert.equal(card.normalizeConfig({}).pc, '');
+  assert.deepEqual(card.pcField(card.normalizeConfig({})), {});
+  const kids = card.normalizeConfig({ pc: ' Kinder-PC ' });
+  assert.equal(kids.pc, 'Kinder-PC');
+  assert.deepEqual(card.pcField(kids), { pc: 'Kinder-PC' });
+
+  assert.deepEqual(card.editorPcs({ pcs: [{ pc: '' }, { pc: 'Kinder-PC' }, { pc: 'Kinder-PC' }] }), ['', 'Kinder-PC']);
+  assert.deepEqual(card.editorPcs(null), []);
+
+  assert.equal(card.loadErrorText('en', { code: 'unknown_pc' }, kids), 'Steam Engine is not set up for the PC "Kinder-PC".');
+  assert.equal(card.loadErrorText('de', { code: 'not_loaded' }, kids), 'Steam Engine ist nicht eingerichtet.');
+  assert.match(card.loadErrorText('en', { code: 'pc_needed' }, {}), /several PCs/);
+  assert.match(card.loadErrorText('en', { code: 'x', message: 'boom' }, {}), /boom/);
+});
+
 test('collapsed is deprecated: accepted whatever it holds, and ignored', () => {
   assert.doesNotThrow(() => card.normalizeConfig({ collapsed: ['nonsense'] }));
   assert.doesNotThrow(() => card.normalizeConfig({ collapsed: 'pc' }));
