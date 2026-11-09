@@ -10,6 +10,10 @@
 - Every action has an optional field `pc` (the name of the PC). Without it, the action goes to the
   only PC, else to the PC without a name, else it says that a PC is needed; an unknown name says
   which PCs there are. With one PC nothing changes.
+- Per PC (prepared, for named PCs only): pushes carry the PC's name in the title, a tag and button
+  actions of their own (a button acts only on its PC), hints under Repairs, the job lists in
+  `.storage` and the label "PC busy" are kept apart. The PC without a name keeps all of them as they
+  are.
 
 ### Changes (PC side)
 

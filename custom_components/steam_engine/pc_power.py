@@ -52,6 +52,7 @@ from .own_entities import OwnEntities
 from .parts import Part, wait_until
 from .plugin_busy import PluginBusy
 from .presence import PcPresence
+from .pc import UNNAMED, PcNames
 from .push import TAG_AUTO_OFF_REMINDER, TAG_PC_IDLE, TAG_PC_LOCK, send_push
 from .steam_progress import SteamProgress
 from .texts import Texts
@@ -92,8 +93,10 @@ class PcPower(Part):
         presence: PcPresence,
         progress: SteamProgress,
         plugin_busy: PluginBusy,
+        names: PcNames = UNNAMED,
     ) -> None:
         super().__init__(hass)
+        self.names = names
         self.tx = Texts(hass)
         self.agent = agent
         self.own = own
@@ -224,7 +227,7 @@ class PcPower(Part):
             await self.hass.services.async_call(wake[0], wake[1], target={"entity_id": self.wake_entity}, blocking=True)
 
     def _notify(self, data: dict[str, Any]) -> None:
-        send_push(self.hass, self.notify[CONF_NOTIFY_SERVICE], data)
+        send_push(self.hass, self.notify[CONF_NOTIFY_SERVICE], data, self.names)
 
     # --- triggers --------------------------------------------------------------------------
 
@@ -398,7 +401,7 @@ class PcPower(Part):
     @callback
     def _on_push_action(self, event: Event) -> None:
         """Buttons of the idle prompt (shut down) and of the reminder (switch auto off on again)."""
-        action = event.data.get("action")
+        action = self.names.action_of(str(event.data.get("action") or ""))
         if action == ACTION_PC_SHUTDOWN:
             _LOGGER.info("Shutdown from the idle push")
             self._notify({"message": "clear_notification", "data": {"tag": TAG_PC_IDLE}})

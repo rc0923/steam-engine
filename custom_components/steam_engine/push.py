@@ -7,7 +7,7 @@ from typing import Any
 
 from homeassistant.core import HomeAssistant
 
-from .pc import UNNAMED
+from .pc import UNNAMED, PcNames
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -42,8 +42,32 @@ def _without_empty_links(data: dict[str, Any]) -> dict[str, Any]:
     return {**data, "data": extra}
 
 
-def send_push(hass: HomeAssistant, service: str, data: dict[str, Any]) -> None:
+def for_pc(data: dict[str, Any], names: PcNames) -> dict[str, Any]:
+    """A push of a named PC: its name before the title, its own tag (so it does not replace the
+    other PCs' pushes) and its buttons marked as its own (@<id>, see PcNames.action_of). The
+    unnamed PC's pushes stay as they are."""
+    if not names.named:
+        return data
+    data = dict(data)
+    if "title" in data:
+        data["title"] = names.title(str(data["title"]))
+    extra = data.get("data")
+    if isinstance(extra, dict):
+        extra = dict(extra)
+        if "tag" in extra:
+            extra["tag"] = names.tag(str(extra["tag"]))
+        if "actions" in extra:
+            extra["actions"] = [
+                a if a.get("action") == "URI" else {**a, "action": names.action(str(a.get("action")))}
+                for a in extra["actions"]
+            ]
+        data["data"] = extra
+    return data
+
+
+def send_push(hass: HomeAssistant, service: str, data: dict[str, Any], names: PcNames = UNNAMED) -> None:
     """Send without waiting. A missing service only logs, it must not stop the caller."""
+    data = for_pc(data, names)
     service = (service or "").removeprefix("notify.")  # saved with the prefix before 0.5
     if not service or not hass.services.has_service("notify", service):
         _LOGGER.warning("Notify service notify.%s not found, message dropped: %s", service, data.get("title"))

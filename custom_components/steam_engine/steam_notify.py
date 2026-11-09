@@ -31,6 +31,7 @@ from .const import (
 )
 from .parts import Part, start_task
 from .presence import PcPresence
+from .pc import UNNAMED, PcNames
 from .push import TAG_AGENT, TAG_PROGRESS, TAG_STALLED, TAG_UNINSTALL, TAG_UNINSTALL_ASK, send_push
 from .steam_events import EVENT_UNINSTALLED, fire, game
 from .steam_jobs import SteamJobs
@@ -85,8 +86,10 @@ class SteamNotify(Part):
         updates: SteamUpdates,
         owned: SteamOwned,
         agent: AgentEntities,
+        names: PcNames = UNNAMED,
     ) -> None:
         super().__init__(hass)
+        self.names = names
         self._entry = entry
         self.tx = Texts(hass)
         self.agent = agent
@@ -143,7 +146,7 @@ class SteamNotify(Part):
     # --- helpers ---------------------------------------------------------------------------
 
     def _push(self, data: dict[str, Any]) -> None:
-        send_push(self.hass, self.notify_service, data)
+        send_push(self.hass, self.notify_service, data, self.names)
 
     def _clear(self, tag: str) -> None:
         self._push({"message": "clear_notification", "data": {"tag": tag}})
@@ -479,7 +482,9 @@ class SteamNotify(Part):
     def _on_push_action(self, event: Event) -> None:
         """Buttons of the pushes: "Install all" of the update push; those of the
         "not enough space" push (the first one asks, only "Yes, delete" uninstalls)."""
-        action = str(event.data.get("action") or "")
+        action = self.names.action_of(str(event.data.get("action") or ""))
+        if action is None:
+            return  # another PC's button
         if action == ACTION_INSTALL_ALL:
             start_task(self.hass, self._entry, self._install_all(), "install all")
             return

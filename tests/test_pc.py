@@ -7,6 +7,7 @@ from __future__ import annotations
 import pytest
 
 from custom_components.steam_engine import agent_entities, const, push, steam_notify
+from custom_components.steam_engine.push import for_pc
 from custom_components.steam_engine.pc import AGENT_ENTITIES, UNNAMED, pc_id_of, pc_names
 
 OWN_ENTITY_IDS = {
@@ -129,3 +130,56 @@ def test_pc_id_as_the_pc_side_makes_it(name: str, pc_id: str) -> None:
 def test_pc_name_without_letters() -> None:
     with pytest.raises(ValueError):
         pc_id_of("!!!")
+
+
+PUSH = {
+    "title": "Steam: 2 updates",
+    "message": "Alpha, Beta",
+    "data": {
+        "tag": "steam_engine_progress",
+        "actions": [
+            {"action": "STEAM_ENGINE_INSTALL_ALL", "title": "Install all"},
+            {"action": "URI", "title": "Open", "uri": "/lovelace"},
+        ],
+    },
+}
+
+
+def test_pushes_per_pc() -> None:
+    # The unnamed PC's pushes stay exactly as they are
+    assert for_pc(PUSH, UNNAMED) is PUSH
+    kids = pc_names("Kinder-PC")
+    assert for_pc(PUSH, kids) == {
+        "title": "Kinder-PC: Steam: 2 updates",
+        "message": "Alpha, Beta",
+        "data": {
+            "tag": "steam_engine_progress_kinderpc",
+            "actions": [
+                {"action": "STEAM_ENGINE_INSTALL_ALL@kinderpc", "title": "Install all"},
+                {"action": "URI", "title": "Open", "uri": "/lovelace"},
+            ],
+        },
+    }
+    clear = {"message": "clear_notification", "data": {"tag": "steam_engine_pc_idle"}}
+    assert for_pc(clear, kids) == {"message": "clear_notification", "data": {"tag": "steam_engine_pc_idle_kinderpc"}}
+    assert PUSH["data"]["tag"] == "steam_engine_progress"  # not changed in place
+
+
+def test_push_buttons_reach_only_their_pc() -> None:
+    kids = pc_names("Kinder-PC")
+    office = pc_names("Office")
+    assert UNNAMED.action_of("STEAM_ENGINE_PC_SHUTDOWN") == "STEAM_ENGINE_PC_SHUTDOWN"
+    assert UNNAMED.action_of("STEAM_ENGINE_PC_SHUTDOWN@kinderpc") is None
+    assert kids.action_of("STEAM_ENGINE_PC_SHUTDOWN@kinderpc") == "STEAM_ENGINE_PC_SHUTDOWN"
+    assert kids.action_of("STEAM_ENGINE_PC_SHUTDOWN") is None
+    assert office.action_of("STEAM_ENGINE_PC_SHUTDOWN@kinderpc") is None
+    assert kids.action_of("STEAM_ENGINE_UNINSTALL_ASK_440@kinderpc") == "STEAM_ENGINE_UNINSTALL_ASK_440"
+
+
+def test_hints_store_and_labels_per_pc() -> None:
+    kids = pc_names("Kinder-PC")
+    assert UNNAMED.issue_id("agent_not_running") == "agent_not_running"
+    assert kids.issue_id("agent_not_running") == "agent_not_running_kinderpc"
+    assert UNNAMED.busy_labels == ("pc_busy",)
+    assert kids.busy_labels == ("pc_busy_kinderpc", "pc_busy")
+

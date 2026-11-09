@@ -23,6 +23,7 @@ from homeassistant.util import dt as dt_util
 from . import protocol
 from .const import CONF_REACHABLE_ENTITY, DOMAIN, SECTION_PC
 from .parts import Part
+from .pc import UNNAMED, PcNames
 
 if TYPE_CHECKING:
     from .agent_entities import AgentEntities
@@ -39,12 +40,19 @@ JOB_OK = (protocol.DONE, protocol.INSTALLED)
 
 
 @callback
-def set_issue(hass: HomeAssistant, issue_id: str, active: bool, placeholders: dict[str, str] | None = None) -> None:
+def set_issue(
+    hass: HomeAssistant,
+    issue_id: str,
+    active: bool,
+    placeholders: dict[str, str] | None = None,
+    names: PcNames = UNNAMED,
+) -> None:
+    """Show or remove a hint (issue_id: one of ISSUES, its translation key), one per PC."""
     if active:
         ir.async_create_issue(
             hass,
             DOMAIN,
-            issue_id,
+            names.issue_id(issue_id),
             is_fixable=False,
             # The others are found again after a restart; a failed job is not
             is_persistent=issue_id == ISSUE_STEAM_LOGON,
@@ -53,20 +61,23 @@ def set_issue(hass: HomeAssistant, issue_id: str, active: bool, placeholders: di
             translation_placeholders=placeholders,
         )
     else:
-        ir.async_delete_issue(hass, DOMAIN, issue_id)
+        ir.async_delete_issue(hass, DOMAIN, names.issue_id(issue_id))
 
 
 @callback
-def delete_all(hass: HomeAssistant) -> None:
+def delete_all(hass: HomeAssistant, names: PcNames = UNNAMED) -> None:
     for issue_id in ISSUES:
-        ir.async_delete_issue(hass, DOMAIN, issue_id)
+        ir.async_delete_issue(hass, DOMAIN, names.issue_id(issue_id))
 
 
 class SteamEngineIssues(Part):
     """Watches the job results and whether the agent runs while the PC is reachable."""
 
-    def __init__(self, hass: HomeAssistant, options: dict[str, dict], agent: AgentEntities) -> None:
+    def __init__(
+        self, hass: HomeAssistant, options: dict[str, dict], agent: AgentEntities, names: PcNames = UNNAMED
+    ) -> None:
         super().__init__(hass)
+        self.names = names
         self.agent = agent
         self.reachable: str = options[SECTION_PC].get(CONF_REACHABLE_ENTITY) or ""
         self._agent_timer: CALLBACK_TYPE | None = None
@@ -83,7 +94,7 @@ class SteamEngineIssues(Part):
             self._unsubs.append(self._cancel_agent_timer)
             self._check_agent(dt_util.utcnow())
         else:
-            set_issue(self.hass, ISSUE_AGENT_DOWN, False)
+            set_issue(self.hass, ISSUE_AGENT_DOWN, False, names=self.names)
 
     @callback
     def _cancel_agent_timer(self) -> None:
@@ -101,9 +112,9 @@ class SteamEngineIssues(Part):
         if new is None:
             return
         if new.state in JOB_OK:
-            set_issue(self.hass, ISSUE_STEAM_LOGON, False)
+            set_issue(self.hass, ISSUE_STEAM_LOGON, False, names=self.names)
         elif new.state == protocol.ERROR and new.attributes.get("reason_code") == protocol.CODE_NOT_LOGGED_ON:
-            set_issue(self.hass, ISSUE_STEAM_LOGON, True)
+            set_issue(self.hass, ISSUE_STEAM_LOGON, True, names=self.names)
 
     @callback
     def _check_agent(self, now: datetime) -> None:
@@ -113,7 +124,7 @@ class SteamEngineIssues(Part):
         agent = self.hass.states.get(self.agent.agent_online)
         # No agent entity at all: agent_missing says it already
         if agent is None or agent.state == STATE_ON:
-            set_issue(self.hass, ISSUE_AGENT_DOWN, False)
+            set_issue(self.hass, ISSUE_AGENT_DOWN, False, names=self.names)
             return
         if agent.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
             return  # HA's MQTT connection is down: nothing known about the agent
@@ -124,9 +135,9 @@ class SteamEngineIssues(Part):
             remaining = AGENT_DOWN_AFTER - (now - max(reachable.last_changed, agent.last_changed))
             if remaining <= timedelta(0):
                 minutes = str(int(AGENT_DOWN_AFTER.total_seconds() // 60))
-                set_issue(self.hass, ISSUE_AGENT_DOWN, True, {"minutes": minutes})
+                set_issue(self.hass, ISSUE_AGENT_DOWN, True, {"minutes": minutes}, self.names)
             else:
                 self._agent_timer = async_call_later(self.hass, remaining, self._check_agent)
         else:
             # PC off: nothing to say about the agent
-            set_issue(self.hass, ISSUE_AGENT_DOWN, False)
+            set_issue(self.hass, ISSUE_AGENT_DOWN, False, names=self.names)

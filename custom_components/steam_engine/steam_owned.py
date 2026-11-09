@@ -31,6 +31,7 @@ from .const import (
 from .issues import ISSUE_API_KEY, ISSUE_PRIVATE, set_issue
 from .own_entities import OwnEntities
 from .parts import Part, start_task
+from .pc import UNNAMED, PcNames
 from .push import TAG_PURCHASE, send_push
 from .steam_api import SteamUnreachable, async_get_owned
 from .steam_events import EVENT_PURCHASED, fire, game
@@ -58,8 +59,10 @@ class SteamOwned(Part):
         agent: AgentEntities,
         own: OwnEntities,
         jobs: SteamJobs,
+        names: PcNames = UNNAMED,
     ) -> None:
         super().__init__(hass)
+        self.names = names
         self._entry = entry
         self.tx = Texts(hass)
         self.agent = agent
@@ -86,8 +89,8 @@ class SteamOwned(Part):
     def async_start(self) -> None:
         if not self.api_key or not self.steam_id:
             # Optional: without key and Steam ID nothing to check (a change of the settings reloads)
-            set_issue(self.hass, ISSUE_API_KEY, False)
-            set_issue(self.hass, ISSUE_PRIVATE, False)
+            set_issue(self.hass, ISSUE_API_KEY, False, names=self.names)
+            set_issue(self.hass, ISSUE_PRIVATE, False, names=self.names)
             return
         self._unsubs.append(async_track_time_change(self.hass, self._on_full_hour, minute=0, second=0))
         self._unsubs.append(async_track_state_change_event(self.hass, [self.agent.library], self._on_library))
@@ -190,18 +193,18 @@ class SteamOwned(Part):
             _LOGGER.warning("Steam Web API answered %s for the owned games", status)
             # Other codes (rate limit, maintenance) say nothing about the key
             if status in (401, 403):
-                set_issue(self.hass, ISSUE_API_KEY, True)
+                set_issue(self.hass, ISSUE_API_KEY, True, names=self.names)
             return None
-        set_issue(self.hass, ISSUE_API_KEY, False)
+        set_issue(self.hass, ISSUE_API_KEY, False, names=self.names)
         # An empty answer: a private profile, or one of Steam's occasional empty answers for a public
         # one, so the hint comes after two in a row
         if answer is not None:
             self._empty_answers = 0
-            set_issue(self.hass, ISSUE_PRIVATE, False)
+            set_issue(self.hass, ISSUE_PRIVATE, False, names=self.names)
         else:
             self._empty_answers += 1
             if self._empty_answers >= 2:
-                set_issue(self.hass, ISSUE_PRIVATE, True)
+                set_issue(self.hass, ISSUE_PRIVATE, True, names=self.names)
         games = answer.get("games") if answer is not None else None
         return games if isinstance(games, list) else None
 
@@ -239,4 +242,5 @@ class SteamOwned(Part):
                     "notification_icon": icon,
                 },
             },
+            self.names,
         )

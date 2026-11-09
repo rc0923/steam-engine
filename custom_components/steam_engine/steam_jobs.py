@@ -56,12 +56,12 @@ from .const import (
     SECTION_NOTIFY,
     SECTION_PC,
     SECTION_STEAM,
-    STORAGE_KEY,
     STORAGE_VERSION,
     UNINSTALL_GUARD,
 )
 from .parts import Part, start_task, wait_until
 from .pc_power import PcPower
+from .pc import UNNAMED, PcNames
 from .push import TAG_LAUNCH, TAG_PROGRESS, TAG_UNINSTALL, send_push
 from .steam_progress import SteamProgress
 from .steam_updates import EVENT_CHECK_DONE, SteamUpdates
@@ -107,8 +107,10 @@ class SteamJobs(Part):
         updates: SteamUpdates,
         agent: AgentEntities,
         hours: ActiveHours,
+        names: PcNames = UNNAMED,
     ) -> None:
         super().__init__(hass)
+        self.names = names
         self._entry = entry
         self.tx = Texts(hass)
         self.agent = agent
@@ -125,7 +127,7 @@ class SteamJobs(Part):
         self._lock = asyncio.Lock()  # one job hand-over at a time; later calls wait their turn
         self._queue_timer: CALLBACK_TYPE | None = None
         self._was_running = False
-        self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, STORAGE_KEY)
+        self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, names.store_key)
         self._lists: dict[str, list[str]] = {
             JOB: [],
             QUEUE: [],
@@ -308,6 +310,7 @@ class SteamJobs(Part):
                     "notification_icon": icon,
                 },
             },
+            self.names,
         )
 
     async def _agent_ready(

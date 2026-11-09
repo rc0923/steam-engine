@@ -44,13 +44,13 @@ from .agent_entities import (
     async_reload_when_agent_appears,
     resolve_agent_entities,
 )
-from .const import CONF_REACHABLE_ENTITY, DOMAIN, SECTION_PC, STORAGE_KEY, STORAGE_VERSION, merged_options
+from .const import CONF_REACHABLE_ENTITY, DOMAIN, SECTION_PC, STORAGE_VERSION, merged_options
 from .device import steam_engine_device
 from .game_choice import GameChoice
 from .issues import SteamEngineIssues, delete_all
 from .own_entities import OwnEntities
 from .parts import Part, start_task
-from .pc import ATTR_PC, entry_pc_names, matches
+from .pc import ATTR_PC, UNNAMED, PcNames, entry_pc_names, matches
 from .pc_power import PcPower
 from .plugin_busy import PluginBusy
 from .presence import PcPresence
@@ -116,6 +116,7 @@ class SteamEngineData:
     device: DeviceInfo
     choice: GameChoice
     images: SteamImages
+    names: PcNames = UNNAMED
 
 
 type SteamEngineConfigEntry = ConfigEntry[SteamEngineData]
@@ -144,24 +145,25 @@ async def _async_register_card(hass: HomeAssistant) -> None:
 
 async def async_setup_entry(hass: HomeAssistant, entry: SteamEngineConfigEntry) -> bool:
     options = merged_options(dict(entry.options))
-    agent, agent_complete = resolve_agent_entities(hass)
+    names = entry_pc_names(entry.data)
+    agent, agent_complete = resolve_agent_entities(hass, names)
     if not agent_complete:
         entry.async_on_unload(async_reload_when_agent_appears(hass, entry.entry_id))
     entry.async_on_unload(async_reload_on_rename(hass, entry.entry_id))
-    issues = SteamEngineIssues(hass, options, agent)
+    issues = SteamEngineIssues(hass, options, agent, names)
     own = OwnEntities(hass, entry.entry_id)
     presence = PcPresence(hass, agent, options[SECTION_PC][CONF_REACHABLE_ENTITY] or "")
     progress = SteamProgress(hass, agent, presence)
-    plugin_busy = PluginBusy(hass)
-    power = PcPower(hass, options, agent, own, presence, progress, plugin_busy)
+    plugin_busy = PluginBusy(hass, names)
+    power = PcPower(hass, options, agent, own, presence, progress, plugin_busy, names)
     updates = SteamUpdates(hass, entry, options, agent, progress)
     hours = ActiveHours(hass, options)
-    jobs = SteamJobs(hass, entry, options, power, progress, updates, agent, hours)
+    jobs = SteamJobs(hass, entry, options, power, progress, updates, agent, hours, names)
     await jobs.async_load()
-    owned = SteamOwned(hass, entry, options, agent, own, jobs)
+    owned = SteamOwned(hass, entry, options, agent, own, jobs, names)
     images = SteamImages(hass, entry, agent, updates, owned)
     await images.async_load()
-    notify = SteamNotify(hass, entry, options, presence, progress, jobs, updates, owned, agent)
+    notify = SteamNotify(hass, entry, options, presence, progress, jobs, updates, owned, agent, names)
     events = SteamEvents(hass, agent, progress, jobs, owned)
     choice = GameChoice(hass)
     entry.runtime_data = SteamEngineData(
@@ -176,6 +178,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: SteamEngineConfigEntry) 
         steam_engine_device(hass, entry),
         choice,
         images,
+        names,
     )
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
@@ -203,9 +206,10 @@ async def async_unload_entry(hass: HomeAssistant, entry: SteamEngineConfigEntry)
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: SteamEngineConfigEntry) -> None:
-    delete_all(hass)
+    names = entry_pc_names(entry.data)
+    delete_all(hass, names)
     # A new entry starts with empty lists (no old job or queue that starts by itself)
-    await Store(hass, STORAGE_VERSION, STORAGE_KEY).async_remove()
+    await Store(hass, STORAGE_VERSION, names.store_key).async_remove()
     await async_remove_images(hass)
 
 

@@ -21,7 +21,7 @@ from homeassistant.helpers.event import async_call_later
 
 from .const import AGENT_COMMAND_TOPIC
 from .issues import ISSUE_AGENT_MISSING, set_issue
-from .pc import AGENT_ENTITIES, UNNAMED
+from .pc import AGENT_ENTITIES, UNNAMED, PcNames
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -70,7 +70,7 @@ def _lookup(registry: er.EntityRegistry) -> tuple[dict[str, str], list[str]]:
     return found, missing
 
 
-def resolve_agent_entities(hass: HomeAssistant) -> tuple[AgentEntities, bool]:
+def resolve_agent_entities(hass: HomeAssistant, names: PcNames = UNNAMED) -> tuple[AgentEntities, bool]:
     """The agent's entity IDs, and whether all of them are there."""
     found, missing = _lookup(er.async_get(hass))
     if missing:
@@ -79,7 +79,7 @@ def resolve_agent_entities(hass: HomeAssistant) -> tuple[AgentEntities, bool]:
             "Steam Engine reloads by itself after the agent's first start",
             ", ".join(missing),
         )
-    set_issue(hass, ISSUE_AGENT_MISSING, bool(missing))
+    set_issue(hass, ISSUE_AGENT_MISSING, bool(missing), names=names)
     return AgentEntities(**found), not missing
 
 

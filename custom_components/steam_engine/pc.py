@@ -126,6 +126,18 @@ class PcNames:
         """A push title: a named PC's pushes say which PC."""
         return f"{self.pc_name}: {title}" if self.named else title
 
+    def action_of(self, received: str) -> str | None:
+        """The action of a push button pressed (mobile_app_notification_action) if it is one of
+        this PC's, else None: the unnamed PC's have no @, a named PC's end in @<id>."""
+        action, at, pc_id = received.rpartition("@")
+        if not at:
+            return None if self.named else received
+        return action if self.named and pc_id == self.pc_id else None
+
+    def issue_id(self, issue: str) -> str:
+        """The ID of a hint under Repairs (its translation stays the one of issue)."""
+        return f"{issue}_{self.pc_id}" if self.named else issue
+
     @property
     def store_key(self) -> str:
         """The job lists of steam_jobs.py (.storage)."""
@@ -135,6 +147,12 @@ class PcNames:
     def busy_label(self) -> str:
         """Label that plugins give their entities while they need this PC ("PC busy")."""
         return f"pc_busy_{self.pc_id}" if self.named else "pc_busy"
+
+    @property
+    def busy_labels(self) -> tuple[str, ...]:
+        """The labels that keep this PC busy: its own, and for a named PC also "PC busy" without a
+        PC (a plugin that needs every PC)."""
+        return (self.busy_label, "pc_busy") if self.named else (self.busy_label,)
 
 
 # Key in a config entry's data: the PC's name as set on the PC ("" or missing = the unnamed PC)

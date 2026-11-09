@@ -14,15 +14,16 @@ from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_state_change_event
 
-from .const import LABEL_PC_BUSY
+from .pc import UNNAMED, PcNames
 from .parts import Part
 
 
 class PluginBusy(Part):
     """Which labelled entities keep the PC busy right now."""
 
-    def __init__(self, hass: HomeAssistant) -> None:
+    def __init__(self, hass: HomeAssistant, names: PcNames = UNNAMED) -> None:
         super().__init__(hass)
+        self.labels = names.busy_labels
         self.busy_by: list[str] = []  # entity IDs
         self._labelled: frozenset[str] = frozenset()
         self._unsub_states: CALLBACK_TYPE | None = None
@@ -57,7 +58,9 @@ class PluginBusy(Part):
 
     def _refresh_labelled(self) -> None:
         registry = er.async_get(self.hass)
-        labelled = frozenset(entry.entity_id for entry in er.async_entries_for_label(registry, LABEL_PC_BUSY))
+        labelled = frozenset(
+            entry.entity_id for label in self.labels for entry in er.async_entries_for_label(registry, label)
+        )
         if labelled == self._labelled:
             return
         self._labelled = labelled
