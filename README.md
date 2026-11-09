@@ -210,7 +210,8 @@ without asking is `pc\setup\Uninstall-SteamEngine.ps1 -Yes`. It removes the sche
 the agent, removes the agent's entities (plugin entities too) in Home Assistant and deletes
 `%LOCALAPPDATA%\SteamEngine` (without `-Yes` it only shows what it would do). While a game is being
 installed or uninstalled it stops and asks you to run it again later. Games and the Steam client
-stay.
+stay, and so do the files of your plugins; their entries in `agent\plugins.psd1` go with the
+folder, so keep a copy if you set Steam Engine up again.
 Then remove the integration under *Settings → Devices & services*.
 
 ## Settings

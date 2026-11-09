@@ -15,7 +15,8 @@ What it does (with -Yes):
      steam/library, steam/depots, steam/history). After step 2, so the agent cannot send them again.
   4. Deletes %LOCALAPPDATA%\SteamEngine (with the credentials).
 Games and the Steam client stay untouched. Plugins (e.g. a backup script) have their own parts
-and are not removed here.
+and are not removed here, but their entries in agent\plugins.psd1 go with the folder: keep a copy
+to set Steam Engine up again.
 ASCII only in this file (Windows PowerShell 5.1 reads .ps1 without BOM as ANSI).
 #>
 param(
