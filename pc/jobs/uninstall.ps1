@@ -68,12 +68,6 @@ if (-not $jobLock) {
     $jobLock = Enter-SteamEngineJobLock ($jobLockWaitSec * 1000)
     if (-not $jobLock) { Stop-With 'job_running' $null "another job still runs after $jobLockWaitSec s" }
 }
-# An install job of 0.4 does not take the job lock, only install.lock (only right after an update)
-$holder = Read-SteamInstallMarker $installLock
-if ($holder.Running) {
-    Exit-SteamEngineJobLock $jobLock
-    Stop-With 'job_running' $null "install job of an older version, PID $($holder.Pid)"
-}
 
 $exitCode = 1
 $name = $null

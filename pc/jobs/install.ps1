@@ -915,19 +915,12 @@ try { $processStartUtc = (Get-Process -Id $PID).StartTime.ToUniversalTime() } ca
 # One job at a time. While the job lock is held this copy waits in short steps and looks each time
 # which of its games are still open (Get-OpenAppIds); it ends quietly once none are. A running install
 # job is waited for as long as it runs (every game in it has its own time limits); anything else (an
-# uninstall, the setup) at most $jobLockWaitSec. An install job of 0.4 does not take the job lock,
-# only install.lock: while its process runs, the lock counts as held.
+# uninstall, the setup) at most $jobLockWaitSec.
 $jobLock = Enter-SteamEngineJobLock 0
 $waitedSec = 0
 $waitLogged = $false
-while ($true) {
+while (-not $jobLock) {
     $holder = Read-SteamInstallMarker $lockFile
-    if ($jobLock -and -not $holder.Running) { break }
-    $oldJob = [bool]$jobLock
-    if ($oldJob) {
-        Exit-SteamEngineJobLock $jobLock
-        $jobLock = $null
-    }
     $open = @(Get-OpenAppIds $appIds $holder)
     if ($open.Count -eq 0) {
         # HA sent the command again (it did not see the job start): nothing to do
@@ -947,18 +940,14 @@ while ($true) {
         $waitedSec += $jobLockStepSec
     }
     if (-not $waitLogged) {
-        $what = if ($oldJob) { "an install job of an older version, PID $($holder.Pid)" } elseif ($holder.Running) { "an install job, PID $($holder.Pid)" } else { 'an uninstall or the setup' }
+        $what = if ($holder.Running) { "an install job, PID $($holder.Pid)" } else { 'an uninstall or the setup' }
         Write-Log "Waiting: the job lock is held ($what); open: $($open -join ', ')."
         $waitLogged = $true
     }
-    if ($oldJob) {
-        Start-Sleep -Seconds $jobLockStepSec
-        $jobLock = Enter-SteamEngineJobLock 0
-    } else {
-        $jobLock = Enter-SteamEngineJobLock ($jobLockStepSec * 1000)
-    }
+    $jobLock = Enter-SteamEngineJobLock ($jobLockStepSec * 1000)
 }
 # Also when the lock came at once: a job that ended just before may have had some of the games
+$holder = Read-SteamInstallMarker $lockFile
 $open = @(Get-OpenAppIds $appIds $holder)
 if ($open.Count -eq 0) {
     Write-Log "Skipped: the job that just ended had these games ($($appIds -join ', '))."

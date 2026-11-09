@@ -6,8 +6,7 @@ Removes the PC side of Steam Engine. Counterpart of Install-SteamEngine.ps1.
 
 What it does (with -Yes):
   1. Stops when a Steam job (install or uninstall of a game) runs right now; run it again afterwards.
-  2. Removes the scheduled tasks "Steam Engine Agent" and "Steam Engine Lock" (and "Steam Engine
-     Library" of 0.2 if still there) and stops the agent and the other scripts of Steam Engine that
+  2. Removes the scheduled tasks "Steam Engine Agent" and "Steam Engine Lock" and stops the agent and the other scripts of Steam Engine that
      run from %LOCALAPPDATA%\SteamEngine (e.g. a library report). Windows autologon itself stays as
      it is (to turn it off: Set-Autologon.ps1 -State off, or Install.cmd -Update -Autologon off before
      uninstalling).
@@ -15,8 +14,7 @@ What it does (with -Yes):
      entities (the entities disappear) and the retained states (steam/agent/..., steam/job,
      steam/library, steam/depots, steam/history). After step 2, so the agent cannot send them again.
   4. Deletes %LOCALAPPDATA%\SteamEngine (with the credentials).
-Games, the Steam client and a SteamCMD folder of versions before 0.5 stay untouched (that folder,
-C:\SteamCMD by default, can be deleted by hand). Plugins (e.g. a backup script) have their own parts
+Games and the Steam client stay untouched. Plugins (e.g. a backup script) have their own parts
 and are not removed here.
 ASCII only in this file (Windows PowerShell 5.1 reads .ps1 without BOM as ANSI).
 #>
@@ -26,7 +24,7 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $root = Join-Path $env:LOCALAPPDATA 'SteamEngine'
-$tasks = @('Steam Engine Agent', 'Steam Engine Lock', 'Steam Engine Library')
+$tasks = @('Steam Engine Agent', 'Steam Engine Lock')
 # The shared library of this package (the same version as this script), else the installed one
 $publish = Join-Path (Split-Path $PSScriptRoot -Parent) 'common\mqtt_publish.ps1'
 if (-not (Test-Path -LiteralPath $publish)) { $publish = Join-Path $root 'mqtt_publish.ps1' }
@@ -81,7 +79,6 @@ $cfg = $null
 $cred = $null
 try {
     . $publish
-    if (-not (Get-Command Get-SteamEngineDiscovery -ErrorAction SilentlyContinue)) { throw "$publish is of an older version" }
     if ($SteamEngineNamesProblem) { throw $SteamEngineNamesProblem }
     $cfg = Get-SteamEngineConfig
     $cred = Get-MqttCredentials (Join-Path $root 'mqtt_credentials.txt')
@@ -121,7 +118,7 @@ foreach ($t in $topics) {
 # --- 4. Files ------------------------------------------------------------------------------------
 Write-Host ''; Write-Host '== Files' -ForegroundColor Cyan
 if (Test-Path -LiteralPath $root) { Invoke-Step "delete folder $root" { Remove-Item -LiteralPath $root -Recurse -Force } } else { Info "There is no $root." }
-Info 'Games and the Steam client stay. A SteamCMD folder of an older version (C:\SteamCMD) can be deleted by hand.'
+Info 'Games and the Steam client stay.'
 if ($free) { try { $jobLock.ReleaseMutex() } catch { } }
 Write-Host ''
 if (-not $Yes) { Write-Host 'Dry run finished.' -ForegroundColor Yellow }

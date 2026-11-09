@@ -98,8 +98,8 @@ Options of the setup (below) can be given to `Install.cmd` too, e.g. `Install.cm
 in a command prompt (without `-Update` it runs the whole setup again). The setup asks for the MQTT broker address and login and tries the login with the
 broker before it saves it (a wrong password or address is asked for again), lets you pick the Steam
 library for new games, asks whether to lock the screen after an automatic logon (see below) and
-creates the scheduled task "Steam Engine Agent" (the agent also sends the library every 30 minutes;
-the setup removes the task "Steam Engine Library" of 0.2, which did that before). At the end it says
+creates the scheduled task "Steam Engine Agent" (the agent also sends the library every 30 minutes).
+At the end it says
 whether the agent runs and reaches Home Assistant, and what is left to do there. The MQTT password is
 stored encrypted with Windows DPAPI for your Windows user, so run the setup as the user the scheduled
 tasks run as. That keeps it from other Windows accounts and from copies of the file (backups, another
@@ -133,7 +133,7 @@ itself once the game is closed.
 
 Install folder, name and size of a game come from api.steamcmd.net (a public web API, no SteamCMD
 on the PC). If it does not answer, an update of an installed game still runs (without the space
-check); only a first install fails. SteamCMD itself is no longer used since 0.5.
+check); only a first install fails.
 
 After the agent's first start the device **Steam PC** appears in Home Assistant, and the Steam Engine
 integration reloads by itself to pick up the agent's entities. Until then *Settings → Repairs* says
@@ -198,19 +198,10 @@ of the same version: extract the new `SteamEngine-PC-<version>.zip` and double-c
 powershell -ExecutionPolicy Bypass -File pc\setup\Install-SteamEngine.ps1 -Update
 ```
 
-It only replaces changed scripts (the old one stays as `.bak_<time>`, only the newest per script),
-removes what SteamCMD left in `jobs\` in versions before 0.5, and restarts the agent. At the end it
-shows what the agent warns about at its start (e.g. an entry of `plugins.psd1` it left out). An
-MQTT password still stored in plain text (by an older version, or written by hand as
-`password=...`) is encrypted on the way; copies of the old file (backups) still hold it in plain text,
-so give the MQTT user a new password if that matters to you. If the setup stops with an error, fix
-the cause and run the same command again.
-
-Coming from a version that used SteamCMD (0.2, or 0.3/0.4 with `InstallMethod = 'steamcmd'`): the
-Steam client installs the games now, so it has to sign in by itself when it starts. `InstallMethod`
-and `SteamCmdDir` in `settings.psd1` are ignored. The SteamCMD folder (`C:\SteamCMD` by default,
-with the Steam login SteamCMD stored) stays; delete it by hand. See *Upgrading* in
-[CHANGELOG.md](CHANGELOG.md).
+It only replaces changed scripts (the old one stays as `.bak_<time>`, only the newest per script)
+and restarts the agent. At the end it shows what the agent warns about at its start (e.g. an entry
+of `plugins.psd1` it left out). If the setup stops with an error, fix the cause and run the same
+command again.
 
 ### Uninstalling
 
@@ -219,7 +210,7 @@ without asking is `pc\setup\Uninstall-SteamEngine.ps1 -Yes`. It removes the sche
 the agent, removes the agent's entities (plugin entities too) in Home Assistant and deletes
 `%LOCALAPPDATA%\SteamEngine` (without `-Yes` it only shows what it would do). While a game is being
 installed or uninstalled it stops and asks you to run it again later. Games and the Steam client
-stay; a SteamCMD folder of an older version can be deleted by hand.
+stay.
 Then remove the integration under *Settings → Devices & services*.
 
 ## Settings

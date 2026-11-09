@@ -1,8 +1,7 @@
 # Local settings of Steam Engine on the Windows PC: all keys with their defaults.
 # Live: %LOCALAPPDATA%\SteamEngine\settings.psd1 (created by Install-SteamEngine.ps1; -MqttHost and
 # -InstallLibrary change it, with -Update too). A missing value takes the default from
-# Get-SteamEngineConfig (mqtt_publish.ps1). The keys InstallMethod and SteamCmdDir of versions before
-# 0.5 are ignored (SteamCMD is no longer used).
+# Get-SteamEngineConfig (mqtt_publish.ps1).
 @{
     # Address of the MQTT broker (Mosquitto in Home Assistant)
     MqttHost       = 'homeassistant.local'

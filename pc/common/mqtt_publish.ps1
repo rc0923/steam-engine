@@ -41,8 +41,7 @@ $SteamAppState.Queued = 512 -bor 1024
 # Without the file or a value the default applies. SteamRoot comes from the registry of the Steam client.
 # ConfigProblem says why the file could not be used (fully or in part); empty when it is fine or
 # missing. When the file exists but cannot be read, InstallLibrary stays empty: first installs must
-# not land in the main Steam folder unnoticed. The settings InstallMethod and SteamCmdDir of older
-# versions are ignored.
+# not land in the main Steam folder unnoticed.
 function Get-SteamEngineConfig {
     $cfg = [ordered]@{
         MqttHost       = 'homeassistant.local'
@@ -61,7 +60,7 @@ function Get-SteamEngineConfig {
         try {
             $d = Import-PowerShellDataFile -LiteralPath $f -ErrorAction Stop
             foreach ($k in @($d.Keys)) {
-                if ($k -in @('InstallMethod', 'SteamCmdDir', 'ConfigProblem')) { continue }
+                if ($k -eq 'ConfigProblem') { continue }
                 if ($null -ne $d[$k] -and "$($d[$k])" -ne '') { $cfg[$k] = $d[$k] }
             }
         } catch {
@@ -301,9 +300,7 @@ function Start-SteamClient([int]$WaitExitSec = 0) {
 # One Steam job at a time: install.ps1 and uninstall.ps1 hold the named mutex Local\SteamEngineJob
 # while they work. Windows frees it when the process ends, also when it is killed. install.ps1 also
 # writes jobs\install.lock (Write-SteamInstallMarker) and removes it at its end: a lock file while the
-# mutex is free means the job was interrupted (report.ps1 then reports 'aborted'), unless the process
-# it names still runs (Read-SteamInstallMarker): an install job of 0.4 writes install.lock but does not
-# take the mutex, so right after an update it counts as a held lock.
+# mutex is free means the job was interrupted (report.ps1 then reports 'aborted').
 
 # The mutex when this process owns it now, or $null when another process holds it longer than
 # $TimeoutMs. Release it with Exit-SteamEngineJobLock.
@@ -375,11 +372,10 @@ function Unprotect-SteamEngineSecret([string]$Base64) {
 }
 
 # mqtt_credentials.txt: "username=<user>" and "password_dpapi=<base64>" (see
-# Protect-SteamEngineSecret), written by Install-SteamEngine.ps1. A hand-written "password=<plain
-# text>" is read too and wins over the encrypted line (the setup never writes both); the next run of
-# the setup encrypts it. Problem says why the login cannot be used, without any secret.
+# Protect-SteamEngineSecret), written by Install-SteamEngine.ps1 (UTF-8). Problem says why the login
+# cannot be used, without any secret.
 function Get-MqttCredentials([string]$Path) {
-    $result = [ordered]@{ Username = ''; Password = ''; PlainText = $false; Problem = '' }
+    $result = [ordered]@{ Username = ''; Password = ''; Problem = '' }
     $hint = 'enter it again with Install-SteamEngine.ps1 -Update -MqttLogin'
     # The setup replaces the file now and then: a read in that moment finds it missing or locked
     $bytes = $null
@@ -390,25 +386,13 @@ function Get-MqttCredentials([string]$Path) {
         $result.Problem = if (Test-Path -LiteralPath $Path) { "file not readable, $hint" } else { "file missing, $hint" }
         return $result
     }
-    # A BOM decides; without one UTF-8 if the bytes are valid UTF-8, else ANSI (a file written by hand
-    # with Set-Content or an ANSI editor; a non-ASCII password must not be garbled before encrypting)
-    $text = $null
-    foreach ($enc in @((New-Object System.Text.UTF8Encoding($false, $true)), [System.Text.Encoding]::Default)) {
-        try {
-            $reader = New-Object System.IO.StreamReader(([System.IO.MemoryStream]::new($bytes)), $enc, $true)
-            try { $text = $reader.ReadToEnd() } finally { $reader.Dispose() }
-            break
-        } catch { }
-    }
+    $text = [System.Text.Encoding]::UTF8.GetString($bytes)
     $protected = ''
     foreach ($line in ($text -split "`r?`n")) {
         if ($line -match '^\s*username\s*=\s*(.*)$') { $result.Username = $matches[1].Trim() }
         elseif ($line -match '^\s*password_dpapi\s*=\s*(.*)$') { $protected = $matches[1].Trim() }
-        elseif ($line -match '^\s*password\s*=\s*(.*)$') { $result.Password = $matches[1].Trim() }
     }
-    if ($result.Password) {
-        $result.PlainText = $true
-    } elseif ($protected) {
+    if ($protected) {
         try {
             $result.Password = Unprotect-SteamEngineSecret $protected
         } catch {
@@ -430,7 +414,7 @@ function Save-MqttCredentials([string]$Path, [string]$Username, [string]$Passwor
     # UTF-8 without BOM, CRLF
     [System.IO.File]::WriteAllLines($tmp, [string[]]@("username=$Username", "password_dpapi=$(Protect-SteamEngineSecret $Password)"))
     $check = Get-MqttCredentials $tmp
-    if ($check.Username -cne $Username.Trim() -or $check.Password -cne $Password -or $check.PlainText) {
+    if ($check.Username -cne $Username.Trim() -or $check.Password -cne $Password) {
         Remove-Item -LiteralPath $tmp -Force
         throw 'The MQTT login could not be stored readably.'
     }
@@ -717,12 +701,11 @@ function Get-MqttRetainedMessage {
 # Defined once for the agent, which announces the entities, the jobs and report.ps1, which send on the
 # topics, and Uninstall-SteamEngine.ps1, which clears them (see PROTOCOL.md).
 #
-# A PC without a name (the only PC, the default) keeps the names of the versions before 0.7: topics
-# steam/..., device "Steam PC" (identifier steam_pc), the legacy unique IDs and the entity IDs
+# A PC without a name (the only PC, the default) keeps its frozen names: topics steam/..., device "Steam PC" (identifier steam_pc), the legacy unique IDs and the entity IDs
 # <domain>.steam_pc_<key>. A named PC (one more PC on the same Home Assistant) gets names of its own:
 # topics steam/pc/<id>/..., device <name> (steam_pc_<id>), unique IDs steam_pc_<id>_<key> and entity
 # IDs <domain>.steam_pc_<id>_<key>. Its ID comes from the name: a-z and 0-9, at most 16 characters
-# (Kinder-PC -> kinderpc). Only the unnamed PC is used so far.
+# (Kinder-PC -> kinderpc).
 
 # The ID of a PC name; '' for no name. Throws when a name gives no usable ID (e.g. only symbols).
 function ConvertTo-SteamEnginePcId([string]$Name) {
@@ -824,7 +807,7 @@ function Get-SteamEngineDiscovery($Names = $SteamEngineNames) {
     $device = [ordered]@{ identifiers = @($Names.DeviceId); name = $Names.DeviceName; manufacturer = 'Steam Engine' }
     $list = New-Object System.Collections.ArrayList
     # name, unique_id and default_entity_id first, then the rest in its order (the payload of the
-    # unnamed PC stays the same as before 0.7)
+    # unnamed PC must not change)
     $add = {
         param([string]$component, [string]$legacyId, [string]$key, $cfg)
         $uid = Get-SteamEngineUniqueId $Names $legacyId $key
@@ -925,7 +908,7 @@ function Get-SteamEngineDiscovery($Names = $SteamEngineNames) {
         device                = $device
     })
     # PC buttons, available while the agent is online (key: the command, also the end of the entity
-    # ID button.steam_pc_<key>). Close games: since 0.5; an older agent ignores the command.
+    # ID button.steam_pc_<key>).
     foreach ($k in @(
             @{ uid = 'herunterfahren'; key = 'shutdown';    name = 'Shut down PC'; icon = 'mdi:power' },
             @{ uid = 'neustarten';     key = 'restart';     name = 'Restart PC';   icon = 'mdi:restart' },

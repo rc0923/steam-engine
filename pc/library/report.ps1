@@ -114,9 +114,8 @@ try {
         # Held = a job runs (install.ps1 also starts this report while it holds the lock)
         $jobLock = Enter-SteamEngineJobLock 0
         # Looked at again with the lock: a job that ended cleanly just now removed install.lock before
-        # it freed the lock. An install job of 0.4 (right after an update) does not take the lock, only
-        # install.lock: nothing was interrupted while its process runs.
-        if ($jobLock -and (-not (Test-Path -LiteralPath $installLock) -or (Read-SteamInstallMarker $installLock).Running)) {
+        # it freed the lock.
+        if ($jobLock -and -not (Test-Path -LiteralPath $installLock)) {
             Exit-SteamEngineJobLock $jobLock
             $jobLock = $null
         }

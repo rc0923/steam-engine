@@ -21,22 +21,19 @@ Layout on the PC (%LOCALAPPDATA%\SteamEngine):
 What it does:
   1. Checks for Windows PowerShell 5.1 and the Steam client.
   2. Copies the scripts from this repository. Of every script only the newest old version stays as
-     .bak_<time>. Removes what SteamCMD left in jobs\ in versions before 0.5 (steam_login.txt and
-     its logs); the SteamCMD folder itself stays and can be deleted by hand.
+     .bak_<time>.
   3. Creates settings.psd1 (MQTT address, library for new games, the PC's name; all keys in
      settings.example.psd1) and mqtt_credentials.txt, only if they are missing or -New is given (the MQTT login also with
      -MqttLogin). -MqttHost and -InstallLibrary also change an existing settings.psd1, with -Update
      too; the library must be one of the Steam client's libraries. Passwords are asked for hidden and
      never printed. The MQTT password is stored encrypted with DPAPI, readable only for this Windows
-     user on this PC; a password in plain text (older versions, or written by hand) is encrypted on
-     every run, also with -Update. A new login is tried with the broker before it is saved (three
+     user on this PC. A new login is tried with the broker before it is saved (three
      tries; an unreachable broker asks for its address again if that was asked in this run); a kept
      login is tried too, a failure then only warns. The name is only for a second PC on the same
      Home Assistant (the first one needs none); a new setup checks with the broker that no other
      computer runs under that name (steam/.../agent/info) and stops unless you confirm.
   4. Creates the scheduled task "Steam Engine Agent" (at logon, without a window) if it is missing or
-     on a new setup, and removes the task "Steam Engine Library" of 0.2 (the agent starts the library
-     report itself now). Of the task definitions saved in agent\task_backup the newest three per task
+     on a new setup. Of the task definitions saved in agent\task_backup the newest three per task
      stay. With -Autologon on|off it turns Windows autologon on or off with Set-Autologon.ps1
      (password checked first and stored encrypted, asked for in a window with administrator rights);
      a setup without -Update asks for it while autologon is off.
@@ -69,10 +66,7 @@ $dirLibrary = Join-Path $root 'library'
 $cfgFile    = Join-Path $root 'settings.psd1'
 $credFile   = Join-Path $root 'mqtt_credentials.txt'
 $taskAgent   = 'Steam Engine Agent'
-$taskLibrary = 'Steam Engine Library'   # until 0.2; removed in step 4, the agent starts the report
 $taskLock    = 'Steam Engine Lock'
-# What SteamCMD (removed in 0.5) left in jobs\: the account name for its login and its logs
-$steamCmdLeftovers = '^(steam_login\.txt|steamcmd_last_\d+(_stderr)?\.log|appinfo_\d+\.log(\.err)?)$'
 # Written into a new settings.psd1; -New keeps the port of the old one
 $mqttPortSetting = 1883
 
@@ -317,21 +311,13 @@ foreach ($c in $copies) {
     }
     Remove-OldBackups $target
 }
-# SteamCMD is no longer used (0.5): its login name and logs in jobs\ go, its folder stays
-foreach ($f in @(Get-ChildItem -LiteralPath $dirJobs -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match $steamCmdLeftovers })) {
-    Remove-Item -LiteralPath $f.FullName -Force
-    Info "$($f.Name): removed (SteamCMD is no longer used)."
-}
 # The shared functions (libraries, settings, MQTT login) from the file just copied
 . (Join-Path $root 'mqtt_publish.ps1')
 
 # --- 3. Settings and credentials --------------------------------------------------------
 if ((Test-Path -LiteralPath $cfgFile) -and -not $New) {
-    $old = $null
-    try { $old = Import-PowerShellDataFile -LiteralPath $cfgFile } catch { }
     $change = $PSBoundParameters.ContainsKey('MqttHost') -or $PSBoundParameters.ContainsKey('InstallLibrary')
-    $legacy = $old -and ($old.ContainsKey('InstallMethod') -or $old.ContainsKey('SteamCmdDir'))
-    if ($change -or $legacy -or -not $Update) { Step 'Settings' }
+    if ($change -or -not $Update) { Step 'Settings' }
     if ($PSBoundParameters.ContainsKey('MqttHost')) {
         if ($MqttHost -match '^\S+$') { [void](Set-SettingValue 'MqttHost' $MqttHost) } else { Warn "'$MqttHost' is no MQTT address, MqttHost not changed." }
     }
@@ -343,16 +329,6 @@ if ((Test-Path -LiteralPath $cfgFile) -and -not $New) {
         } else {
             Warn "'$InstallLibrary' is not a library of the Steam client, InstallLibrary not changed. Add the folder in Steam first (Settings > Storage)."
         }
-    }
-    if ($legacy) {
-        # Older versions could install with SteamCMD; the keys stay in the file but are not used
-        Info 'settings.psd1 still names InstallMethod or SteamCmdDir: no longer used, the Steam client installs the games.'
-        if ($old.InstallMethod -eq 'steamcmd') { Warn 'The Steam client has to sign in by itself when it starts (account remembered, not in offline mode).' }
-        $cmdDir = if ($old.SteamCmdDir) { "$($old.SteamCmdDir)" } else { 'C:\SteamCMD' }
-        # Path.Combine: Join-Path throws for a drive that is not there
-        $cmdExe = $null
-        try { $cmdExe = [System.IO.Path]::Combine($cmdDir, 'steamcmd.exe') } catch { }
-        if ($cmdExe -and (Test-Path -LiteralPath $cmdExe)) { Info "The SteamCMD folder $cmdDir (with its stored Steam login) can be deleted by hand." }
     }
     if ($PSBoundParameters.ContainsKey('PcName')) {
         Warn 'The name of a PC that is set up cannot be changed with -PcName (its entities in Home Assistant would stay behind). Remove it with Uninstall.cmd and set it up again, or use -New.'
@@ -441,7 +417,7 @@ if ((Test-Path -LiteralPath $cfgFile) -and -not $New) {
 $cfgNow = Get-SteamEngineConfig
 if ($cfgNow.ConfigProblem) { Warn "$($cfgNow.ConfigProblem)." }
 
-# --- 3b. MQTT login (also with -Update: a password in plain text gets encrypted) ---------------
+# --- 3b. MQTT login --------------------------------------------------------------------------
 Step 'MQTT login'
 $current = Get-MqttCredentials $credFile
 $loginOk = $false
@@ -485,14 +461,6 @@ if ($New -or $MqttLogin -or (-not $Update -and -not (Test-Path -LiteralPath $cre
     $loginTested = $true
     if ($loginOk) { Info "The login works (broker $($cfg.MqttHost))." }
     Info 'mqtt_credentials.txt saved, the password encrypted for this Windows user.'
-} elseif ($current.PlainText -and -not $current.Problem) {
-    # A plain file keeps working, so a failure here (read-only file) does not stop the update
-    try {
-        Save-MqttCredentials $credFile $current.Username $current.Password
-        Info 'mqtt_credentials.txt: the password is now encrypted for this Windows user.'
-    } catch {
-        Warn "mqtt_credentials.txt: could not encrypt the password, it stays in plain text ($($_.Exception.Message))."
-    }
 } elseif ($current.Problem) {
     Warn "mqtt_credentials.txt: $($current.Problem)."
 } else {
@@ -519,7 +487,7 @@ if (-not $loginTested) {
 
 # --- 3c. Another computer under this PC's name? -------------------------------------------------
 # Only on a setup (not -Update) with a working login. The agent of every PC tells on its info topic
-# which computer it runs on (since 0.7); an agent before 0.7 sends no info, but its status topic.
+# which computer it runs on.
 if (-not $Update -and $loginOk) {
     $names = Get-SteamEngineNames (Get-SteamEngineConfig).PcName
     $cfg = Get-SteamEngineConfig
@@ -538,8 +506,6 @@ if (-not $Update -and $loginOk) {
         if ($infoText) {
             $info = $infoText | ConvertFrom-Json
             if ("$($info.computer)" -and "$($info.computer)" -ne $env:COMPUTERNAME) { $other = "the computer $($info.computer)" }
-        } elseif ($firstSetup -and (& $read $names.Topic.AgentStatus)) {
-            $other = 'another computer (with a version before 0.7), or this one before a new Windows'
         }
     } catch {
         Warn "Could not check whether another computer uses this PC name ($($_.Exception.Message))."
@@ -559,14 +525,6 @@ if (-not $Update -and $loginOk) {
 if (-not $Update -or -not (Get-ScheduledTask -TaskName $taskAgent -ErrorAction SilentlyContinue)) {
     Step 'Scheduled task'
     Register-Task $taskAgent (Join-Path $dirAgent 'steam-agent.ps1') 'PT1M' 'PT0S'
-}
-# Until 0.2 the library report had a task of its own; the agent copied in step 2 starts it now
-if (Get-ScheduledTask -TaskName $taskLibrary -ErrorAction SilentlyContinue) {
-    Step 'Remove the task of the library report'
-    Stop-ScheduledTask -TaskName $taskLibrary -ErrorAction SilentlyContinue
-    [void](Save-TaskDefinition $taskLibrary)
-    Unregister-ScheduledTask -TaskName $taskLibrary -Confirm:$false
-    Info "Task $taskLibrary removed, the agent starts the library report now (definition saved in agent\task_backup)."
 }
 # Autologon: a setup without -Update asks while it is off. Set-Autologon.ps1 asks for the password
 # in a window with administrator rights; this script keeps running without them.
