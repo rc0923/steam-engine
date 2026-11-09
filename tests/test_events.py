@@ -36,7 +36,9 @@ def _catch(hass: HomeAssistant, event_type: str) -> list[dict[str, Any]]:
 
     @callback
     def listener(event: Event) -> None:
-        caught.append(dict(event.data))
+        data = dict(event.data)
+        assert data.pop("pc") == ""  # the PC without a name
+        caught.append(data)
 
     hass.bus.async_listen(event_type, listener)
     return caught

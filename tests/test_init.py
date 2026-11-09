@@ -297,8 +297,12 @@ async def test_one_steam_account_on_two_pcs(hass: HomeAssistant, aioclient_mock:
     aioclient_mock.get(OWNED_URL, json=owned("10"))
     hass.states.async_set(LIBRARY, str(len(GAMES)), {"games": GAMES})
     hass.states.async_set("sensor.steam_pc_kinderpc_library", "0", {"games": []})
+    # The Kinder-PC is on and its agent reports (as _pc_on in test_jobs_power.py)
     hass.states.async_set("binary_sensor.steam_pc_kinderpc_agent_online", "on")
     hass.states.async_set("binary_sensor.steam_pc_kinderpc_game_running", "off", {"appid": 0})
+    hass.states.async_set("sensor.steam_pc_kinderpc_network", "100", {"unit_of_measurement": "B/s"})
+    hass.states.async_set("button.steam_pc_kinderpc_shutdown", "unknown")
+    hass.states.async_set("sensor.steam_pc_kinderpc_last_input", (dt_util.utcnow() - timedelta(hours=2)).isoformat())
     options = merged_options(
         {
             const.SECTION_NOTIFY: {const.CONF_NOTIFY_SERVICE: "phone"},
@@ -331,7 +335,9 @@ async def test_one_steam_account_on_two_pcs(hass: HomeAssistant, aioclient_mock:
 
     # The Kinder-PC's button: its agent gets the job, not the other PC's
     hass.bus.async_fire("mobile_app_notification_action", {"action": "STEAM_ENGINE_INSTALL_PURCHASES_50@kinderpc"})
-    await hass.async_block_till_done()
+    for _ in range(3):
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=3))
+        await hass.async_block_till_done()
     installs = [c.data for c in publishes if str(c.data.get("payload", "")).startswith("install:")]
     assert installs == [{"topic": "steam/pc/kinderpc/agent/command", "payload": "install:50,"}]
 
