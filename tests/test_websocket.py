@@ -74,13 +74,13 @@ async def test_entities_by_unique_id(hass: HomeAssistant, hass_ws_client: WebSoc
     assert msg["result"]["entities"]["updates"] == "sensor.my_updates"
 
     # An agent button is found by its unique ID, under whatever entity ID it has
-    lock = registry.async_get_or_create("button", "mqtt", "steam_agent_sperren")
+    lock = registry.async_get_or_create("button", "mqtt", "steam_pc_lock")
     registry.async_update_entity(lock.entity_id, new_entity_id="button.my_pc_lock")
     await hass.async_block_till_done()
     msg = await _entities(hass_ws_client, hass)
     assert msg["result"]["agent"]["lock_button"] == "button.my_pc_lock"
     assert msg["result"]["agent"]["restart_button"] == "button.steam_pc_restart"
-    close = registry.async_get_or_create("button", "mqtt", "steam_agent_close_games")
+    close = registry.async_get_or_create("button", "mqtt", "steam_pc_close_games")
     registry.async_update_entity(close.entity_id, new_entity_id="button.my_pc_close_games")
     await hass.async_block_till_done()
     msg = await _entities(hass_ws_client, hass)

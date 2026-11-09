@@ -217,26 +217,27 @@ config (empty retained message) on its next connect. An entry it leaves out beca
 (e.g. a busy entry without `Processes`) keeps its entity, and nothing is cleared while `plugins.psd1`
 cannot be read.
 
-The unique IDs are frozen legacy IDs and must never change: Home Assistant knows each entity by its
-unique ID, and a new one orphans the entity together with its history, area and labels. The
+The unique IDs are `steam_pc_<key>` (`steam_pc_<id>_<key>` for a named PC) and must not change:
+Home Assistant knows each entity by its unique ID, and a new one orphans the entity together with its
+history, area and labels. The
 integration finds the agent's entities by these unique IDs. `default_entity_id` (Home Assistant
 2025.10 or newer) only names entities new to Home Assistant; existing entities keep their entity ID.
 
-| Entity | Component | Unique ID (frozen) | Default entity ID |
+| Entity | Component | Unique ID | Default entity ID |
 |---|---|---|---|
-| Steam library | sensor | `steam_bibliothek` | `sensor.steam_pc_library` |
-| Steam job | sensor | `steam_installation_status` | `sensor.steam_pc_install_status` |
-| Update history | sensor | `steam_verlauf` | `sensor.steam_pc_history` |
-| Agent online | binary_sensor | `steam_agent_online` | `binary_sensor.steam_pc_agent_online` |
-| Steam downloading | binary_sensor | `steam_agent_steam_laedt` | `binary_sensor.steam_pc_steam_downloading` |
-| Steam running | binary_sensor | `steam_agent_steam_laeuft` | `binary_sensor.steam_pc_steam_running` |
-| Game running | binary_sensor | `steam_agent_spiel_laeuft` | `binary_sensor.steam_pc_game_running` |
-| Last input | sensor | `steam_agent_zuletzt_aktiv` | `sensor.steam_pc_last_input` |
-| Network throughput | sensor | `steam_agent_netzwerk` | `sensor.steam_pc_network` |
-| Steam library free space | sensor | `steam_agent_bibliothek_frei` | `sensor.steam_pc_library_free` |
-| Shut down PC | button | `steam_agent_herunterfahren` | `button.steam_pc_shutdown` |
-| Restart PC | button | `steam_agent_neustarten` | `button.steam_pc_restart` |
-| Lock PC | button | `steam_agent_sperren` | `button.steam_pc_lock` |
-| Close games | button | `steam_agent_close_games` | `button.steam_pc_close_games` |
-| Run `<name>` (plugin command) | button | `steam_agent_cmd_<name>` | `button.steam_pc_run_<name>` |
-| Busy `<name>` (plugin busy entry) | binary_sensor | `steam_agent_busy_<name>` | `binary_sensor.steam_pc_busy_<name>` |
+| Steam library | sensor | `steam_pc_library` | `sensor.steam_pc_library` |
+| Steam job | sensor | `steam_pc_install_status` | `sensor.steam_pc_install_status` |
+| Update history | sensor | `steam_pc_history` | `sensor.steam_pc_history` |
+| Agent online | binary_sensor | `steam_pc_agent_online` | `binary_sensor.steam_pc_agent_online` |
+| Steam downloading | binary_sensor | `steam_pc_steam_downloading` | `binary_sensor.steam_pc_steam_downloading` |
+| Steam running | binary_sensor | `steam_pc_steam_running` | `binary_sensor.steam_pc_steam_running` |
+| Game running | binary_sensor | `steam_pc_game_running` | `binary_sensor.steam_pc_game_running` |
+| Last input | sensor | `steam_pc_last_input` | `sensor.steam_pc_last_input` |
+| Network throughput | sensor | `steam_pc_network` | `sensor.steam_pc_network` |
+| Steam library free space | sensor | `steam_pc_library_free` | `sensor.steam_pc_library_free` |
+| Shut down PC | button | `steam_pc_shutdown` | `button.steam_pc_shutdown` |
+| Restart PC | button | `steam_pc_restart` | `button.steam_pc_restart` |
+| Lock PC | button | `steam_pc_lock` | `button.steam_pc_lock` |
+| Close games | button | `steam_pc_close_games` | `button.steam_pc_close_games` |
+| Run `<name>` (plugin command) | button | `steam_pc_run_<name>` | `button.steam_pc_run_<name>` |
+| Busy `<name>` (plugin busy entry) | binary_sensor | `steam_pc_busy_<name>` | `binary_sensor.steam_pc_busy_<name>` |

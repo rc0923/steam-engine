@@ -6,7 +6,7 @@ because automations, dashboards, pushes on phones and the history hang on them. 
 PCs on one Home Assistant) gets names of its own, the same as the PC side makes them (Get-SteamEngineNames in mqtt_publish.ps1, see PROTOCOL.md):
 
 - topics steam/pc/<id>/... instead of steam/...
-- agent unique IDs and entity IDs steam_pc_<id>_<key>
+- agent unique IDs and entity IDs steam_pc_<id>_<key> (steam_pc_<key> without a name)
 - own entity IDs <domain>.steam_engine_<id>_<key>, device "Steam Engine <name>"
 - push tags <tag>_<id>, push actions <action>@<id>, store steam_engine.lists_<id>, label pc_busy_<id>
 - push titles "<name>: ..." (only while there is more than one PC)
@@ -18,29 +18,27 @@ from collections.abc import Callable
 from dataclasses import dataclass
 import re
 
-# The agent's entities the integration reads: field -> (legacy unique ID of the unnamed PC, key).
-# The legacy unique IDs are frozen (HA binds entity ID, name, area, labels and history to them, and
-# the PC side sends exactly these). The key is the end of the entity ID (sensor.steam_pc_<key>).
-AGENT_ENTITIES: dict[str, tuple[str, str, str]] = {
-    # field: (domain, legacy unique ID, key)
-    "library": ("sensor", "steam_bibliothek", "library"),
-    "install_status": ("sensor", "steam_installation_status", "install_status"),
-    "history": ("sensor", "steam_verlauf", "history"),
-    "agent_online": ("binary_sensor", "steam_agent_online", "agent_online"),
-    "steam_downloading": ("binary_sensor", "steam_agent_steam_laedt", "steam_downloading"),
-    "steam_running": ("binary_sensor", "steam_agent_steam_laeuft", "steam_running"),
-    "game_running": ("binary_sensor", "steam_agent_spiel_laeuft", "game_running"),
-    "last_input": ("sensor", "steam_agent_zuletzt_aktiv", "last_input"),
-    "network": ("sensor", "steam_agent_netzwerk", "network"),
-    "shutdown_button": ("button", "steam_agent_herunterfahren", "shutdown"),
+# The agent's entities the integration reads: field -> (domain, key). Unique ID steam_pc_<key>, entity
+# ID <domain>.steam_pc_<key> (steam_pc_<id>_<key> for a named PC), as the PC side makes them.
+AGENT_ENTITIES: dict[str, tuple[str, str]] = {
+    "library": ("sensor", "library"),
+    "install_status": ("sensor", "install_status"),
+    "history": ("sensor", "history"),
+    "agent_online": ("binary_sensor", "agent_online"),
+    "steam_downloading": ("binary_sensor", "steam_downloading"),
+    "steam_running": ("binary_sensor", "steam_running"),
+    "game_running": ("binary_sensor", "game_running"),
+    "last_input": ("sensor", "last_input"),
+    "network": ("sensor", "network"),
+    "shutdown_button": ("button", "shutdown"),
 }
 
 # Agent entities only the dashboard card reads (websocket.py), same form as AGENT_ENTITIES
-CARD_AGENT_ENTITIES: dict[str, tuple[str, str, str]] = {
-    "library_free": ("sensor", "steam_agent_bibliothek_frei", "library_free"),
-    "restart_button": ("button", "steam_agent_neustarten", "restart"),
-    "lock_button": ("button", "steam_agent_sperren", "lock"),
-    "close_games_button": ("button", "steam_agent_close_games", "close_games"),
+CARD_AGENT_ENTITIES: dict[str, tuple[str, str]] = {
+    "library_free": ("sensor", "library_free"),
+    "restart_button": ("button", "restart"),
+    "lock_button": ("button", "lock"),
+    "close_games_button": ("button", "close_games"),
 }
 
 _UMLAUTS = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss"})
@@ -99,9 +97,9 @@ class PcNames:
 
     def agent_entity(self, field: str) -> tuple[str, str]:
         """(unique ID, default entity ID) of one of the agent's entities (AGENT_ENTITIES)."""
-        domain, legacy_id, key = AGENT_ENTITIES.get(field) or CARD_AGENT_ENTITIES[field]
+        domain, key = AGENT_ENTITIES.get(field) or CARD_AGENT_ENTITIES[field]
         prefix = f"steam_pc_{self.pc_id}_" if self.named else "steam_pc_"
-        return (prefix + key if self.named else legacy_id), f"{domain}.{prefix}{key}"
+        return prefix + key, f"{domain}.{prefix}{key}"
 
     @property
     def agent_device(self) -> tuple[str, str]:

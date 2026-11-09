@@ -36,16 +36,16 @@ OWN_ENTITY_IDS = {
 }
 
 AGENT_UNIQUE_IDS = {
-    "library": ("steam_bibliothek", "sensor.steam_pc_library"),
-    "install_status": ("steam_installation_status", "sensor.steam_pc_install_status"),
-    "history": ("steam_verlauf", "sensor.steam_pc_history"),
-    "agent_online": ("steam_agent_online", "binary_sensor.steam_pc_agent_online"),
-    "steam_downloading": ("steam_agent_steam_laedt", "binary_sensor.steam_pc_steam_downloading"),
-    "steam_running": ("steam_agent_steam_laeuft", "binary_sensor.steam_pc_steam_running"),
-    "game_running": ("steam_agent_spiel_laeuft", "binary_sensor.steam_pc_game_running"),
-    "last_input": ("steam_agent_zuletzt_aktiv", "sensor.steam_pc_last_input"),
-    "network": ("steam_agent_netzwerk", "sensor.steam_pc_network"),
-    "shutdown_button": ("steam_agent_herunterfahren", "button.steam_pc_shutdown"),
+    "library": ("steam_pc_library", "sensor.steam_pc_library"),
+    "install_status": ("steam_pc_install_status", "sensor.steam_pc_install_status"),
+    "history": ("steam_pc_history", "sensor.steam_pc_history"),
+    "agent_online": ("steam_pc_agent_online", "binary_sensor.steam_pc_agent_online"),
+    "steam_downloading": ("steam_pc_steam_downloading", "binary_sensor.steam_pc_steam_downloading"),
+    "steam_running": ("steam_pc_steam_running", "binary_sensor.steam_pc_steam_running"),
+    "game_running": ("steam_pc_game_running", "binary_sensor.steam_pc_game_running"),
+    "last_input": ("steam_pc_last_input", "sensor.steam_pc_last_input"),
+    "network": ("steam_pc_network", "sensor.steam_pc_network"),
+    "shutdown_button": ("steam_pc_shutdown", "button.steam_pc_shutdown"),
 }
 
 TAGS = {

@@ -29,6 +29,12 @@
   `.storage` and the label "PC busy" are kept apart. The PC without a name keeps all of them as they
   are.
 
+### Breaking
+
+- The agent's entities have English unique IDs now, `steam_pc_<key>` like their entity IDs (e.g.
+  `steam_pc_lock` instead of `steam_agent_sperren`); plugin entities `steam_pc_run_<name>` and
+  `steam_pc_busy_<name>`.
+
 ### Removed
 
 - Upgrade paths from older versions, which nobody needs before the first public release: the setup no

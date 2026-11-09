@@ -29,8 +29,7 @@ RELOAD_DELAY = timedelta(seconds=10)
 
 PLATFORM = "mqtt"
 
-# field: (unique_id, default entity ID) of the unnamed PC (pc.py, where the frozen legacy unique IDs
-# are). The domain is the one of the default entity ID. The default entity ID is the
+# field: (unique_id, default entity ID) of the unnamed PC (pc.py). The domain is the one of the default entity ID. The default entity ID is the
 # default_entity_id of the discovery config; it only applies to a newly created entity, an existing
 # one keeps its entity ID. The agent's other discovery entities (free space, restart and lock buttons,
 # plugin buttons and busy sensors) follow the same rules; the integration does not read them.
