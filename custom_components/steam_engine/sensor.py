@@ -152,7 +152,7 @@ class SteamNotInstalledSensor(_SourceSensor[SteamOwned], RestoreEntity):
 
     _attr_icon = "mdi:tray-arrow-down"
     # Large accounts would go over the recorder's attribute limit; the state (the count) is recorded
-    _unrecorded_attributes = frozenset({"games", "owned", "new", "with_free_games"})
+    _unrecorded_attributes = frozenset({"games", "owned", "new"})
 
     def __init__(self, entry: ConfigEntry, owned: SteamOwned) -> None:
         super().__init__(entry, owned, KEY_NOT_INSTALLED, NOT_INSTALLED_SENSOR_ENTITY_ID)
@@ -165,7 +165,6 @@ class SteamNotInstalledSensor(_SourceSensor[SteamOwned], RestoreEntity):
             self._source.restore(
                 list(games) if isinstance(games, list) else None,
                 [str(i) for i in owned] if isinstance(owned, list) else None,
-                last.attributes.get("with_free_games") is True,
             )
         await super().async_added_to_hass()
 
@@ -179,7 +178,6 @@ class SteamNotInstalledSensor(_SourceSensor[SteamOwned], RestoreEntity):
             "games": self._source.missing,
             "owned": self._source.owned,
             "new": self._source.new,
-            "with_free_games": self._source.with_free,
         }
 
 

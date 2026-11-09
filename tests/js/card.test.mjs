@@ -70,7 +70,7 @@ test('the configuration gets its defaults and refuses unknown sections', () => {
   assert.equal(config.actions_when_pc_off, true);
   assert.equal(config.title, '');
 
-  const own = card.normalizeConfig({ sections: ['installed', 'status', 'installed'], collapsed: [], show_images: false, actions_when_pc_off: false, title: 'Steam' });
+  const own = card.normalizeConfig({ sections: ['installed', 'status', 'installed'], show_images: false, actions_when_pc_off: false, title: 'Steam' });
   assert.deepEqual(own.sections, ['installed', 'status']);
   assert.equal(own.show_images, false);
   assert.equal(own.actions_when_pc_off, false);
@@ -96,13 +96,6 @@ test('one card per PC: the option pc goes to every command and action', () => {
   assert.equal(card.loadErrorText('de', { code: 'not_loaded' }, kids), 'Steam Engine ist nicht eingerichtet.');
   assert.match(card.loadErrorText('en', { code: 'pc_needed' }, {}), /several PCs/);
   assert.match(card.loadErrorText('en', { code: 'x', message: 'boom' }, {}), /boom/);
-});
-
-test('collapsed is deprecated: accepted whatever it holds, and ignored', () => {
-  assert.doesNotThrow(() => card.normalizeConfig({ collapsed: ['nonsense'] }));
-  assert.doesNotThrow(() => card.normalizeConfig({ collapsed: 'pc' }));
-  assert.deepEqual(card.normalizeConfig({ collapsed: ['installed'] }).sections, card.SECTIONS);
-  assert.equal('isCollapsed' in card, false);
 });
 
 const tabModel = (updates = 2) => ({
@@ -1087,7 +1080,7 @@ test('a waiting game is marked in the rows, the grid and its sheet', () => {
   assert.deepEqual(card.sheetActions(detail, m, card.normalizeConfig({})), ['launch', 'update', 'auto', 'uninstall']);
   assert.deepEqual(keys(card.sheetFlags('en', card.gameDetail('en', '8', m))), ['badge_deferred', 'badge_new', 'not_installed']);
   assert.equal(card.gameDetail('en', '2', m).deferred, false);
-  // Models without the attributes (older integration) mark nothing
+  // Models without the attributes mark nothing
   assert.equal(card.gameDetail('en', '4', libModel()).deferred, false);
 });
 
@@ -1124,7 +1117,7 @@ test('resolved images: the resolved URL wins, the CDN path is the fallback', () 
   assert.equal(card.steamImageUrl(images, '2807960'), BF6_HEADER);
   // Only one size resolved: the other is still better than Steam's grey placeholder
   assert.equal(card.steamImageUrl(images, '1', 'capsule'), BF6_HEADER);
-  // Not resolved (or an older integration): the old paths, or the given fallback
+  // Not resolved yet: the old paths, or the given fallback
   assert.equal(card.steamImageUrl(images, '440', 'header'), card.pictureUrl('440'));
   assert.equal(card.steamImageUrl(images, '440', 'capsule'), card.capsuleUrl('440'));
   assert.equal(card.steamImageUrl({}, '440', 'header', '/local/raft.jpg'), '/local/raft.jpg');
@@ -1153,7 +1146,7 @@ test('resolved images: the model, the running game and the confirmations use the
   const m = card.buildModel(states, ids, '', images);
   assert.equal(m.current.picture, BF6_HEADER);
   assert.equal(m.images, images);
-  // Without resolved images (older integration) the sensor's picture stays
+  // Without resolved images the sensor's picture stays
   const plain = card.buildModel(states, ids);
   assert.equal(plain.current.picture, 'https://cdn.cloudflare.steamstatic.com/steam/apps/2807960/header.jpg');
   assert.deepEqual(plain.images, {});

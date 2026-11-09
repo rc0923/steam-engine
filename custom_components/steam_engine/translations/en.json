@@ -15,7 +15,7 @@
             "data_description": {
               "reachable_entity": "Binary sensor that is on while the PC is running, e.g. a Ping sensor.",
               "wake_entity": "Button, switch or script that turns the PC on (Wake-on-LAN, smart plug, relay).",
-              "launch_unlocked": "Only when a game is started from Home Assistant while the PC is off: the PC is switched on and the lock after the automatic sign-in is left out once, so the game can start. Security trade-off: until you lock it, anyone at the PC can use it. The note for the PC is valid for 10 minutes. Needs the PC side of 0.6."
+              "launch_unlocked": "Only when a game is started from Home Assistant while the PC is off: the PC is switched on and the lock after the automatic sign-in is left out once, so the game can start. Security trade-off: until you lock it, anyone at the PC can use it. The note for the PC is valid for 10 minutes."
             }
           },
           "notify": {
@@ -121,7 +121,7 @@
             "data_description": {
               "reachable_entity": "Binary sensor that is on while the PC is running, e.g. a Ping sensor.",
               "wake_entity": "Button, switch or script that turns the PC on (Wake-on-LAN, smart plug, relay).",
-              "launch_unlocked": "Only when a game is started from Home Assistant while the PC is off: the PC is switched on and the lock after the automatic sign-in is left out once, so the game can start. Security trade-off: until you lock it, anyone at the PC can use it. The note for the PC is valid for 10 minutes. Needs the PC side of 0.6."
+              "launch_unlocked": "Only when a game is started from Home Assistant while the PC is off: the PC is switched on and the lock after the automatic sign-in is left out once, so the game can start. Security trade-off: until you lock it, anyone at the PC can use it. The note for the PC is valid for 10 minutes."
             }
           },
           "notify": {
@@ -244,7 +244,7 @@
             "data_description": {
               "reachable_entity": "Binary sensor that is on while the PC is running, e.g. a Ping sensor.",
               "wake_entity": "Button, switch or script that turns the PC on (Wake-on-LAN, smart plug, relay).",
-              "launch_unlocked": "Only when a game is started from Home Assistant while the PC is off: the PC is switched on and the lock after the automatic sign-in is left out once, so the game can start. Security trade-off: until you lock it, anyone at the PC can use it. The note for the PC is valid for 10 minutes. Needs the PC side of 0.6."
+              "launch_unlocked": "Only when a game is started from Home Assistant while the PC is off: the PC is switched on and the lock after the automatic sign-in is left out once, so the game can start. Security trade-off: until you lock it, anyone at the PC can use it. The note for the PC is valid for 10 minutes."
             }
           },
           "notify": {

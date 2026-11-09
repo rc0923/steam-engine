@@ -29,6 +29,18 @@
   `.storage` and the label "PC busy" are kept apart. The PC without a name keeps all of them as they
   are.
 
+### Removed
+
+- Upgrade paths from older versions, which nobody needs before the first public release: the setup no
+  longer cleans up SteamCMD leftovers or the task "Steam Engine Library" of 0.2 and no longer warns
+  about agents before 0.7; `InstallMethod`/`SteamCmdDir` in `settings.psd1` are no longer filtered;
+  a plain-text `password=` line in `mqtt_credentials.txt` is no longer read (the setup writes the
+  encrypted one, `-MqttLogin` enters it again); install jobs of 0.4 are no longer waited for; the
+  integration no longer strips a saved `notify.` prefix when it sends, no longer ignores progress
+  times without offset, and the attribute `with_free_games` of `sensor.steam_engine_not_installed`
+  is gone. The card's option `collapsed` is no longer mentioned (unknown options are ignored). The
+  "Upgrading from" sections of this changelog became "Behaviour changes" where they held some.
+
 ### Changes (PC side)
 
 - Preparation for several PCs: the scripts take their MQTT topics and entity names from one place
@@ -38,7 +50,7 @@
   computer name), see PROTOCOL.md.
 - A new setup asks for the PC's name (`PcName` in `settings.psd1`; Enter = none, the first PC) and
   checks with the broker that no other computer already runs under that name; it stops unless you
-  confirm. Home Assistant does not support named PCs yet (coming with 0.7).
+  confirm.
 - A `settings.psd1` that is there but cannot be read (or a name without letters or digits) now stops
   the agent, the jobs and the library report with a line in their logs, instead of running as the
   PC without a name, which could take over the jobs of another computer.
@@ -70,7 +82,7 @@
 - The hint *Agent not running* under Repairs comes exactly when the agent has been silent for 30
   minutes while the PC is reachable, and goes as soon as it reports (before: checked every 5 minutes).
 - The Steam sign-in hint no longer reads the reason text of PC sides before 0.5 (only the reason
-  code); update the PC side if it is older.
+  code).
 - Internal: one base class for all entities (unique ID, device, write on change), the keys of the
   entities as constants, the start button as its own class; tests also run against the oldest
   supported Home Assistant (2026.8.0).
@@ -84,13 +96,6 @@
   expired or malformed one, a timeout or any error: it locks as before. The PC does not know the
   option, so the desktop can stay open for up to about 3 s after each automatic logon.
 - Shared library: `Get-MqttRetainedMessage` reads the retained message of one topic.
-
-### Upgrading from 0.5.0
-
-1. Update the integration and restart Home Assistant.
-2. Update the PC with the 0.6.0 package (`Install.cmd`, or
-   `powershell -ExecutionPolicy Bypass -File pc\setup\Install-SteamEngine.ps1 -Update`). Without it
-   the option has no effect: the old lock script always locks.
 
 ## 0.5.0 – 2026-11-06
 
@@ -108,60 +113,35 @@ sturdier integration: no shutdown between two games of a job, no update sent twi
 up by a job the PC never finished, and a wake flag that is reset without the optional "PC
 reachable" sensor.
 
-### Upgrading from 0.4.0
+### Behaviour changes
 
-1. Update the integration and restart Home Assistant. Then reload the browser page (close and open
-   the Companion App, or reset its frontend cache in the app settings) to get the new dashboard
-   card. The integration serves the card itself: no resource entry and no HACS frontend repository
-   are needed. A dashboard built from the entities (e.g. the example in the README) keeps working
-   as it is.
-2. Update the PC with the 0.5.0 package (`Install.cmd`, or
-   `powershell -ExecutionPolicy Bypass -File pc\setup\Install-SteamEngine.ps1 -Update`). Without it
-   the agent of 0.4 keeps working, but it has no *Close games* button (the card leaves that button
-   out) and none of the fixes of the PC side below.
-   - SteamCMD is removed, also as an option: the Steam client is the only installer. The setup has
-     no `-InstallMethod` and `-SteamCmdDir` any more, the uninstall no `-SteamCmd`, and
-     `InstallMethod` and `SteamCmdDir` in `settings.psd1` are ignored (the lines may stay). A PC that
-     still used `InstallMethod = 'steamcmd'` now installs with the Steam client, which has to sign in
-     by itself when it starts (account remembered, not in offline mode); otherwise jobs fail with
-     "the Steam client did not log on".
-   - The update deletes `jobs\steam_login.txt` and the SteamCMD logs in `jobs\`. The SteamCMD folder
-     stays: delete `C:\SteamCMD` (or the folder named in `SteamCmdDir`) by hand once you do not need
-     it any more; that also removes the Steam login SteamCMD stored there.
-   - The logs (`install.log`, `uninstall.log`, `report.log`, `steam-agent.log`, `lock-at-logon.log`)
-     are written as UTF-8 now and move to `<name>.log.old` at 1 MB; older lines with non-ASCII
-     characters may look different.
-   - Of the old script versions only the newest `.bak_<time>` per script stays, and in
-     `agent\task_backup` the newest three definitions per task; the update deletes the older ones.
-   - Plugins: names in `plugins.psd1` may only contain letters, digits and `_`, and a busy entry needs
-     `Processes`. The agent leaves out other entries and says why in its log; the setup shows it at
-     its end. `mqtt_publish.ps1` has new shared functions (all with `Steam` or `Mqtt` in the name,
-     plus `Get-AcfValue`, `Read-FileTail` and `Read-SharedTextFile`, see the README); a plugin must not
-     define functions of the same names before it dot-sources it.
-3. Changes in Home Assistant that your own automations may notice:
-   - `steam_engine.uninstall`, `steam_engine.launch` and `steam_engine.set_auto_update` take exactly
-     one app ID (a list or `440,550` is refused with an error; before, it ended as `invalid_appid`
-     unseen). `steam_engine.launch` without a response fails with "A game is already running on the
-     PC" while a game runs. `steam_engine.check_updates` and `steam_engine.check_owned` take no
-     fields.
-   - The PC switch says why it does nothing: switching it on without a wake entity is an error, and
-     switching it off while Steam works or a plugin keeps the PC busy is an error that names the
-     reason (the push still comes). Switching it on while the PC is on does nothing (before, it
-     pressed the wake entity again).
-   - The push about new updates no longer comes while a job runs (its progress replaced it at once):
-     it waits for the end of the job and then lists the updates still open. Its tag stays
-     `steam_engine_progress`.
-   - `steam_engine.install` answers `reason: already_queued` for games the running job or the queue
-     has already.
-   - Removing the integration also deletes its lists (`.storage/steam_engine.lists`).
-   - The picture of `sensor.steam_engine_current_game` is the image URL from the Steam store once
-     the integration has looked it up (the old CDN path until then). Home Assistant now asks
-     `store.steampowered.com` for the images of your games (no key, no account data).
-4. Optional, under *Configure*: the new section **Active hours** is off, so automatic work runs at
-   any time as before until you switch it on.
-5. A card set up with a development version of 0.5 that still has the option `collapsed` keeps
-   working: the option is deprecated and ignored; remove it when you edit the card. Without the
-   option `style` a card shows the new default look, the library; add `style: tiles` for the tiles.
+- SteamCMD is removed, also as an option: the Steam client is the only installer (the setup has no
+  `-InstallMethod` and `-SteamCmdDir` any more, the uninstall no `-SteamCmd`).
+- The PC's logs (`install.log`, `uninstall.log`, `report.log`, `steam-agent.log`,
+  `lock-at-logon.log`) are written as UTF-8 and move to `<name>.log.old` at 1 MB.
+- Of the old script versions only the newest `.bak_<time>` per script stays, and in
+  `agent\task_backup` the newest three definitions per task.
+- Plugins: names in `plugins.psd1` may only contain letters, digits and `_`, and a busy entry needs
+  `Processes`. The agent leaves out other entries and says why in its log; the setup shows it at
+  its end. `mqtt_publish.ps1` has new shared functions (all with `Steam` or `Mqtt` in the name,
+  plus `Get-AcfValue`, `Read-FileTail` and `Read-SharedTextFile`, see the README); a plugin must not
+  define functions of the same names before it dot-sources it.
+- `steam_engine.uninstall`, `steam_engine.launch` and `steam_engine.set_auto_update` take exactly
+  one app ID (a list or `440,550` is refused with an error). `steam_engine.launch` without a
+  response fails with "A game is already running on the PC" while a game runs.
+  `steam_engine.check_updates` and `steam_engine.check_owned` take no fields.
+- The PC switch says why it does nothing: switching it on without a wake entity is an error, and
+  switching it off while Steam works or a plugin keeps the PC busy is an error that names the
+  reason (the push still comes). Switching it on while the PC is on does nothing.
+- The push about new updates no longer comes while a job runs: it waits for the end of the job and
+  then lists the updates still open. Its tag stays `steam_engine_progress`.
+- `steam_engine.install` answers `reason: already_queued` for games the running job or the queue
+  has already.
+- Removing the integration also deletes its lists (`.storage/steam_engine.lists`).
+- The picture of `sensor.steam_engine_current_game` is the image URL from the Steam store once
+  the integration has looked it up (the old CDN path until then). Home Assistant asks
+  `store.steampowered.com` for the images of your games (no key, no account data).
+- The new section **Active hours** under *Configure* is off by default.
 
 ### Changes (integration)
 
@@ -402,24 +382,6 @@ installed, uninstalled and started from the device page without scripts, the set
 Steam account, Settings → Repairs says what is wrong, and the PC setup sets up Windows autologon
 itself. Needs Home Assistant 2026.8 or newer.
 
-### Upgrading from 0.3.0
-
-1. Before the update, if needed:
-   - Entity names. Up to Home Assistant 2026.10, an entity with a name of your own keeps it when it
-     gets the device. To keep the old name of any other entity, set it under the entity's settings
-     first. From Home Assistant 2026.11 on, the device name also comes first in names of your own
-     (e.g. "Steam Engine My PC"); Home Assistant keeps the old names only for entities that already
-     belong to a device when it updates to 2026.11. So update Steam Engine first and Home Assistant
-     afterwards.
-   - Matterbridge. matterbridge-hass skips entities of a service device like "Steam Engine". If you
-     share the PC switch with Google Home, Alexa or Apple Home through it, add the switch to
-     `splitEntities` in the plugin's settings. It then keeps its name and serial number.
-2. Update the integration and restart Home Assistant.
-3. Update the PC with the 0.4.0 package (`Install.cmd`, or
-   `powershell -ExecutionPolicy Bypass -File pc\setup\Install-SteamEngine.ps1 -Update`). The agent
-   learned to start games; an agent of 0.3 ignores that command, everything else works as before.
-   To let the setup set up autologon, add `-Autologon on`.
-
 ### Changes
 
 - The entities of the integration belong to a device "Steam Engine" now, shown as connected through
@@ -469,52 +431,6 @@ The Steam client installs the games now instead of SteamCMD, the update check al
 single depots, and the PC side got smaller and safer: one scheduled task, the MQTT password
 encrypted, and optionally the screen locked after an autologon. New agent entities get English
 entity IDs, and the leftovers of the unreleased 0.1 are gone.
-
-### Upgrading from 0.2.0
-
-1. Update the integration and restart Home Assistant. Until the PC runs 0.3 (step 2) and has sent its
-   first library report, the update check compares build IDs only, as before. If entities of your
-   plugins carry the German label "PC beschäftigt" (label ID `pc_beschaftigt`), give them a new label
-   "PC busy" first (renaming the old label keeps its ID): 0.3 reads only `pc_busy`, so a running
-   plugin would no longer keep the PC on.
-2. Then update the PC with the scripts of this version:
-   `powershell -ExecutionPolicy Bypass -File pc\setup\Install-SteamEngine.ps1 -Update`. This
-   - switches to the Steam client as installer (a `settings.psd1` of 0.2 has no `InstallMethod`, and
-     `client` is the default). The client then installs the games itself, so it has to sign in by
-     itself when it starts (account remembered, not in offline mode); otherwise jobs fail with "the
-     Steam client did not log on". To keep SteamCMD, run
-     `Install-SteamEngine.ps1 -Update -InstallMethod steamcmd` instead; the SteamCMD folder and
-     `jobs\steam_login.txt` of 0.2 are used as they are. With the client they are no longer used;
-     keep them as long as you may go back to 0.2.0.
-   - encrypts the MQTT password in `mqtt_credentials.txt`. A plugin that reads the `password=` line
-     itself finds no password any more; it has to dot-source `mqtt_publish.ps1` and use
-     `Get-MqttCredentials`.
-   - removes the scheduled task "Steam Engine Library" (the agent starts the library report now),
-   - restarts the agent.
-
-   If the setup stops with an error, fix the cause and run the same command again; it only does what
-   is still missing. Until then the old agent keeps running.
-3. Optional: `-Update -LockAtLogon on` locks the screen after an autologon (see below).
-
-Going back to 0.2.0, in this order:
-
-1. With 0.3 still installed: if you turned on the lock, run `Install-SteamEngine.ps1 -Update
-   -LockAtLogon off` (0.2 does not know that task). If `jobs\pending_manifest_cleanup.txt` exists,
-   close Steam and delete the `appmanifest_<appid>.acf` files listed in it (0.2 would take them for a
-   running download and never shut the PC down).
-2. Replace the `password_dpapi=` line in `mqtt_credentials.txt` by `password=<password>` (0.2 cannot
-   read the encrypted one).
-3. If the SteamCMD folder and `jobs\steam_login.txt` are still there: register the task again from
-   the newest `agent\task_backup\Steam_Engine_Library_*.xml`
-   (`Register-ScheduledTask -TaskName 'Steam Engine Library' -Xml (Get-Content <file> -Raw)`), then
-   run the setup of 0.2.0 with `-Update` (without the task it stops at its last step). Otherwise run
-   the setup of 0.2.0 without `-Update`: it downloads SteamCMD, asks for the Steam login (Steam
-   Guard) and registers both tasks. If the agent was restarted before step 2, start it again with
-   `Start-ScheduledTask 'Steam Engine Agent'`.
-4. Install the integration 0.2.0 and restart Home Assistant. It drops the list of games waiting for a
-   running game to close; start those again by hand. If the integration stays at 0.3, clear the
-   retained depot list once the PC runs 0.2 (`mqtt.publish` with `topic: steam/depots`, empty
-   payload, `retain: true`), otherwise games the 0.2 PC updated keep showing as outdated.
 
 ### Current game
 
@@ -660,7 +576,7 @@ Going back to 0.2.0, in this order:
   Updating from that setup is no longer supported, updating from 0.2.0 is not affected.
   `input_boolean` is no longer an after-dependency.
 - The German label ID `pc_beschaftigt`: only the label "PC busy" (label ID `pc_busy`) keeps the PC
-  from shutting down (see *Upgrading from 0.2.0*).
+  from shutting down.
 - Restoring the attributes `besitz` and `letzter_fortschritt` of versions before 0.2 after a restart.
 - `Install-SteamEngine.ps1` no longer moves an installation of 0.1 to the current layout and no
   longer clears its MQTT topics; `Uninstall-SteamEngine.ps1` no longer removes its folders, tasks and

@@ -15,7 +15,7 @@
             "data_description": {
               "reachable_entity": "Binärsensor, der an ist, solange der PC läuft, z. B. ein Ping-Sensor.",
               "wake_entity": "Knopf, Schalter oder Skript, der den PC einschaltet (Wake-on-LAN, Steckdose, Relais).",
-              "launch_unlocked": "Nur wenn ein Spiel aus Home Assistant gestartet wird, während der PC aus ist: Der PC wird eingeschaltet und die Sperre nach der automatischen Anmeldung einmal ausgelassen, damit das Spiel starten kann. Abwägung bei der Sicherheit: Bis du ihn sperrst, kann jeder am PC ihn benutzen. Der Hinweis für den PC gilt 10 Minuten. Braucht die PC-Seite von 0.6."
+              "launch_unlocked": "Nur wenn ein Spiel aus Home Assistant gestartet wird, während der PC aus ist: Der PC wird eingeschaltet und die Sperre nach der automatischen Anmeldung einmal ausgelassen, damit das Spiel starten kann. Abwägung bei der Sicherheit: Bis du ihn sperrst, kann jeder am PC ihn benutzen. Der Hinweis für den PC gilt 10 Minuten."
             }
           },
           "notify": {
@@ -121,7 +121,7 @@
             "data_description": {
               "reachable_entity": "Binärsensor, der an ist, solange der PC läuft, z. B. ein Ping-Sensor.",
               "wake_entity": "Knopf, Schalter oder Skript, der den PC einschaltet (Wake-on-LAN, Steckdose, Relais).",
-              "launch_unlocked": "Nur wenn ein Spiel aus Home Assistant gestartet wird, während der PC aus ist: Der PC wird eingeschaltet und die Sperre nach der automatischen Anmeldung einmal ausgelassen, damit das Spiel starten kann. Abwägung bei der Sicherheit: Bis du ihn sperrst, kann jeder am PC ihn benutzen. Der Hinweis für den PC gilt 10 Minuten. Braucht die PC-Seite von 0.6."
+              "launch_unlocked": "Nur wenn ein Spiel aus Home Assistant gestartet wird, während der PC aus ist: Der PC wird eingeschaltet und die Sperre nach der automatischen Anmeldung einmal ausgelassen, damit das Spiel starten kann. Abwägung bei der Sicherheit: Bis du ihn sperrst, kann jeder am PC ihn benutzen. Der Hinweis für den PC gilt 10 Minuten."
             }
           },
           "notify": {
@@ -244,7 +244,7 @@
             "data_description": {
               "reachable_entity": "Binärsensor, der an ist, solange der PC läuft, z. B. ein Ping-Sensor.",
               "wake_entity": "Knopf, Schalter oder Skript, der den PC einschaltet (Wake-on-LAN, Steckdose, Relais).",
-              "launch_unlocked": "Nur wenn ein Spiel aus Home Assistant gestartet wird, während der PC aus ist: Der PC wird eingeschaltet und die Sperre nach der automatischen Anmeldung einmal ausgelassen, damit das Spiel starten kann. Abwägung bei der Sicherheit: Bis du ihn sperrst, kann jeder am PC ihn benutzen. Der Hinweis für den PC gilt 10 Minuten. Braucht die PC-Seite von 0.6."
+              "launch_unlocked": "Nur wenn ein Spiel aus Home Assistant gestartet wird, während der PC aus ist: Der PC wird eingeschaltet und die Sperre nach der automatischen Anmeldung einmal ausgelassen, damit das Spiel starten kann. Abwägung bei der Sicherheit: Bis du ihn sperrst, kann jeder am PC ihn benutzen. Der Hinweis für den PC gilt 10 Minuten."
             }
           },
           "notify": {

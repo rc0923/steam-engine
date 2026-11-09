@@ -1,18 +1,15 @@
 """The names of one PC: MQTT topics, the agent's unique IDs, the integration's own entity IDs, push
 tags and actions, store, label and device name.
 
-The PC without a name (the first and usual one) keeps every name of the versions before 0.7; tests
-pin them (tests/test_pc.py), because automations, dashboards, pushes on phones and the history hang
-on them. A named PC (several PCs on one Home Assistant, coming with 0.7) gets names of its own, the
-same as the PC side makes them (Get-SteamEngineNames in mqtt_publish.ps1, see PROTOCOL.md):
+The PC without a name (the first and usual one) has frozen names; tests pin them (tests/test_pc.py),
+because automations, dashboards, pushes on phones and the history hang on them. A named PC (several
+PCs on one Home Assistant) gets names of its own, the same as the PC side makes them (Get-SteamEngineNames in mqtt_publish.ps1, see PROTOCOL.md):
 
 - topics steam/pc/<id>/... instead of steam/...
 - agent unique IDs and entity IDs steam_pc_<id>_<key>
 - own entity IDs <domain>.steam_engine_<id>_<key>, device "Steam Engine <name>"
 - push tags <tag>_<id>, push actions <action>@<id>, store steam_engine.lists_<id>, label pc_busy_<id>
-- push titles "<name>: ..."
-
-Only the unnamed PC is used so far.
+- push titles "<name>: ..." (only while there is more than one PC)
 """
 
 from __future__ import annotations
@@ -189,7 +186,7 @@ def pc_names(pc_name: str = "") -> PcNames:
     return PcNames(pc_id, pc_name.strip() if pc_id else "")
 
 
-# The unnamed PC, the only one so far
+# The PC without a name
 UNNAMED = pc_names()
 # Its name where one is shown (its device is "Steam PC"; the actions take it as "pc" too)
 UNNAMED_PC = "Steam PC"

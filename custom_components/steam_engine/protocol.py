@@ -29,7 +29,7 @@ PHASE_DOWNLOAD = "download"
 # (commit and verify can run long without a new percent); downloading comes every 10 s unchanged.
 PROGRESS_KEYS = ("phase", "phase_percent", "percent", "updated")
 
-# reason_code (since 0.5) of a game that failed because the Steam client did not sign in
+# reason_code of a game that failed because the Steam client did not sign in
 CODE_NOT_LOGGED_ON = "steam_not_logged_on"
 
 

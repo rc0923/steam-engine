@@ -71,7 +71,7 @@ def send_push(hass: HomeAssistant, service: str, data: dict[str, Any], names: Pc
     """Send without waiting. A missing service only logs, it must not stop the caller."""
     # The PC's name only while there is more than one: with one PC it would just take room
     data = for_pc(data, names, len(hass.config_entries.async_entries(DOMAIN)) > 1)
-    service = (service or "").removeprefix("notify.")  # saved with the prefix before 0.5
+    service = service or ""
     if not service or not hass.services.has_service("notify", service):
         _LOGGER.warning("Notify service notify.%s not found, message dropped: %s", service, data.get("title"))
         return

@@ -257,8 +257,8 @@ once and the game starts. The desktop then stays open until you lock it or sign 
 can use your Windows account, Steam and everything you are signed in to. Only a start that has to wake
 the PC sets the note; a start while the PC is on, waking it by hand and install or uninstall jobs
 never do. Whoever can publish to your MQTT broker can set the note too, so give the broker its own
-users and an ACL that lets only Home Assistant and the PC write `steam/launch_pending`. It needs
-the PC side of 0.6 or newer; details in [PROTOCOL.md](PROTOCOL.md).
+users and an ACL that lets only Home Assistant and the PC write `steam/launch_pending`. Details in
+[PROTOCOL.md](PROTOCOL.md).
 
 Problems you have to fix yourself show up under *Settings → Repairs* and go away by themselves once
 fixed: the PC side has not reported yet, Steam rejects the key, the profile shows no games, the Steam
@@ -467,7 +467,6 @@ pop-up): add it to the pop-up's cards like any other card.
 | `title` | none | Title above the card |
 | `style` | `library` | `library` (game artwork, see [Style library](#style-library)) or `tiles` (rows and tiles). Another value shows the library style |
 | `sections` | all, in this order: `status`, `pc`, `free_space`, `updates`, `installed`, `history`, `not_installed` | Which parts the card shows. `status` and `pc` are the top area (in their order here; left out, they are hidden), the others are the tabs, in this order |
-| `collapsed` | – | **Deprecated**: the lists are tabs now. The option is still accepted and ignored, so older cards keep working; remove it when you edit the card |
 | `show_images` | `true` | Images of the games from the Steam CDN: in the tiles style the header image of the running game and in the confirmations (the lists have no images); in the library style also the hero, the capsules of the grid and the sheet. Off, the library style shows tinted tiles with the names |
 | `actions_when_pc_off` | `true` | Show *Start*, *Uninstall*, *Install*, *Update* and *Install all* while the PC is off (see below); the PC area's *Switch the PC on* always shows while the PC is off |
 | `pc` | the only PC, else the PC without a name | With [more PCs](#more-pcs): the name of the PC this card shows. One card per PC |
@@ -534,8 +533,8 @@ The confirmations warn when a game is running (it is closed), and for a restart 
 downloading or running a job (the restart interrupts it; Steam resumes the download later). The
 confirmation of *Shut down anyway* lists what applies right now: a running game, a job of Steam
 Engine, a download of Steam and a busy plugin (by name). The card says whether the PC took the
-command. The restart, lock and close games buttons come from `steam_engine/entities`; with an older
-integration or agent that does not have them they are not shown.
+command. The restart, lock and close games buttons come from `steam_engine/entities`; a button that
+is missing or unavailable is not shown.
 
 ### Renamed entities
 
@@ -688,7 +687,7 @@ views:
 | `steam_engine.pc_wake` | Wake the PC and wait until it is ready (for your own automations) |
 | `steam_engine.pc_shutdown_when_idle` | Shut down a woken PC once nothing needs it any more |
 
-Every action has an optional field `pc` for several PCs on one Home Assistant (coming with 0.7): the
+Every action has an optional field `pc` for several PCs on one Home Assistant: the
 name of the PC as set on the PC. Without it the action goes to the only PC, else to the PC without a
 name; with only one PC you never need it.
 

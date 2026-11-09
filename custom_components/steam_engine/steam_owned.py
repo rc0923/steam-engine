@@ -83,9 +83,6 @@ class SteamOwned(Part):
         self.missing: list[dict[str, str]] = []  # owned, not installed: [{appid, name}] by name
         self.owned: list[str] = []
         self.new: list[str] = []
-        # The known list includes the played free games (older versions left them out: the first check
-        # with them must not report them as new purchases)
-        self.with_free = False
 
     # --- lifecycle -------------------------------------------------------------------------
 
@@ -103,13 +100,12 @@ class SteamOwned(Part):
         start_task(self.hass, self._entry, self.async_check(), "owned check at start")
 
     @callback
-    def restore(self, missing: list[dict[str, str]] | None, owned: list[str] | None, with_free: bool) -> None:
+    def restore(self, missing: list[dict[str, str]] | None, owned: list[str] | None) -> None:
         """Take over the last known result after a restart (from the sensor's restore state)."""
         if missing is not None and not self.missing:
             self.missing = missing
         if owned is not None and not self.owned:
             self.owned = owned
-            self.with_free = with_free
         self._notify_listeners()
 
     # --- triggers --------------------------------------------------------------------------
@@ -168,10 +164,10 @@ class SteamOwned(Part):
             key=lambda g: g["name"].lower(),  # not case sensitive
         )
         # New = not owned before. Uninstalled games were owned already and do not count; on the
-        # very first check (nothing known) it stays quiet, as does the first one with the free games.
+        # very first check (nothing known) it stays quiet.
         before = set(self.owned)
-        new = [g["appid"] for g in missing if g["appid"] not in before] if before and self.with_free else []
-        self.missing, self.owned, self.new, self.with_free = missing, owned, new, True
+        new = [g["appid"] for g in missing if g["appid"] not in before] if before else []
+        self.missing, self.owned, self.new = missing, owned, new
         self._notify_listeners()
         _LOGGER.info("Owned games: %s, not installed %s, new %s", len(owned), len(missing), new)
         if new and not self._is_main():

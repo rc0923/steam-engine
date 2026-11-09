@@ -86,8 +86,8 @@ class SteamUpdates(Part):
         self.outdated: list[dict[str, Any]] = []
         self.last_answer: datetime | None = None
         self.running: bool = False
-        # Installed depots per game from the PC (DEPOTS_TOPIC); empty with an older PC side,
-        # then only the build IDs are compared
+        # Installed depots per game from the PC (DEPOTS_TOPIC); empty until the PC sent its first
+        # list, then only the build IDs are compared
         self._depots: dict[str, dict[str, str]] = {}
         # Set once the retained depot list had its chance to arrive (or there is none)
         self._depots_ready = asyncio.Event()
@@ -121,7 +121,7 @@ class SteamUpdates(Part):
             unsub()
             return
         self._unsubs.append(unsub)
-        # A retained list arrives within moments; an older PC side sends none
+        # A retained list arrives within moments; none before the PC's first library report
         # @callback: runs in the event loop (asyncio.Event is not thread-safe)
         self._unsubs.append(async_call_later(self.hass, DEPOTS_WAIT, callback(lambda _now: self._depots_ready.set())))
 

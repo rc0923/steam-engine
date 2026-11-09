@@ -745,9 +745,7 @@ export function normalizeStyle(value) {
   return STYLES.includes(value) ? value : STYLES[0];
 }
 
-/** The card's configuration with defaults; throws on a wrong one (Home Assistant shows the error).
- * collapsed is deprecated since 0.5.0 (the lists are tabs now): it is still accepted, whatever it
- * holds, and ignored. */
+/** The card's configuration with defaults; throws on a wrong one (Home Assistant shows the error). */
 export function normalizeConfig(config) {
   if (!config || typeof config !== 'object' || Array.isArray(config)) {
     throw new Error('Invalid configuration');
@@ -1160,8 +1158,8 @@ export function rowActions({ list, game, playing, pcOn, actionsWhenPcOff, open }
 /** Which buttons the PC section shows. Wake only while the PC is off (also when actions_when_pc_off
  * is off); shut down, restart, lock and the forced shut down only while the agent is online: it
  * carries them out, and its buttons are unavailable without it, so a press would be skipped without
- * an error. Close games also only while a game runs. A button whose entity is unknown (an older
- * integration or agent, or a button that is missing or unavailable) is not shown. */
+ * an error. Close games also only while a game runs. A button whose entity is missing or
+ * unavailable is not shown. */
 export function pcActions(m) {
   const agentOnline = !!m.agentOnline;
   return {
@@ -3077,8 +3075,8 @@ function defineElements() {
     // subscribes once the entity IDs are known, on its own connection: again when hass brings a new
     // one, when the card is attached again and when the connection is back after a break (the
     // subscription is made with resubscribe off: the card resubscribes itself, so it sees a
-    // refusal). A refused subscription (the integration not loaded yet while Home Assistant starts,
-    // or an older integration) is tried again after IMAGES_RETRY_MS, and at once when the
+    // refusal). A refused subscription (the integration not loaded yet while Home Assistant starts)
+    // is tried again after IMAGES_RETRY_MS, and at once when the
     // integration's entities appear in hass.states (it was loaded) or the connection is back after
     // a break. Until then the card keeps the CDN's old paths.
 
@@ -3858,7 +3856,7 @@ function defineElements() {
   }
 
   // The editor: title, style, game images, actions while the PC is off and, with several PCs, the
-  // card's PC. sections stays a YAML option (collapsed is deprecated and ignored). Uses ha-form when
+  // card's PC. sections stays a YAML option. Uses ha-form when
   // the frontend has it, plain inputs otherwise.
   const EDITOR_FIELDS = ['title', 'style', 'show_images', 'actions_when_pc_off', 'pc'];
 

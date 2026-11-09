@@ -12,14 +12,14 @@ Retained topics keep their last message, so Home Assistant has the state again a
 | `steam/agent/state` | yes | agent | Steam and game state, libraries, plugin busy flags |
 | `steam/agent/status` | yes (last will) | agent | `online` / `offline` |
 | `steam/agent/telemetry` | no | agent | last input, network rate |
-| `steam/agent/info` (since 0.7) | yes | agent | who runs as this PC: `{"computer": "<computer name>", "pc_id": "", "pc_name": ""}`, sent on each connect; cleared by the uninstall. Home Assistant shows a PC that is not set up yet as found (MQTT discovery) |
+| `steam/agent/info` | yes | agent | who runs as this PC: `{"computer": "<computer name>", "pc_id": "", "pc_name": ""}`, sent on each connect; cleared by the uninstall. Home Assistant shows a PC that is not set up yet as found (MQTT discovery) |
 | `steam/agent/command` | no | HA | commands, see below |
 | `steam/job` | final states only | `install.ps1`, `report.ps1` (`aborted`, or an end state `install.ps1` could not send) | job state |
 | `steam/library` | yes | `report.ps1` | installed games |
-| `steam/depots` (since 0.3) | yes | `report.ps1` | installed depots per game with their manifest IDs, `{"<appid>": {"<depot>": "<manifest id>"}}`; sent just before `steam/library`. The update check compares them with the public manifests, because an update of a single depot can keep the build ID. Not part of the library sensor (its attributes stay small) |
+| `steam/depots` | yes | `report.ps1` | installed depots per game with their manifest IDs, `{"<appid>": {"<depot>": "<manifest id>"}}`; sent just before `steam/library`. The update check compares them with the public manifests, because an update of a single depot can keep the build ID. Not part of the library sensor (its attributes stay small) |
 | `steam/history` | yes | `report.ps1` | recent installs and updates |
 | `steam/uninstall` | no | `uninstall.ps1` | uninstall result |
-| `steam/launch_pending` (since 0.6) | yes, QoS 1 | HA (set and clear), lock script (clear) | note that a game start from Home Assistant woke the PC, so the lock at logon is left out once, see below |
+| `steam/launch_pending` | yes, QoS 1 | HA (set and clear), lock script (clear) | note that a game start from Home Assistant woke the PC, so the lock at logon is left out once, see below |
 
 ## Commands (`steam/agent/command`)
 
@@ -28,11 +28,11 @@ Retained topics keep their last message, so Home Assistant has the state again a
 | `install:<appid>,<appid>` | install or update these games with the Steam client (an app ID given twice counts once). One job at a time: games the running job has, or a job that ended since the command came, are left out (so the same command sent again runs once); the others wait for a running install job, and up to 10 minutes for anything else (an uninstall). Nothing is sent on `steam/job` while they wait |
 | `library` | send the library again |
 | `uninstall:<appid>` | uninstall a game |
-| `launch:<appid>` | (since 0.4) start a game with `steam://rungameid/<appid>`; Steam starts first if it does not run. Older agents ignore it |
+| `launch:<appid>` | start a game with `steam://rungameid/<appid>`; Steam starts first if it does not run |
 | `shutdown` | shut the PC down |
 | `restart` | restart the PC |
 | `lock` | lock the PC |
-| `close_games` | (since 0.5) close all running games: every process of the logged-on user's session whose executable lies in the install folder (`<library>\steamapps\common\<installdir>\`) of an app Steam runs right now (`RunningAppID` and every app with `Running` = 1 under `HKCU\Software\Valve\Steam\Apps`, so several games at once are covered). The Steam client itself is never touched, nor a tool in `steamapps\common` that Steam did not start (e.g. Wallpaper Engine started with Windows). The games are asked to close first (their main window gets a close request); those still running after 10 s are stopped by force. A process that cannot be stopped (elevated, an anti-cheat service) is skipped and logged. The agent keeps taking commands meanwhile and sends its state about 3 s after the end, so `game_running` turns `OFF` without waiting for the next round. Older agents ignore it |
+| `close_games` | close all running games: every process of the logged-on user's session whose executable lies in the install folder (`<library>\steamapps\common\<installdir>\`) of an app Steam runs right now (`RunningAppID` and every app with `Running` = 1 under `HKCU\Software\Valve\Steam\Apps`, so several games at once are covered). The Steam client itself is never touched, nor a tool in `steamapps\common` that Steam did not start (e.g. Wallpaper Engine started with Windows). The games are asked to close first (their main window gets a close request); those still running after 10 s are stopped by force. A process that cannot be stopped (elevated, an anti-cheat service) is skipped and logged. The agent keeps taking commands meanwhile and sends its state about 3 s after the end, so `game_running` turns `OFF` without waiting for the next round. |
 | `ping` | nothing, only a line in `steam-agent.log` (tests the command path) |
 | `run:<name>[:<arg>]` | run a plugin script from `plugins.psd1`; the argument goes to it as `-Job` (command and argument are lower-cased; the argument may only contain a-z, 0-9 and `_ . , = ; -`, otherwise the command is ignored) |
 
@@ -52,16 +52,16 @@ Retained topics keep their last message, so Home Assistant has the state again a
 `steam_downloading` is `ON` while the manifest of a game shows that Steam works on it right now
 (StateFlags: update running, reconfiguring, validating, adding files, preallocating, downloading,
 staging, committing), or while Steam wrote to `steamapps\downloading\<appid>` within the last 3
-minutes (15 minutes for a game whose update is only paused or queued). Since 0.5 a paused or queued
-update alone no longer counts, so it does not block the shutdown for good.
+minutes (15 minutes for a game whose update is only paused or queued). A paused or queued update
+alone does not count, so it does not block the shutdown for good.
 
 ## Telemetry (`steam/agent/telemetry`)
 
 | Field | Value |
 |---|---|
-| `last_input` | time of the last keyboard or mouse input, ISO 8601 in UTC, e.g. `2026-10-31T12:34:56+00:00` (since 0.5 independent of the PC's language settings) |
+| `last_input` | time of the last keyboard or mouse input, ISO 8601 in UTC, e.g. `2026-10-31T12:34:56+00:00` (independent of the PC's language settings) |
 | `network_bytes_s` | bytes per second at the adapter with the default route; `null` in the first round and while it cannot be measured |
-| `network_adapter` | name of that adapter; `null` while the rate cannot be measured (since 0.5; before, the last name stayed) |
+| `network_adapter` | name of that adapter; `null` while the rate cannot be measured |
 
 ## Job state (`steam/job`)
 
@@ -100,16 +100,16 @@ Attributes:
 | `phase` | `download`, `verify`, `commit` or `prepare` |
 | `phase_percent` | progress of the current phase |
 | `downloaded_gb` / `total_gb` | downloaded and total size |
-| `updated` | time of the last progress, ISO 8601 in UTC with `+00:00` (since 0.5; before, local time without offset) |
+| `updated` | time of the last progress, ISO 8601 in UTC with `+00:00` |
 | `reason` | English text |
-| `reason_code` | (since 0.5) a code for `reason` on `error` and `skipped`, and on a `done_with_errors` of the whole job, see below |
+| `reason_code` | a code for `reason` on `error` and `skipped`, and on a `done_with_errors` of the whole job, see below |
 | `needed_gb` / `free_gb` | space needed and free for a game skipped for lack of space |
 | `ok`, `failed`, `skipped` | lists of app IDs; `skipped` only holds games the Steam client was already handling, games without space are in `no_space`, games held back by a running game in `game_running` |
 | `no_space` | list of `{appid, needed_gb, free_gb, drive}` |
 | `new` | app IDs installed for the first time |
-| `game_running` | (since 0.3) app IDs not started because a game was running |
+| `game_running` | app IDs not started because a game was running |
 
-`reason_code` (since 0.5; `reason` stays the English text):
+`reason_code` (`reason` stays the English text):
 
 | Code | Meaning |
 |---|---|
@@ -139,7 +139,7 @@ Attributes:
 | `count` | number of installed games |
 | `games[].appid`, `name`, `buildid`, `size_mb` | per game |
 | `games[].last_played` | `YYYY-MM-DD`, or an empty string when never played |
-| `games[].unavailable` | (since 0.3) `true` for a game on a library whose drive is not there (USB disk unplugged), listed with its last known data; the integration leaves it out of update checks and deletion suggestions |
+| `games[].unavailable` | `true` for a game on a library whose drive is not there (USB disk unplugged), listed with its last known data; the integration leaves it out of update checks and deletion suggestions |
 
 ## History (`steam/history`)
 
@@ -150,7 +150,7 @@ Attributes:
 | `entries` | the newest entries |
 | `entries[].time`, `appid`, `name` | per entry |
 | `entries[].kind` | `installed`, `updated`, `removed` |
-| `entries[].source` | `ha` (installed, updated or, since 0.5, removed by a Steam Engine job), `steam` (by the Steam client itself) |
+| `entries[].source` | `ha` (installed, updated or removed by a Steam Engine job), `steam` (by the Steam client itself) |
 | `entries[].old_build` / `new_build` | build IDs before and after |
 
 ## Uninstall result (`steam/uninstall`)
@@ -159,16 +159,15 @@ Attributes:
 |---|---|
 | `appid`, `name` | the game |
 | `result` | `ok`, `error` |
-| `reason` | a code (`invalid_appid`, `job_running` (an install job runs, or another uninstall still runs after 3 minutes), `not_installed`, `drive_unavailable` (the game's library is on a drive that is not there), `library_unreadable` (libraryfolders.vdf could not be read), `steam_busy` (Steam works on the game right now; since 0.5 a paused or queued update does not count), `unexpected_folder`, `game_running`, `steam_did_not_exit`, `delete_failed`, `unexpected_error` (since 0.5)), shown translated in HA |
+| `reason` | a code (`invalid_appid`, `job_running` (an install job runs, or another uninstall still runs after 3 minutes), `not_installed`, `drive_unavailable` (the game's library is on a drive that is not there), `library_unreadable` (libraryfolders.vdf could not be read), `steam_busy` (Steam works on the game right now; a paused or queued update does not count), `unexpected_folder`, `game_running`, `steam_did_not_exit`, `delete_failed`, `unexpected_error`), shown translated in HA |
 | `free_gb` | free space on the drive afterwards |
 
 After a successful uninstall the agent notices the removed manifest in its next round (20 s) and runs
-`report.ps1`, so the library is up to date without waiting for the regular report. (Before 0.5
-`uninstall.ps1` also ran it itself, so it ran twice.)
+`report.ps1`, so the library is up to date without waiting for the regular report.
 
 ## Game start without the lock (`steam/launch_pending`)
 
-Since 0.6. The scheduled task "Steam Engine Lock" (`lock-at-logon.ps1`) locks the screen right after
+The scheduled task "Steam Engine Lock" (`lock-at-logon.ps1`) locks the screen right after
 the automatic sign-in; Windows cannot be unlocked by a script, so a game started from Home Assistant
 on a switched-off PC would run behind the lock screen. With the integration option *Start games
 without the lock* (settings page, section PC, off by default) Home Assistant leaves a note first:
@@ -187,18 +186,17 @@ without the lock* (settings page, section PC, off by default) Home Assistant lea
 | The lock script reads and clears it | before it locks (autologon on, not a remote session): it reads the retained message with a hard limit of about 3 s. A valid note (`until` in exactly the form above, in the future and at most 15 minutes ahead, `appid` only digits, not the note it used last, which it keeps in `lock-at-logon.used`) means it does not lock and clears the note (empty retained). No note, an expired, used or malformed one, a timeout or any error: it locks as before |
 
 The PC does not know the option, so the lock script always looks for the note, which can leave the
-desktop open for up to about 3 s after each automatic sign-in. Older lock scripts ignore the topic
-and always lock.
+desktop open for up to about 3 s after each automatic sign-in.
 
 The note is not signed: any MQTT client allowed to publish on `steam/launch_pending` can leave the
 lock out at the next automatic sign-in. With the option on, give the broker an ACL that lets only
 Home Assistant's MQTT user and the PC's user write this topic.
 
-## PC names (since 0.7, in progress)
+## PC names
 
 All topics and entities above belong to the PC without a name, the first and usual one. The scripts
 take their names from one place (`Get-SteamEngineNames` in `mqtt_publish.ps1`), from `PcName` in
-`settings.psd1` (asked by the setup; empty = no name). Home Assistant does not support named PCs yet.
+`settings.psd1` (asked by the setup; empty = no name).
 A named PC has topics `steam/pc/<id>/...` instead of `steam/...`,
 device `steam_pc_<id>` with the PC's name, unique IDs and entity IDs `steam_pc_<id>_<key>` (the key
 as at the end of the default entity IDs below, plugins `run_<name>` and `busy_<name>`). The ID comes
@@ -210,7 +208,7 @@ from the name: lower case, umlauts as two letters, only `a-z` and `0-9`, at most
 The agent announces its entities on `homeassistant/<component>/<unique_id>/config` (retained) each
 time it connects, all on the device `steam_pc` ("Steam PC"). The configs are defined once in
 `mqtt_publish.ps1` (`Get-SteamEngineDiscovery`), which `Uninstall-SteamEngine.ps1` also uses to clear
-them. Since 0.5 `install.ps1` no longer announces the job sensor.
+them.
 
 Plugin names (keys in `plugins.psd1`) may only contain `A-Z`, `a-z`, `0-9` and `_`; they are
 lower-cased in topics, unique IDs and entity IDs. The agent notes the plugin entities it announced in
@@ -239,6 +237,6 @@ integration finds the agent's entities by these unique IDs. `default_entity_id` 
 | Shut down PC | button | `steam_agent_herunterfahren` | `button.steam_pc_shutdown` |
 | Restart PC | button | `steam_agent_neustarten` | `button.steam_pc_restart` |
 | Lock PC | button | `steam_agent_sperren` | `button.steam_pc_lock` |
-| Close games (since 0.5) | button | `steam_agent_close_games` | `button.steam_pc_close_games` |
+| Close games | button | `steam_agent_close_games` | `button.steam_pc_close_games` |
 | Run `<name>` (plugin command) | button | `steam_agent_cmd_<name>` | `button.steam_pc_run_<name>` |
 | Busy `<name>` (plugin busy entry) | binary_sensor | `steam_agent_busy_<name>` | `binary_sensor.steam_pc_busy_<name>` |

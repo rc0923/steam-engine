@@ -42,8 +42,7 @@ def _percent(state: State | None) -> int:
 
 
 def _pc_progress_time(state: State) -> datetime | None:
-    """The PC's time of the last progress (attribute updated, UTC with offset since 0.5); None
-    without one, and for a time without offset (older PC side)."""
+    """The PC's time of the last progress (attribute updated, UTC with offset); None without one."""
     updated = state.attributes.get("updated")
     parsed = dt_util.parse_datetime(str(updated)) if updated else None
     if parsed is None or parsed.tzinfo is None:
