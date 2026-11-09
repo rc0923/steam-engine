@@ -167,6 +167,24 @@ logon, because the PC does not know whether the option is on, so the desktop can
 about 3 s before the lock. Without a valid note, or when the broker cannot be reached, it locks as
 before.
 
+### More PCs
+
+One Home Assistant can look after several PCs, each with its own Steam Engine entry. Set the first
+PC up as above; it needs no name. For every further PC:
+
+1. On that PC, run `Install.cmd` and give it a name when the setup asks (e.g. `Kids PC`). The setup
+   checks that no other computer uses that name.
+2. In Home Assistant, add the integration again: *Settings → Devices & services → Add integration →
+   Steam Engine*. It asks for the PC's name (the same as on the PC), then for its settings, filled in
+   with those of the first PC. Set *Switch on with* to what wakes this PC.
+
+Each PC gets a device "Steam Engine <name>" with entities of its own (`switch.steam_engine_<id>_pc`,
+...; the ID is the name in lower case, letters and digits only). The actions take an optional field
+`pc`; without it they go to the PC without a name. The PC's name shows in push titles only while there
+is more than one PC. When several PCs share one Steam account, a new purchase is reported once, with
+a button per PC to install it there; only the PC without a name (else the first one set up) installs
+new purchases by itself. The dashboard card shows the PC without a name for now.
+
 ### Updating
 
 Update the integration in the Marketplace (HACS before Home Assistant 2026.11; the manual way: replace
