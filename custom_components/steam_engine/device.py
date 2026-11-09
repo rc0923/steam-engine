@@ -9,6 +9,7 @@ from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.loader import async_get_loaded_integration
 
 from .const import AGENT_DEVICE, DOMAIN
+from .pc import UNNAMED
 
 
 def steam_engine_device(hass: HomeAssistant, entry: ConfigEntry) -> DeviceInfo:
@@ -17,7 +18,7 @@ def steam_engine_device(hass: HomeAssistant, entry: ConfigEntry) -> DeviceInfo:
     device the agent creates later is linked on the next start of the integration."""
     info = DeviceInfo(
         identifiers={(DOMAIN, entry.entry_id)},
-        name="Steam Engine",
+        name=UNNAMED.device_name,
         manufacturer="Steam Engine",
         entry_type=DeviceEntryType.SERVICE,
         sw_version=str(async_get_loaded_integration(hass, DOMAIN).version),

@@ -1,0 +1,147 @@
+"""The names of one PC: MQTT topics, the agent's unique IDs, the integration's own entity IDs, push
+tags and actions, store, label and device name.
+
+The PC without a name (the first and usual one) keeps every name of the versions before 0.7; tests
+pin them (tests/test_pc.py), because automations, dashboards, pushes on phones and the history hang
+on them. A named PC (several PCs on one Home Assistant, coming with 0.7) gets names of its own, the
+same as the PC side makes them (Get-SteamEngineNames in mqtt_publish.ps1, see PROTOCOL.md):
+
+- topics steam/pc/<id>/... instead of steam/...
+- agent unique IDs and entity IDs steam_pc_<id>_<key>
+- own entity IDs <domain>.steam_engine_<id>_<key>, device "Steam Engine <name>"
+- push tags <tag>_<id>, push actions <action>@<id>, store steam_engine.lists_<id>, label pc_busy_<id>
+- push titles "<name>: ..."
+
+Only the unnamed PC is used so far.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import re
+
+# The agent's entities the integration reads: field -> (legacy unique ID of the unnamed PC, key).
+# The legacy unique IDs are frozen (HA binds entity ID, name, area, labels and history to them, and
+# the PC side sends exactly these). The key is the end of the entity ID (sensor.steam_pc_<key>).
+AGENT_ENTITIES: dict[str, tuple[str, str, str]] = {
+    # field: (domain, legacy unique ID, key)
+    "library": ("sensor", "steam_bibliothek", "library"),
+    "install_status": ("sensor", "steam_installation_status", "install_status"),
+    "history": ("sensor", "steam_verlauf", "history"),
+    "agent_online": ("binary_sensor", "steam_agent_online", "agent_online"),
+    "steam_downloading": ("binary_sensor", "steam_agent_steam_laedt", "steam_downloading"),
+    "steam_running": ("binary_sensor", "steam_agent_steam_laeuft", "steam_running"),
+    "game_running": ("binary_sensor", "steam_agent_spiel_laeuft", "game_running"),
+    "last_input": ("sensor", "steam_agent_zuletzt_aktiv", "last_input"),
+    "network": ("sensor", "steam_agent_netzwerk", "network"),
+    "shutdown_button": ("button", "steam_agent_herunterfahren", "shutdown"),
+}
+
+_UMLAUTS = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss"})
+
+
+def pc_id_of(name: str) -> str:
+    """The ID of a PC name as the PC side makes it: lower case, umlauts as two letters, a-z and 0-9
+    only, at most 16 characters ("Kinder-PC" -> "kinderpc"); "" for no name. ValueError for a name
+    without letters or digits."""
+    if not name or not name.strip():
+        return ""
+    pc_id = re.sub(r"[^a-z0-9]", "", name.strip().lower().translate(_UMLAUTS))[:16]
+    if not pc_id:
+        raise ValueError(f"The PC name {name!r} has no letters or digits to make an ID from")
+    return pc_id
+
+
+@dataclass(frozen=True)
+class PcNames:
+    """All names of one PC; pc_id "" is the unnamed PC."""
+
+    pc_id: str = ""
+    pc_name: str = ""
+
+    @property
+    def named(self) -> bool:
+        return bool(self.pc_id)
+
+    # --- MQTT (the PC side's topics) -------------------------------------------------------
+
+    def topic(self, path: str) -> str:
+        """steam/<path>, or steam/pc/<id>/<path> for a named PC (path e.g. "agent/command")."""
+        return f"steam/pc/{self.pc_id}/{path}" if self.named else f"steam/{path}"
+
+    @property
+    def agent_command_topic(self) -> str:
+        return self.topic("agent/command")
+
+    @property
+    def uninstall_result_topic(self) -> str:
+        return self.topic("uninstall")
+
+    @property
+    def depots_topic(self) -> str:
+        return self.topic("depots")
+
+    @property
+    def library_topic(self) -> str:
+        return self.topic("library")
+
+    @property
+    def launch_pending_topic(self) -> str:
+        return self.topic("launch_pending")
+
+    # --- the agent's entities and device ---------------------------------------------------
+
+    def agent_entity(self, field: str) -> tuple[str, str]:
+        """(unique ID, default entity ID) of one of the agent's entities (AGENT_ENTITIES)."""
+        domain, legacy_id, key = AGENT_ENTITIES[field]
+        prefix = f"steam_pc_{self.pc_id}_" if self.named else "steam_pc_"
+        return (prefix + key if self.named else legacy_id), f"{domain}.{prefix}{key}"
+
+    @property
+    def agent_device(self) -> tuple[str, str]:
+        """Identifier of the agent's MQTT device (identifiers in mqtt_publish.ps1)."""
+        return ("mqtt", f"steam_pc_{self.pc_id}" if self.named else "steam_pc")
+
+    # --- the integration's own entities and device -----------------------------------------
+
+    def own_entity_id(self, domain: str, key: str) -> str:
+        """<domain>.steam_engine_<key>, or steam_engine_<id>_<key> for a named PC."""
+        return f"{domain}.steam_engine_{self.pc_id}_{key}" if self.named else f"{domain}.steam_engine_{key}"
+
+    @property
+    def device_name(self) -> str:
+        return f"Steam Engine {self.pc_name}" if self.named else "Steam Engine"
+
+    # --- pushes, store, label --------------------------------------------------------------
+
+    def tag(self, tag: str) -> str:
+        """A push tag (push.py): a named PC's pushes must not replace the unnamed PC's."""
+        return f"{tag}_{self.pc_id}" if self.named else tag
+
+    def action(self, action: str) -> str:
+        """A push action (button of a push): the PC it belongs to after an @."""
+        return f"{action}@{self.pc_id}" if self.named else action
+
+    def title(self, title: str) -> str:
+        """A push title: a named PC's pushes say which PC."""
+        return f"{self.pc_name}: {title}" if self.named else title
+
+    @property
+    def store_key(self) -> str:
+        """The job lists of steam_jobs.py (.storage)."""
+        return f"steam_engine.lists_{self.pc_id}" if self.named else "steam_engine.lists"
+
+    @property
+    def busy_label(self) -> str:
+        """Label that plugins give their entities while they need this PC ("PC busy")."""
+        return f"pc_busy_{self.pc_id}" if self.named else "pc_busy"
+
+
+def pc_names(pc_name: str = "") -> PcNames:
+    """The names of the PC called pc_name ("" = the unnamed PC)."""
+    pc_id = pc_id_of(pc_name)
+    return PcNames(pc_id, pc_name.strip() if pc_id else "")
+
+
+# The unnamed PC, the only one so far
+UNNAMED = pc_names()

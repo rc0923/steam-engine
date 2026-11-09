@@ -4,31 +4,33 @@ from __future__ import annotations
 
 from datetime import timedelta
 
+from .pc import UNNAMED
+
 DOMAIN = "steam_engine"
 
-# Entity IDs this integration creates its entities with. An entity that already exists
-# keeps the entity ID it has in the registry (e.g. renamed by the user), so the logic looks its
-# own entities up by unique ID (own_entities.py). The agent's entities are found by unique ID too
-# (agent_entities.py).
-ENTITY_PC = "switch.steam_engine_pc"
-ENTITY_AUTO_OFF_ENABLED = "switch.steam_engine_auto_off"
-ENTITY_WOKEN_BY_AUTOMATION = "switch.steam_engine_woken_by_automation"
-ENTITY_AUTO_INSTALL_PURCHASES = "switch.steam_engine_install_new_purchases"
-SAFE_SENSOR_ENTITY_ID = "binary_sensor.steam_engine_safe_to_shut_down"
-ENTITY_STEAM_BUSY = "binary_sensor.steam_engine_steam_busy"
-ENTITY_PLUGIN_BUSY = "binary_sensor.steam_engine_busy_by_plugin"
-UPDATES_SENSOR_ENTITY_ID = "sensor.steam_engine_updates"
-LAST_ANSWER_SENSOR_ENTITY_ID = "sensor.steam_engine_last_answer"
-QUERY_SENSOR_ENTITY_ID = "sensor.steam_engine_query"
-NOT_INSTALLED_SENSOR_ENTITY_ID = "sensor.steam_engine_not_installed"
-ENTITY_DOWNLOAD_PROGRESS = "sensor.steam_engine_download_progress"
-ENTITY_CURRENT_GAME = "sensor.steam_engine_current_game"
-ENTITY_GAME_TO_INSTALL = "select.steam_engine_game_to_install"
-ENTITY_INSTALLED_GAME = "select.steam_engine_installed_game"
-ENTITY_INSTALL_GAME = "button.steam_engine_install_game"
-ENTITY_UNINSTALL_GAME = "button.steam_engine_uninstall_game"
-ENTITY_LAUNCH_GAME = "button.steam_engine_launch_game"
-ENTITY_AUTO_UPDATE_PICKED = "switch.steam_engine_auto_update_picked_game"
+# Entity IDs this integration creates its entities with (of the unnamed PC, pc.py). An entity that
+# already exists keeps the entity ID it has in the registry (e.g. renamed by the user), so the logic
+# looks its own entities up by unique ID (own_entities.py). The agent's entities are found by unique
+# ID too (agent_entities.py).
+ENTITY_PC = UNNAMED.own_entity_id("switch", "pc")
+ENTITY_AUTO_OFF_ENABLED = UNNAMED.own_entity_id("switch", "auto_off")
+ENTITY_WOKEN_BY_AUTOMATION = UNNAMED.own_entity_id("switch", "woken_by_automation")
+ENTITY_AUTO_INSTALL_PURCHASES = UNNAMED.own_entity_id("switch", "install_new_purchases")
+SAFE_SENSOR_ENTITY_ID = UNNAMED.own_entity_id("binary_sensor", "safe_to_shut_down")
+ENTITY_STEAM_BUSY = UNNAMED.own_entity_id("binary_sensor", "steam_busy")
+ENTITY_PLUGIN_BUSY = UNNAMED.own_entity_id("binary_sensor", "busy_by_plugin")
+UPDATES_SENSOR_ENTITY_ID = UNNAMED.own_entity_id("sensor", "updates")
+LAST_ANSWER_SENSOR_ENTITY_ID = UNNAMED.own_entity_id("sensor", "last_answer")
+QUERY_SENSOR_ENTITY_ID = UNNAMED.own_entity_id("sensor", "query")
+NOT_INSTALLED_SENSOR_ENTITY_ID = UNNAMED.own_entity_id("sensor", "not_installed")
+ENTITY_DOWNLOAD_PROGRESS = UNNAMED.own_entity_id("sensor", "download_progress")
+ENTITY_CURRENT_GAME = UNNAMED.own_entity_id("sensor", "current_game")
+ENTITY_GAME_TO_INSTALL = UNNAMED.own_entity_id("select", "game_to_install")
+ENTITY_INSTALLED_GAME = UNNAMED.own_entity_id("select", "installed_game")
+ENTITY_INSTALL_GAME = UNNAMED.own_entity_id("button", "install_game")
+ENTITY_UNINSTALL_GAME = UNNAMED.own_entity_id("button", "uninstall_game")
+ENTITY_LAUNCH_GAME = UNNAMED.own_entity_id("button", "launch_game")
+ENTITY_AUTO_UPDATE_PICKED = UNNAMED.own_entity_id("switch", "auto_update_picked_game")
 # Keys of the entities: unique ID "<entry ID>_<key>" (unique_id()) and translation key
 KEY_PC = "pc"
 KEY_AUTO_OFF_ENABLED = "auto_off_enabled"
@@ -56,27 +58,27 @@ def unique_id(entry_id: str, key: str) -> str:
 
 
 # The agent's MQTT device "Steam PC" (identifiers in steam-agent.ps1), parent of the device "Steam Engine"
-AGENT_DEVICE = ("mqtt", "steam_pc")
+AGENT_DEVICE = UNNAMED.agent_device
 
 # Label that plugins give their entities while they need the PC: "PC busy" (label ID pc_busy)
-LABEL_PC_BUSY = "pc_busy"
+LABEL_PC_BUSY = UNNAMED.busy_label
 # Buttons of the PC pushes (mobile_app_notification_action)
-ACTION_PC_SHUTDOWN = "STEAM_ENGINE_PC_SHUTDOWN"
-ACTION_AUTO_OFF_ON = "STEAM_ENGINE_AUTO_OFF_ON"
+ACTION_PC_SHUTDOWN = UNNAMED.action("STEAM_ENGINE_PC_SHUTDOWN")
+ACTION_AUTO_OFF_ON = UNNAMED.action("STEAM_ENGINE_AUTO_OFF_ON")
 
 # Steam jobs and the integration's store
-STORAGE_KEY = "steam_engine.lists"
+STORAGE_KEY = UNNAMED.store_key
 STORAGE_VERSION = 1
-AGENT_COMMAND_TOPIC = "steam/agent/command"
-UNINSTALL_RESULT_TOPIC = "steam/uninstall"
+AGENT_COMMAND_TOPIC = UNNAMED.agent_command_topic
+UNINSTALL_RESULT_TOPIC = UNNAMED.uninstall_result_topic
 # Installed depots per game with their manifest IDs (report.ps1, retained): {"<appid>": {"<depot>": "<id>"}}.
 # Not in the library sensor, so its attributes stay small for the recorder.
-DEPOTS_TOPIC = "steam/depots"
+DEPOTS_TOPIC = UNNAMED.depots_topic
 # The installed games (report.ps1, retained); the agent's library sensor reads it
-LIBRARY_TOPIC = "steam/library"
+LIBRARY_TOPIC = UNNAMED.library_topic
 # Note for the lock script on the PC (retained, QoS 1): a game start from Home Assistant woke the PC,
 # so the lock at logon is left out once. {"appid": "<appid>", "until": "<UTC ISO 8601>"}; empty clears.
-LAUNCH_PENDING_TOPIC = "steam/launch_pending"
+LAUNCH_PENDING_TOPIC = UNNAMED.launch_pending_topic
 # How long the note is valid (its "until"); the integration clears it after this time at the latest
 LAUNCH_PENDING_VALID = timedelta(minutes=10)
 # A second uninstall of the same game within this time is ignored (the list in the dashboard lags behind)

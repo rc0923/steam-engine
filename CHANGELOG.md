@@ -2,6 +2,12 @@
 
 ## 0.7.0 – unreleased
 
+### Changes (integration)
+
+- Internal, preparation for several PCs: every name of a PC (MQTT topics, the agent's unique IDs,
+  the own entity IDs, push tags and actions, store, label, device name) comes from one place
+  (`pc.py`); tests pin the names of the PC without a name, which stay exactly the same.
+
 ### Changes (PC side)
 
 - Preparation for several PCs: the scripts take their MQTT topics and entity names from one place
