@@ -1,12 +1,12 @@
 # Changelog
 
-## 0.7.0 – unreleased
+## 0.7.0 – 2026-11-09
 
 ### Changes (integration)
 
-- Internal, preparation for several PCs: every name of a PC (MQTT topics, the agent's unique IDs,
-  the own entity IDs, push tags and actions, store, label, device name) comes from one place
-  (`pc.py`); tests pin the names of the PC without a name, which stay exactly the same.
+- Every name of a PC (MQTT topics, the agent's unique IDs, the own entity IDs, push tags and
+  actions, store, label, device name) comes from one place (`pc.py`); tests pin the names of the PC
+  without a name.
 - Every action has an optional field `pc` (the name of the PC). Without it, the action goes to the
   only PC, else to the PC without a name, else it says that a PC is needed; an unknown name says
   which PCs there are. With one PC nothing changes.
@@ -24,10 +24,8 @@
   than one PC). New WebSocket command `steam_engine/pcs`.
 - A PC whose agent runs but that is not set up yet shows as found under *Devices & services*
   (MQTT discovery of `agent/info`), the first PC as well as further ones.
-- Per PC (prepared, for named PCs only): pushes carry the PC's name in the title, a tag and button
-  actions of their own (a button acts only on its PC), hints under Repairs, the job lists in
-  `.storage` and the label "PC busy" are kept apart. The PC without a name keeps all of them as they
-  are.
+- Per named PC: pushes have a tag and button actions of their own (a button acts only on its PC),
+  and hints under Repairs, the job lists in `.storage` and the label "PC busy" are kept apart.
 
 ### Breaking
 
@@ -49,9 +47,9 @@
 
 ### Changes (PC side)
 
-- Preparation for several PCs: the scripts take their MQTT topics and entity names from one place
-  (`Get-SteamEngineNames` in `mqtt_publish.ps1`); for the PC without a name, the only one so far,
-  they stay exactly the same. The uninstall clears only this PC's topics and entities.
+- Several PCs: the scripts take their MQTT topics and entity names from one place
+  (`Get-SteamEngineNames` in `mqtt_publish.ps1`). The uninstall clears only this PC's topics and
+  entities.
 - The agent sends on each connect who runs as this PC (`steam/agent/info`, retained, with the
   computer name), see PROTOCOL.md.
 - A new setup asks for the PC's name (`PcName` in `settings.psd1`; Enter = none, the first PC) and
