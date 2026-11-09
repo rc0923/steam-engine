@@ -85,7 +85,9 @@ settings page (see below).
 Download `SteamEngine-PC-<version>.zip` from the
 [releases](https://github.com/dust51490-spec/steam-engine/releases) (the same version as the
 integration), extract it anywhere and double-click **`Install.cmd`**. Windows may ask once whether
-to run a file from the internet; choose *Run*. Instead of the zip you can also use the `pc` folder of
+to run a file from the internet; choose *Run*. With **Smart App Control** on (Windows 11), Windows
+blocks the downloaded scripts, which are not signed: before extracting, right-click the zip,
+*Properties*, tick *Unblock* at the bottom, *OK*, then extract it (again). Instead of the zip you can also use the `pc` folder of
 this repository; `Install.cmd` is the same as running in Windows PowerShell:
 
 ```powershell
