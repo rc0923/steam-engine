@@ -35,6 +35,7 @@ from homeassistant.util import dt as dt_util
 
 from .agent_entities import AgentEntities, library_games
 from .parts import Part, start_task
+from .pc import UNNAMED, PcNames
 from .steam_owned import SteamOwned
 from .steam_updates import SteamUpdates
 
@@ -59,7 +60,12 @@ EVENT_IMAGES_UPDATED = "steam_engine_images_updated"
 # reload its answers replace those of the one before); steam_engine/subscribe_images listens to it.
 # Not bound to an instance, so a subscription outlives a reload of the integration.
 SIGNAL_IMAGES_UPDATED = "steam_engine_images_signal"
-STORAGE_KEY = "steam_engine.images"
+STORAGE_KEY = UNNAMED.images_store_key  # of the unnamed PC (pc.py)
+
+
+def images_signal(names: PcNames) -> str:
+    """The dispatcher signal of one PC's images (the card subscribes to its PC's)."""
+    return f"{SIGNAL_IMAGES_UPDATED}_{names.pc_id}"
 STORAGE_VERSION = 1
 IMAGE_HOST = "steamstatic.com"  # the store's CDN; other URLs are not taken over
 
@@ -134,13 +140,15 @@ class SteamImages(Part):
         agent: AgentEntities,
         updates: SteamUpdates,
         owned: SteamOwned,
+        names: PcNames = UNNAMED,
     ) -> None:
         super().__init__(hass)
         self._entry = entry
+        self.names = names
         self.agent = agent
         self.updates = updates
         self.owned = owned
-        self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, STORAGE_KEY)
+        self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, names.images_store_key)
         # appid: {"header", "capsule", "fetched"} or {"failed": True, "fetched"} (fetched: ISO time)
         self._apps: dict[str, dict[str, Any]] = {}
         self._lock = asyncio.Lock()
@@ -166,7 +174,7 @@ class SteamImages(Part):
         self._unsubs.append(self.updates.async_add_listener(self._on_games))
         self._unsubs.append(async_track_time_interval(self.hass, self._on_round, ROUND_EVERY))
         self._arm(START_DELAY)
-        async_dispatcher_send(self.hass, SIGNAL_IMAGES_UPDATED, self.resolved())
+        async_dispatcher_send(self.hass, images_signal(self.names), self.resolved())
 
     @callback
     def async_stop(self) -> None:
@@ -324,9 +332,9 @@ class SteamImages(Part):
         await self._store.async_save({"apps": self._apps})
         if tell:
             self._notify_listeners()
-            async_dispatcher_send(self.hass, SIGNAL_IMAGES_UPDATED, self.resolved())
+            async_dispatcher_send(self.hass, images_signal(self.names), self.resolved())
             self.hass.bus.async_fire(EVENT_IMAGES_UPDATED)
 
 
-async def async_remove_store(hass: HomeAssistant) -> None:
-    await Store(hass, STORAGE_VERSION, STORAGE_KEY).async_remove()
+async def async_remove_store(hass: HomeAssistant, names: PcNames = UNNAMED) -> None:
+    await Store(hass, STORAGE_VERSION, names.images_store_key).async_remove()

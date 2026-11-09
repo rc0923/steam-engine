@@ -19,7 +19,6 @@ from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_call_later
 
-from .const import AGENT_COMMAND_TOPIC
 from .issues import ISSUE_AGENT_MISSING, set_issue
 from .pc import AGENT_ENTITIES, UNNAMED, PcNames
 
@@ -36,6 +35,10 @@ PLATFORM = "mqtt"
 # one keeps its entity ID. The agent's other discovery entities (free space, restart and lock buttons,
 # plugin buttons and busy sensors) follow the same rules; the integration does not read them.
 UNIQUE_IDS: dict[str, tuple[str, str]] = {field: UNNAMED.agent_entity(field) for field in AGENT_ENTITIES}
+
+
+def _unique_ids(names: PcNames) -> dict[str, tuple[str, str]]:
+    return {field: names.agent_entity(field) for field in AGENT_ENTITIES}
 
 
 @dataclass(frozen=True)
@@ -55,12 +58,12 @@ class AgentEntities:
     shutdown_button: str
 
 
-def _lookup(registry: er.EntityRegistry) -> tuple[dict[str, str], list[str]]:
+def _lookup(registry: er.EntityRegistry, names: PcNames) -> tuple[dict[str, str], list[str]]:
     """Entity ID per field (the default one when missing) and the default IDs of the missing ones."""
     found: dict[str, str] = {}
     missing: list[str] = []
     for field in fields(AgentEntities):
-        unique_id, default_entity_id = UNIQUE_IDS[field.name]
+        unique_id, default_entity_id = names.agent_entity(field.name)
         domain = default_entity_id.split(".", 1)[0]
         entity_id = registry.async_get_entity_id(domain, PLATFORM, unique_id)
         if entity_id is None:
@@ -72,7 +75,7 @@ def _lookup(registry: er.EntityRegistry) -> tuple[dict[str, str], list[str]]:
 
 def resolve_agent_entities(hass: HomeAssistant, names: PcNames = UNNAMED) -> tuple[AgentEntities, bool]:
     """The agent's entity IDs, and whether all of them are there."""
-    found, missing = _lookup(er.async_get(hass))
+    found, missing = _lookup(er.async_get(hass), names)
     if missing:
         _LOGGER.warning(
             "Steam agent entities not found yet (has the agent run on the PC?), using %s; "
@@ -84,17 +87,17 @@ def resolve_agent_entities(hass: HomeAssistant, names: PcNames = UNNAMED) -> tup
 
 
 @callback
-def async_reload_when_agent_appears(hass: HomeAssistant, entry_id: str) -> CALLBACK_TYPE:
+def async_reload_when_agent_appears(hass: HomeAssistant, entry_id: str, names: PcNames = UNNAMED) -> CALLBACK_TYPE:
     """While agent entities are missing: reload the integration once the agent has created them all."""
     registry = er.async_get(hass)
-    unique_ids = {unique_id for unique_id, _ in UNIQUE_IDS.values()}
+    unique_ids = {unique_id for unique_id, _ in _unique_ids(names).values()}
     cancel_timer: CALLBACK_TYPE | None = None
 
     @callback
     def reload(_now: datetime) -> None:
         nonlocal cancel_timer
         cancel_timer = None
-        if not _lookup(registry)[1]:
+        if not _lookup(registry, names)[1]:
             hass.config_entries.async_schedule_reload(entry_id)
 
     @callback
@@ -121,11 +124,11 @@ def async_reload_when_agent_appears(hass: HomeAssistant, entry_id: str) -> CALLB
 
 
 @callback
-def async_reload_on_rename(hass: HomeAssistant, entry_id: str) -> CALLBACK_TYPE:
+def async_reload_on_rename(hass: HomeAssistant, entry_id: str, names: PcNames = UNNAMED) -> CALLBACK_TYPE:
     """Reload the integration when an entity it watches gets a new entity ID: one of the agent's
-    (UNIQUE_IDS) or one of its own. The state subscriptions are made with the entity IDs at start."""
+    (of its PC) or one of its own. The state subscriptions are made with the entity IDs at start."""
     registry = er.async_get(hass)
-    unique_ids = {unique_id for unique_id, _ in UNIQUE_IDS.values()}
+    unique_ids = {unique_id for unique_id, _ in _unique_ids(names).values()}
 
     @callback
     def on_registry(event: Event[er.EventEntityRegistryUpdatedData]) -> None:
@@ -152,6 +155,8 @@ def library_games(hass: HomeAssistant, agent: AgentEntities) -> list[dict[str, A
     return [g for g in games if isinstance(g, dict) and str(g.get("appid") or "").isdigit()]
 
 
-async def async_send_agent_command(hass: HomeAssistant, payload: str) -> None:
-    """Send a command to the agent (PROTOCOL.md, steam/agent/command). Raises when MQTT fails."""
-    await hass.services.async_call("mqtt", "publish", {"topic": AGENT_COMMAND_TOPIC, "payload": payload}, blocking=True)
+async def async_send_agent_command(hass: HomeAssistant, payload: str, names: PcNames = UNNAMED) -> None:
+    """Send a command to the agent of the PC (PROTOCOL.md, steam/agent/command). Raises when MQTT fails."""
+    await hass.services.async_call(
+        "mqtt", "publish", {"topic": names.agent_command_topic, "payload": payload}, blocking=True
+    )

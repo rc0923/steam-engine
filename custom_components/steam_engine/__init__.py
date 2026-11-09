@@ -44,13 +44,13 @@ from .agent_entities import (
     async_reload_when_agent_appears,
     resolve_agent_entities,
 )
-from .const import CONF_REACHABLE_ENTITY, DOMAIN, SECTION_PC, STORAGE_VERSION, merged_options
+from .const import CONF_REACHABLE_ENTITY, DOMAIN, ENTITY_CURRENT_GAME, SECTION_PC, STORAGE_VERSION, merged_options
 from .device import steam_engine_device
 from .game_choice import GameChoice
 from .issues import SteamEngineIssues, delete_all
 from .own_entities import OwnEntities
 from .parts import Part, start_task
-from .pc import ATTR_PC, UNNAMED, PcNames, entry_pc_names, matches
+from .pc import ATTR_PC, UNNAMED, PcNames, entry_pc_names, pick_entry
 from .pc_power import PcPower
 from .plugin_busy import PluginBusy
 from .presence import PcPresence
@@ -148,23 +148,23 @@ async def async_setup_entry(hass: HomeAssistant, entry: SteamEngineConfigEntry) 
     names = entry_pc_names(entry.data)
     agent, agent_complete = resolve_agent_entities(hass, names)
     if not agent_complete:
-        entry.async_on_unload(async_reload_when_agent_appears(hass, entry.entry_id))
-    entry.async_on_unload(async_reload_on_rename(hass, entry.entry_id))
+        entry.async_on_unload(async_reload_when_agent_appears(hass, entry.entry_id, names))
+    entry.async_on_unload(async_reload_on_rename(hass, entry.entry_id, names))
     issues = SteamEngineIssues(hass, options, agent, names)
-    own = OwnEntities(hass, entry.entry_id)
+    own = OwnEntities(hass, entry.entry_id, names)
     presence = PcPresence(hass, agent, options[SECTION_PC][CONF_REACHABLE_ENTITY] or "")
     progress = SteamProgress(hass, agent, presence)
     plugin_busy = PluginBusy(hass, names)
     power = PcPower(hass, options, agent, own, presence, progress, plugin_busy, names)
-    updates = SteamUpdates(hass, entry, options, agent, progress)
+    updates = SteamUpdates(hass, entry, options, agent, progress, names)
     hours = ActiveHours(hass, options)
     jobs = SteamJobs(hass, entry, options, power, progress, updates, agent, hours, names)
     await jobs.async_load()
     owned = SteamOwned(hass, entry, options, agent, own, jobs, names)
-    images = SteamImages(hass, entry, agent, updates, owned)
+    images = SteamImages(hass, entry, agent, updates, owned, names)
     await images.async_load()
     notify = SteamNotify(hass, entry, options, presence, progress, jobs, updates, owned, agent, names)
-    events = SteamEvents(hass, agent, progress, jobs, owned)
+    events = SteamEvents(hass, agent, progress, jobs, owned, names.own(ENTITY_CURRENT_GAME))
     choice = GameChoice(hass)
     entry.runtime_data = SteamEngineData(
         agent,
@@ -175,7 +175,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: SteamEngineConfigEntry) 
         updates,
         jobs,
         owned,
-        steam_engine_device(hass, entry),
+        steam_engine_device(hass, entry, names),
         choice,
         images,
         names,
@@ -210,7 +210,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: SteamEngineConfigEntry)
     delete_all(hass, names)
     # A new entry starts with empty lists (no old job or queue that starts by itself)
     await Store(hass, STORAGE_VERSION, names.store_key).async_remove()
-    await async_remove_images(hass)
+    await async_remove_images(hass, names)
 
 
 async def _async_options_updated(hass: HomeAssistant, entry: SteamEngineConfigEntry) -> None:
@@ -224,22 +224,15 @@ def _loaded_entry(hass: HomeAssistant, pc: str | None = None) -> SteamEngineConf
     entries: list[SteamEngineConfigEntry] = hass.config_entries.async_loaded_entries(DOMAIN)
     if not entries:
         raise ServiceValidationError(translation_domain=DOMAIN, translation_key="not_loaded")
-    known = ", ".join(entry_pc_names(e.data).pc_name or "Steam PC" for e in entries)
-    if pc and pc.strip():
-        for entry in entries:
-            if matches(entry_pc_names(entry.data), pc):
-                return entry
+    entry, problem = pick_entry(entries, pc, lambda e: e.data)
+    if entry is None:
+        known = ", ".join(entry_pc_names(e.data).pc_name or "Steam PC" for e in entries)
         raise ServiceValidationError(
-            translation_domain=DOMAIN, translation_key="unknown_pc", translation_placeholders={"pc": pc, "pcs": known}
+            translation_domain=DOMAIN,
+            translation_key=problem,
+            translation_placeholders={"pc": pc or "", "pcs": known},
         )
-    if len(entries) == 1:
-        return entries[0]
-    for entry in entries:
-        if not entry_pc_names(entry.data).named:
-            return entry
-    raise ServiceValidationError(
-        translation_domain=DOMAIN, translation_key="pc_needed", translation_placeholders={"pcs": known}
-    )
+    return entry
 
 
 async def _respond_or_start(

@@ -34,15 +34,24 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
 from .agent_entities import PLATFORM as AGENT_PLATFORM
 from .const import DOMAIN
-from .steam_images import SIGNAL_IMAGES_UPDATED
+from .pc import CARD_AGENT_ENTITIES, pick_entry
+from .steam_images import images_signal
 
-# Agent entities the card reads besides those of AgentEntities (the logic does not need them)
-CARD_AGENT_UNIQUE_IDS: dict[str, tuple[str, str]] = {
-    "library_free": ("steam_agent_bibliothek_frei", "sensor.steam_pc_library_free"),
-    "restart_button": ("steam_agent_neustarten", "button.steam_pc_restart"),
-    "lock_button": ("steam_agent_sperren", "button.steam_pc_lock"),
-    "close_games_button": ("steam_agent_close_games", "button.steam_pc_close_games"),
-}
+# Agent entities the card reads besides those of AgentEntities (the logic does not need them): the
+# keys of CARD_AGENT_ENTITIES (pc.py)
+PC_FIELD = {vol.Optional("pc"): str}
+
+
+def _entry(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> Any:
+    """The entry of the PC in the message ("pc", as in the actions), or None after an error message."""
+    entries = hass.config_entries.async_loaded_entries(DOMAIN)
+    if not entries:
+        connection.send_error(msg["id"], "not_loaded", "Steam Engine is not set up")
+        return None
+    entry, problem = pick_entry(entries, msg.get("pc"), lambda e: e.data)
+    if entry is None:
+        connection.send_error(msg["id"], problem, "Say which PC (pc)" if problem == "pc_needed" else "Unknown PC")
+    return entry
 
 
 @callback
@@ -52,14 +61,12 @@ def async_register_websocket(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_subscribe_images)
 
 
-@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/entities"})
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/entities", **PC_FIELD})
 @callback
 def ws_entities(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
-    entries = hass.config_entries.async_loaded_entries(DOMAIN)
-    if not entries:
-        connection.send_error(msg["id"], "not_loaded", "Steam Engine is not set up")
+    entry = _entry(hass, connection, msg)
+    if entry is None:
         return
-    entry = entries[0]
     registry = er.async_get(hass)
     prefix = f"{entry.entry_id}_"
     own = {
@@ -68,36 +75,35 @@ def ws_entities(hass: HomeAssistant, connection: websocket_api.ActiveConnection,
         if item.unique_id.startswith(prefix)
     }
     agent = asdict(entry.runtime_data.agent)
-    for key, (unique_id, default_entity_id) in CARD_AGENT_UNIQUE_IDS.items():
+    for key in CARD_AGENT_ENTITIES:
+        unique_id, default_entity_id = entry.runtime_data.names.agent_entity(key)
         domain = default_entity_id.split(".", 1)[0]
         agent[key] = registry.async_get_entity_id(domain, AGENT_PLATFORM, unique_id) or default_entity_id
     connection.send_result(msg["id"], {"entities": own, "agent": agent})
 
 
-@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/images"})
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/images", **PC_FIELD})
 @callback
 def ws_images(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
-    entries = hass.config_entries.async_loaded_entries(DOMAIN)
-    if not entries:
-        connection.send_error(msg["id"], "not_loaded", "Steam Engine is not set up")
+    entry = _entry(hass, connection, msg)
+    if entry is None:
         return
-    connection.send_result(msg["id"], {"images": entries[0].runtime_data.images.resolved()})
+    connection.send_result(msg["id"], {"images": entry.runtime_data.images.resolved()})
 
 
-@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/subscribe_images"})
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/subscribe_images", **PC_FIELD})
 @callback
 def ws_subscribe_images(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
-    entries = hass.config_entries.async_loaded_entries(DOMAIN)
-    if not entries:
-        connection.send_error(msg["id"], "not_loaded", "Steam Engine is not set up")
+    entry = _entry(hass, connection, msg)
+    if entry is None:
         return
 
     @callback
     def forward(images: dict[str, dict[str, str]]) -> None:
         connection.send_message(websocket_api.event_message(msg["id"], {"images": images}))
 
-    connection.subscriptions[msg["id"]] = async_dispatcher_connect(hass, SIGNAL_IMAGES_UPDATED, forward)
+    connection.subscriptions[msg["id"]] = async_dispatcher_connect(hass, images_signal(entry.runtime_data.names), forward)
     connection.send_result(msg["id"])
-    forward(entries[0].runtime_data.images.resolved())
+    forward(entry.runtime_data.images.resolved())

@@ -6,8 +6,11 @@ from __future__ import annotations
 
 import pytest
 
-from custom_components.steam_engine import agent_entities, const, push, steam_notify
-from custom_components.steam_engine.push import for_pc
+from homeassistant.core import HomeAssistant
+from pytest_homeassistant_custom_component.common import MockConfigEntry, async_mock_service
+
+from custom_components.steam_engine import agent_entities, const, push, steam_images, steam_notify
+from custom_components.steam_engine.push import for_pc, send_push
 from custom_components.steam_engine.pc import AGENT_ENTITIES, UNNAMED, pc_id_of, pc_names
 
 OWN_ENTITY_IDS = {
@@ -76,6 +79,7 @@ def test_unnamed_pc_keeps_every_name() -> None:
     assert const.AGENT_DEVICE == ("mqtt", "steam_pc")
     assert const.LABEL_PC_BUSY == "pc_busy"
     assert const.STORAGE_KEY == "steam_engine.lists"
+    assert steam_images.STORAGE_KEY == "steam_engine.images"
     assert const.ACTION_PC_SHUTDOWN == "STEAM_ENGINE_PC_SHUTDOWN"
     assert const.ACTION_AUTO_OFF_ON == "STEAM_ENGINE_AUTO_OFF_ON"
     assert steam_notify.ACTION_PREFIX == "STEAM_ENGINE_UNINSTALL_"
@@ -182,4 +186,22 @@ def test_hints_store_and_labels_per_pc() -> None:
     assert kids.issue_id("agent_not_running") == "agent_not_running_kinderpc"
     assert UNNAMED.busy_labels == ("pc_busy",)
     assert kids.busy_labels == ("pc_busy_kinderpc", "pc_busy")
+
+
+async def test_pc_name_in_titles_only_with_several_pcs(hass: HomeAssistant) -> None:
+    """With one PC its name would only take room in the push; the tag and buttons stay its own."""
+    pushes = async_mock_service(hass, "notify", "phone")
+    kids = pc_names("Kinder-PC")
+    MockConfigEntry(domain=const.DOMAIN, data={"pc_name": "Kinder-PC"}).add_to_hass(hass)
+    send_push(hass, "phone", PUSH, kids)
+    await hass.async_block_till_done()
+    assert pushes[-1].data["title"] == "Steam: 2 updates"
+    assert pushes[-1].data["data"]["tag"] == "steam_engine_progress_kinderpc"
+
+    MockConfigEntry(domain=const.DOMAIN, data={}).add_to_hass(hass)
+    send_push(hass, "phone", PUSH, kids)
+    send_push(hass, "phone", PUSH, UNNAMED)
+    await hass.async_block_till_done()
+    assert pushes[-2].data["title"] == "Kinder-PC: Steam: 2 updates"
+    assert pushes[-1].data["title"] == "Steam: 2 updates"
 

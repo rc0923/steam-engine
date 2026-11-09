@@ -27,7 +27,6 @@ from .const import (
     CONF_STEAM_LINK,
     SECTION_NOTIFY,
     SECTION_STEAM,
-    UNINSTALL_RESULT_TOPIC,
 )
 from .parts import Part, start_task
 from .presence import PcPresence
@@ -137,7 +136,7 @@ class SteamNotify(Part):
         if not await mqtt.async_wait_for_mqtt_client(self.hass):
             _LOGGER.warning("MQTT not available, no uninstall result pushes")
             return
-        unsub = await mqtt.async_subscribe(self.hass, UNINSTALL_RESULT_TOPIC, self._on_uninstall_result)
+        unsub = await mqtt.async_subscribe(self.hass, self.names.uninstall_result_topic, self._on_uninstall_result)
         if self._stopped:
             unsub()
         else:

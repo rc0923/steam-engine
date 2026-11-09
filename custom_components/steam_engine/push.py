@@ -7,6 +7,7 @@ from typing import Any
 
 from homeassistant.core import HomeAssistant
 
+from .const import DOMAIN
 from .pc import UNNAMED, PcNames
 
 _LOGGER = logging.getLogger(__name__)
@@ -42,14 +43,14 @@ def _without_empty_links(data: dict[str, Any]) -> dict[str, Any]:
     return {**data, "data": extra}
 
 
-def for_pc(data: dict[str, Any], names: PcNames) -> dict[str, Any]:
-    """A push of a named PC: its name before the title, its own tag (so it does not replace the
-    other PCs' pushes) and its buttons marked as its own (@<id>, see PcNames.action_of). The
-    unnamed PC's pushes stay as they are."""
+def for_pc(data: dict[str, Any], names: PcNames, show_name: bool = True) -> dict[str, Any]:
+    """A push of a named PC: its own tag (so it does not replace the other PCs' pushes), its
+    buttons marked as its own (@<id>, see PcNames.action_of) and, with show_name, its name before
+    the title. The unnamed PC's pushes stay as they are."""
     if not names.named:
         return data
     data = dict(data)
-    if "title" in data:
+    if show_name and "title" in data:
         data["title"] = names.title(str(data["title"]))
     extra = data.get("data")
     if isinstance(extra, dict):
@@ -67,7 +68,8 @@ def for_pc(data: dict[str, Any], names: PcNames) -> dict[str, Any]:
 
 def send_push(hass: HomeAssistant, service: str, data: dict[str, Any], names: PcNames = UNNAMED) -> None:
     """Send without waiting. A missing service only logs, it must not stop the caller."""
-    data = for_pc(data, names)
+    # The PC's name only while there is more than one: with one PC it would just take room
+    data = for_pc(data, names, len(hass.config_entries.async_entries(DOMAIN)) > 1)
     service = (service or "").removeprefix("notify.")  # saved with the prefix before 0.5
     if not service or not hass.services.has_service("notify", service):
         _LOGGER.warning("Notify service notify.%s not found, message dropped: %s", service, data.get("title"))

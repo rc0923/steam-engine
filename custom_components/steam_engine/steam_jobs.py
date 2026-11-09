@@ -51,7 +51,6 @@ from .const import (
     CONF_LAUNCH_UNLOCKED,
     CONF_NOTIFY_SERVICE,
     CONF_STEAM_LINK,
-    LAUNCH_PENDING_TOPIC,
     LAUNCH_PENDING_VALID,
     SECTION_NOTIFY,
     SECTION_PC,
@@ -290,7 +289,7 @@ class SteamJobs(Part):
 
     async def _try_publish(self, payload: str) -> bool:
         try:
-            await async_send_agent_command(self.hass, payload)
+            await async_send_agent_command(self.hass, payload, self.names)
         except Exception:  # noqa: BLE001 - MQTT down must not end the caller with an exception
             _LOGGER.warning("Could not send %s to the Steam agent", payload, exc_info=True)
             return False
@@ -738,11 +737,13 @@ class SteamJobs(Part):
             await self.hass.services.async_call(
                 "mqtt",
                 "publish",
-                {"topic": LAUNCH_PENDING_TOPIC, "payload": payload, "qos": 1, "retain": True},
+                {"topic": self.names.launch_pending_topic, "payload": payload, "qos": 1, "retain": True},
                 blocking=True,
             )
         except Exception:  # noqa: BLE001 - without the note the PC locks as usual
-            _LOGGER.warning("Could not send %s to %s", payload or "an empty note", LAUNCH_PENDING_TOPIC, exc_info=True)
+            _LOGGER.warning(
+                "Could not send %s to %s", payload or "an empty note", self.names.launch_pending_topic, exc_info=True
+            )
             return False
         return True
 

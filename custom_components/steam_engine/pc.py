@@ -17,6 +17,7 @@ Only the unnamed PC is used so far.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 import re
 
@@ -35,6 +36,14 @@ AGENT_ENTITIES: dict[str, tuple[str, str, str]] = {
     "last_input": ("sensor", "steam_agent_zuletzt_aktiv", "last_input"),
     "network": ("sensor", "steam_agent_netzwerk", "network"),
     "shutdown_button": ("button", "steam_agent_herunterfahren", "shutdown"),
+}
+
+# Agent entities only the dashboard card reads (websocket.py), same form as AGENT_ENTITIES
+CARD_AGENT_ENTITIES: dict[str, tuple[str, str, str]] = {
+    "library_free": ("sensor", "steam_agent_bibliothek_frei", "library_free"),
+    "restart_button": ("button", "steam_agent_neustarten", "restart"),
+    "lock_button": ("button", "steam_agent_sperren", "lock"),
+    "close_games_button": ("button", "steam_agent_close_games", "close_games"),
 }
 
 _UMLAUTS = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss"})
@@ -93,7 +102,7 @@ class PcNames:
 
     def agent_entity(self, field: str) -> tuple[str, str]:
         """(unique ID, default entity ID) of one of the agent's entities (AGENT_ENTITIES)."""
-        domain, legacy_id, key = AGENT_ENTITIES[field]
+        domain, legacy_id, key = AGENT_ENTITIES.get(field) or CARD_AGENT_ENTITIES[field]
         prefix = f"steam_pc_{self.pc_id}_" if self.named else "steam_pc_"
         return (prefix + key if self.named else legacy_id), f"{domain}.{prefix}{key}"
 
@@ -107,6 +116,13 @@ class PcNames:
     def own_entity_id(self, domain: str, key: str) -> str:
         """<domain>.steam_engine_<key>, or steam_engine_<id>_<key> for a named PC."""
         return f"{domain}.steam_engine_{self.pc_id}_{key}" if self.named else f"{domain}.steam_engine_{key}"
+
+    def own(self, entity_id: str) -> str:
+        """This PC's entity ID for one of the unnamed PC's (the ENTITY_* constants)."""
+        if not self.named:
+            return entity_id
+        domain, object_id = entity_id.split(".", 1)
+        return f"{domain}.{object_id.replace('steam_engine_', f'steam_engine_{self.pc_id}_', 1)}"
 
     @property
     def device_name(self) -> str:
@@ -123,7 +139,8 @@ class PcNames:
         return f"{action}@{self.pc_id}" if self.named else action
 
     def title(self, title: str) -> str:
-        """A push title: a named PC's pushes say which PC."""
+        """A push title with the PC's name before it (push.py adds it only while there is more
+        than one PC)."""
         return f"{self.pc_name}: {title}" if self.named else title
 
     def action_of(self, received: str) -> str | None:
@@ -142,6 +159,11 @@ class PcNames:
     def store_key(self) -> str:
         """The job lists of steam_jobs.py (.storage)."""
         return f"steam_engine.lists_{self.pc_id}" if self.named else "steam_engine.lists"
+
+    @property
+    def images_store_key(self) -> str:
+        """The image URLs of steam_images.py (.storage)."""
+        return f"steam_engine.images_{self.pc_id}" if self.named else "steam_engine.images"
 
     @property
     def busy_label(self) -> str:
@@ -174,6 +196,23 @@ UNNAMED = pc_names()
 def entry_pc_names(data: dict) -> PcNames:
     """The names of the PC of a config entry (its data)."""
     return pc_names(str(data.get(CONF_PC_NAME) or ""))
+
+
+def pick_entry[T](entries: list[T], pc: str | None, data_of: Callable[[T], dict]) -> tuple[T | None, str]:
+    """The entry of the PC asked for by name; without a name the only one, else the one of the
+    unnamed PC. (None, "unknown_pc" / "pc_needed") when there is none; the entries in the order
+    Home Assistant loaded them."""
+    if pc and pc.strip():
+        for entry in entries:
+            if matches(entry_pc_names(data_of(entry)), pc):
+                return entry, ""
+        return None, "unknown_pc"
+    if len(entries) == 1:
+        return entries[0], ""
+    for entry in entries:
+        if not entry_pc_names(data_of(entry)).named:
+            return entry, ""
+    return None, "pc_needed"
 
 
 def matches(names: PcNames, pc: str) -> bool:

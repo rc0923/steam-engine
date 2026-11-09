@@ -70,8 +70,10 @@ class SteamEvents(Part):
         progress: SteamProgress,
         jobs: SteamJobs,
         owned: SteamOwned,
+        current_game: str = ENTITY_CURRENT_GAME,
     ) -> None:
         super().__init__(hass)
+        self.current_game = current_game  # the sensor "Current game" of this PC
         self.agent = agent
         self.progress = progress
         self.jobs = jobs
@@ -81,7 +83,7 @@ class SteamEvents(Part):
     @callback
     def async_start(self) -> None:
         self._unsubs.append(self.progress.async_add_job_listener(self._on_job_state))
-        self._unsubs.append(async_track_state_change_event(self.hass, [ENTITY_CURRENT_GAME], self._on_game))
+        self._unsubs.append(async_track_state_change_event(self.hass, [self.current_game], self._on_game))
 
     def _name(self, appid: str) -> str:
         for g in (library_games(self.hass, self.agent) or []) + list(self.owned.missing):

@@ -30,7 +30,8 @@ from homeassistant.util import dt as dt_util
 
 from . import protocol
 from .agent_entities import AgentEntities, async_send_agent_command, library_games
-from .const import CONF_CHECK_EVERY_HOURS, DEPOTS_TOPIC, LIBRARY_TOPIC, SECTION_STEAM
+from .const import CONF_CHECK_EVERY_HOURS, SECTION_STEAM
+from .pc import UNNAMED, PcNames
 from .parts import Part, start_task
 from .steam_events import EVENT_UPDATES_FOUND, fire, game
 from .steam_progress import SteamProgress
@@ -68,9 +69,11 @@ class SteamUpdates(Part):
         options: dict[str, dict],
         agent: AgentEntities,
         progress: SteamProgress,
+        names: PcNames = UNNAMED,
     ) -> None:
         super().__init__(hass)
         self._entry = entry
+        self.names = names
         self.tx = Texts(hass)
         self.agent = agent
         self.progress = progress
@@ -113,7 +116,7 @@ class SteamUpdates(Part):
             _LOGGER.warning("MQTT not available, update check compares build IDs only")
             self._depots_ready.set()
             return
-        unsub = await mqtt.async_subscribe(self.hass, DEPOTS_TOPIC, self._on_depots)
+        unsub = await mqtt.async_subscribe(self.hass, self.names.depots_topic, self._on_depots)
         if self._stopped:
             unsub()
             return
@@ -215,10 +218,10 @@ class SteamUpdates(Part):
         unsubs = [async_track_state_change_event(self.hass, [self.agent.library], _on_library)]
         try:
             try:
-                unsubs.append(await mqtt.async_subscribe(self.hass, LIBRARY_TOPIC, _on_message))
+                unsubs.append(await mqtt.async_subscribe(self.hass, self.names.library_topic, _on_message))
             except HomeAssistantError:
                 pass  # MQTT not set up: the state change alone (the command below fails then anyway)
-            await async_send_agent_command(self.hass, "library")
+            await async_send_agent_command(self.hass, "library", self.names)
             try:
                 await asyncio.wait_for(fresh.wait(), LIBRARY_WAIT)
             except TimeoutError:

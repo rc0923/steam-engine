@@ -99,6 +99,112 @@
             }
           }
         }
+      },
+      "pc": {
+        "title": "Weiterer PC",
+        "description": "Steam Engine ist schon für einen PC eingerichtet. Gib den Namen ein, den dieser weitere PC in seiner Einrichtung bekommen hat (Install.cmd fragt danach; er steht als PcName in settings.psd1).",
+        "data": {
+          "pc_name": "Name des PCs"
+        }
+      },
+      "settings": {
+        "title": "Einstellungen für {pc}",
+        "description": "Vorbelegt mit den Einstellungen des ersten PCs. Du kannst sie später unter Konfigurieren ändern.",
+        "sections": {
+          "pc": {
+            "name": "PC",
+            "data": {
+              "reachable_entity": "PC erreichbar",
+              "wake_entity": "Einschalten mit",
+              "launch_unlocked": "Spiele ohne Sperre starten"
+            },
+            "data_description": {
+              "reachable_entity": "Binärsensor, der an ist, solange der PC läuft, z. B. ein Ping-Sensor.",
+              "wake_entity": "Knopf, Schalter oder Skript, der den PC einschaltet (Wake-on-LAN, Steckdose, Relais).",
+              "launch_unlocked": "Nur wenn ein Spiel aus Home Assistant gestartet wird, während der PC aus ist: Der PC wird eingeschaltet und die Sperre nach der automatischen Anmeldung einmal ausgelassen, damit das Spiel starten kann. Abwägung bei der Sicherheit: Bis du ihn sperrst, kann jeder am PC ihn benutzen. Der Hinweis für den PC gilt 10 Minuten. Braucht die PC-Seite von 0.6."
+            }
+          },
+          "notify": {
+            "name": "Benachrichtigung",
+            "data": {
+              "notify_service": "Push an",
+              "link": "Link beim Antippen"
+            },
+            "data_description": {
+              "notify_service": "Benachrichtigungsdienst der Companion App, z. B. mobile_app_deinhandy (notify. davor ist egal).",
+              "link": "Dashboard-Pfad, der beim Antippen der Push geöffnet wird."
+            }
+          },
+          "auto_off": {
+            "name": "Automatisch ausschalten (PC wurde von einer Automation geweckt)",
+            "data": {
+              "idle_minutes": "Leerlauf ohne Maus/Tastatur",
+              "quiet_minutes": "Danach ruhig bleiben",
+              "min_after_wake_minutes": "Frühestens nach dem Wecken",
+              "network_limit_kbs": "Netzwerk gilt als ruhig unter"
+            },
+            "data_description": {
+              "idle_minutes": "Ab dann gilt der PC als sicher zum Abschalten (wenn Steam nicht lädt, kein Spiel läuft und keine Erweiterung ihn belegt).",
+              "quiet_minutes": "So lange muss er danach ununterbrochen sicher bleiben, bevor er herunterfährt.",
+              "min_after_wake_minutes": "Mindestlaufzeit nach dem Wecken.",
+              "network_limit_kbs": "Mehr Netzwerkverkehr zählt als Benutzung."
+            }
+          },
+          "idle_prompt": {
+            "name": "Leerlauf-Nachfrage (PC wurde von Hand eingeschaltet)",
+            "data": {
+              "prompt_after_minutes": "Nachfragen nach Leerlauf von",
+              "after_download_minutes": "Nachlauf nach einem Download",
+              "after_game_minutes": "Nachlauf nach Spielende"
+            },
+            "data_description": {
+              "prompt_after_minutes": "Push mit Knopf Herunterfahren, wenn so lange keine Maus/Tastatur benutzt wurde.",
+              "after_download_minutes": "Erst so lange nach Ende eines Steam-Downloads fragen.",
+              "after_game_minutes": "Ein laufendes Spiel zählt als Benutzung (Controller sieht der Leerlauf nicht)."
+            }
+          },
+          "reminder": {
+            "name": "Erinnerung, wenn die Abschaltautomatik aus ist",
+            "data": {
+              "after_hours": "Erinnern, wenn aus seit",
+              "every_hours": "Wiederholen alle"
+            },
+            "data_description": {
+              "after_hours": "Bezieht sich auf den Schalter PC automatisch ausschalten.",
+              "every_hours": "Geprüft wird zur vollen Stunde."
+            }
+          },
+          "steam": {
+            "name": "Steam",
+            "data": {
+              "check_every_hours": "Prüfen alle",
+              "stalled_minutes": "Download hängt nach",
+              "link": "Link beim Antippen",
+              "api_key": "Steam-Web-API-Schlüssel",
+              "steam_id": "Steam-ID"
+            },
+            "data_description": {
+              "check_every_hours": "Vergleicht die installierten Spiele mit dem öffentlichen Stand bei Steam (der PC bleibt aus). Zusätzlich nach jedem Steam-Download.",
+              "stalled_minutes": "Push, wenn ein laufender Steam-Auftrag so lange keinen Fortschritt zeigt (geprüft alle 10 min, höchstens alle 30 min).",
+              "link": "Dashboard-Pfad, der beim Antippen einer Steam-Push geöffnet wird.",
+              "api_key": "Schlüssel von steamcommunity.com/dev/apikey. Damit werden die gekauften Spiele abgefragt (nicht installiert, Neukäufe).",
+              "steam_id": "SteamID64 (17 Ziffern, beginnt mit 7656), die Adresse deines Steam-Profils oder der Name aus deiner benutzerdefinierten Profil-URL (steamcommunity.com/id/deinname). Gespeichert wird die SteamID64."
+            }
+          },
+          "active_hours": {
+            "name": "Aktivitätszeit (automatische Aufträge)",
+            "data": {
+              "enabled": "Auf Aktivitätszeit beschränken",
+              "start": "Von",
+              "end": "Bis"
+            },
+            "data_description": {
+              "enabled": "Automatische Updates und die automatische Installation von Neukäufen starten nur in dieser Zeit, und nur dann wird der PC dafür eingeschaltet. Was außerhalb anfällt, wartet und startet von selbst, sobald die Zeit beginnt. Alles, was du von Hand startest, läuft sofort. Die Prüfung auf Updates und Neukäufe läuft jederzeit (der PC bleibt aus).",
+              "start": "Beginn der Aktivitätszeit. Die Zeit darf über Mitternacht gehen (z. B. 22:00 bis 06:00).",
+              "end": "Ende der Aktivitätszeit. Ein dann noch laufender Auftrag wird fertig; wartende automatische Aufträge warten auf den nächsten Beginn. Dieselbe Zeit wie der Beginn heißt ganztägig."
+            }
+          }
+        }
       }
     },
     "error": {
@@ -107,7 +213,12 @@
       "steam_id_not_found": "Zu dieser Steam-ID, Adresse oder diesem Namen gibt es kein Steam-Profil.",
       "profile_private": "Steam zeigt für dieses Profil keine Spiele. Stelle in den Steam-Privatsphäre-Einstellungen „Spieldetails“ auf Öffentlich und prüfe die Steam-ID.",
       "cannot_connect": "Steam hat nicht geantwortet. Versuche es später noch einmal oder trage die SteamID64 ein.",
-      "notify_not_found": "Einen Benachrichtigungsdienst mit diesem Namen gibt es nicht. Wähle einen aus der Liste (der der Companion App heißt mobile_app_ und dann der Name des Handys)."
+      "notify_not_found": "Einen Benachrichtigungsdienst mit diesem Namen gibt es nicht. Wähle einen aus der Liste (der der Companion App heißt mobile_app_ und dann der Name des Handys).",
+      "pc_name_invalid": "Der Name braucht Buchstaben oder Ziffern.",
+      "pc_exists": "Steam Engine ist für diesen PC schon eingerichtet."
+    },
+    "abort": {
+      "already_configured": "Steam Engine ist für diesen PC schon eingerichtet."
     }
   },
   "options": {

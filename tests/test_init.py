@@ -11,7 +11,7 @@ import pytest
 from homeassistant.const import ATTR_ENTITY_ID
 from homeassistant.core import HomeAssistant, State
 from homeassistant.exceptions import ServiceValidationError
-from homeassistant.helpers import entity_registry as er, issue_registry as ir
+from homeassistant.helpers import device_registry as dr, entity_registry as er, issue_registry as ir
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
@@ -250,3 +250,37 @@ async def test_actions_pick_the_pc(hass: HomeAssistant, entry: MockConfigEntry) 
     assert err.value.translation_key == "unknown_pc"
     assert err.value.translation_placeholders == {"pc": "Kinder-PC", "pcs": "Steam PC"}
     assert entry.runtime_data.jobs.auto_update == ["10"]
+
+
+async def test_two_pcs(hass: HomeAssistant, entry: MockConfigEntry) -> None:
+    """A second PC gets entities and a device of its own; the first keeps all of its names, and
+    actions without a PC still go to it."""
+    kids = MockConfigEntry(domain=DOMAIN, data={"pc_name": "Kinder-PC"}, options=merged_options({}), unique_id="kinderpc")
+    kids.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(kids.entry_id)
+    await hass.async_block_till_done()
+
+    assert hass.states.get("switch.steam_engine_pc") is not None
+    assert hass.states.get("switch.steam_engine_kinderpc_pc") is not None
+    assert hass.states.get("sensor.steam_engine_kinderpc_current_game") is not None
+    registry = er.async_get(hass)
+    devices = dr.async_get(hass)
+    first = registry.async_get("switch.steam_engine_pc")
+    second = registry.async_get("switch.steam_engine_kinderpc_pc")
+    assert devices.async_get(first.device_id).name == "Steam Engine"
+    assert devices.async_get(second.device_id).name == "Steam Engine Kinder-PC"
+    assert kids.runtime_data.agent.library == "sensor.steam_pc_kinderpc_library"
+    assert entry.runtime_data.agent.library == LIBRARY
+
+    await hass.services.async_call(DOMAIN, "set_auto_update", {"appid": "10", "enabled": True}, blocking=True)
+    assert entry.runtime_data.jobs.auto_update == ["10"]
+    assert kids.runtime_data.jobs.auto_update == []
+    await hass.services.async_call(
+        DOMAIN, "set_auto_update", {"appid": "20", "enabled": True, "pc": "Kinder-PC"}, blocking=True
+    )
+    assert kids.runtime_data.jobs.auto_update == ["20"]
+    assert entry.runtime_data.jobs.auto_update == ["10"]
+
+    assert await hass.config_entries.async_unload(kids.entry_id)
+    await hass.async_block_till_done()
+

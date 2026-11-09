@@ -177,3 +177,38 @@ async def test_options_launch_unlocked(hass: HomeAssistant) -> None:
         result = await hass.config_entries.options.async_configure(result["flow_id"], form)
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["data"][SECTION_PC][CONF_LAUNCH_UNLOCKED] is True
+
+
+async def test_second_pc_asks_its_name(hass: HomeAssistant, aioclient_mock: AiohttpClientMocker) -> None:
+    """With one PC set up, a further one is asked for its name (not one in use, not without letters),
+    then for its settings, filled in with the first PC's."""
+    first_options = merged_options({SECTION_NOTIFY: {CONF_NOTIFY_SERVICE: "mobile_app_phone"}})
+    MockConfigEntry(domain=DOMAIN, data={}, options=first_options).add_to_hass(hass)
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "pc"
+    flow_id = result["flow_id"]
+
+    result = await hass.config_entries.flow.async_configure(flow_id, {"pc_name": "!!!"})
+    assert result["errors"] == {"base": "pc_name_invalid"}
+    result = await hass.config_entries.flow.async_configure(flow_id, {"pc_name": "Steam PC"})
+    assert result["errors"] == {"base": "pc_exists"}
+    result = await hass.config_entries.flow.async_configure(flow_id, {"pc_name": " Kinder-PC "})
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "settings"
+    assert result["description_placeholders"] == {"pc": "Kinder-PC"}
+
+    with patch("custom_components.steam_engine.async_setup_entry", return_value=True):
+        result = await hass.config_entries.flow.async_configure(flow_id, _form_input(options=first_options))
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["title"] == "Steam Engine Kinder-PC"
+    assert result["data"] == {"pc_name": "Kinder-PC"}
+    assert result["options"][SECTION_NOTIFY][CONF_NOTIFY_SERVICE] == "mobile_app_phone"
+    assert result["result"].unique_id == "kinderpc"
+    assert aioclient_mock.call_count == 0
+
+    # The same PC once more: refused by its name
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {"pc_name": "kinder pc"})
+    assert result["errors"] == {"base": "pc_exists"}
+

@@ -99,6 +99,112 @@
             }
           }
         }
+      },
+      "pc": {
+        "title": "Another PC",
+        "description": "Steam Engine is set up for one PC already. Enter the name you gave this further PC in its setup (Install.cmd asks for it; it is PcName in settings.psd1).",
+        "data": {
+          "pc_name": "PC name"
+        }
+      },
+      "settings": {
+        "title": "Settings for {pc}",
+        "description": "Filled in with the settings of the first PC. You can change them later under Configure.",
+        "sections": {
+          "pc": {
+            "name": "PC",
+            "data": {
+              "reachable_entity": "PC reachable",
+              "wake_entity": "Turn on with",
+              "launch_unlocked": "Start games without the lock"
+            },
+            "data_description": {
+              "reachable_entity": "Binary sensor that is on while the PC is running, e.g. a Ping sensor.",
+              "wake_entity": "Button, switch or script that turns the PC on (Wake-on-LAN, smart plug, relay).",
+              "launch_unlocked": "Only when a game is started from Home Assistant while the PC is off: the PC is switched on and the lock after the automatic sign-in is left out once, so the game can start. Security trade-off: until you lock it, anyone at the PC can use it. The note for the PC is valid for 10 minutes. Needs the PC side of 0.6."
+            }
+          },
+          "notify": {
+            "name": "Notifications",
+            "data": {
+              "notify_service": "Push to",
+              "link": "Link on tap"
+            },
+            "data_description": {
+              "notify_service": "Companion app notify service, e.g. mobile_app_yourphone (notify. in front is fine).",
+              "link": "Dashboard path opened when the push is tapped."
+            }
+          },
+          "auto_off": {
+            "name": "Automatic shutdown (PC woken by an automation)",
+            "data": {
+              "idle_minutes": "Idle without mouse/keyboard",
+              "quiet_minutes": "Then stay quiet for",
+              "min_after_wake_minutes": "Not earlier than after wake",
+              "network_limit_kbs": "Network counts as quiet below"
+            },
+            "data_description": {
+              "idle_minutes": "From then on the PC is safe to shut down (if Steam is not downloading, no game runs and no plugin keeps it busy).",
+              "quiet_minutes": "It must stay safe this long without interruption before it shuts down.",
+              "min_after_wake_minutes": "Minimum runtime after waking.",
+              "network_limit_kbs": "More network traffic counts as use."
+            }
+          },
+          "idle_prompt": {
+            "name": "Idle prompt (PC switched on by hand)",
+            "data": {
+              "prompt_after_minutes": "Ask after idle of",
+              "after_download_minutes": "Wait after a download",
+              "after_game_minutes": "Wait after a game"
+            },
+            "data_description": {
+              "prompt_after_minutes": "Push with a shutdown button when mouse/keyboard were not used this long.",
+              "after_download_minutes": "Ask only this long after a Steam download ended.",
+              "after_game_minutes": "A running game counts as use (idle time does not see controllers)."
+            }
+          },
+          "reminder": {
+            "name": "Reminder while automatic shutdown is off",
+            "data": {
+              "after_hours": "Remind when off for",
+              "every_hours": "Repeat every"
+            },
+            "data_description": {
+              "after_hours": "Refers to the switch for automatic PC shutdown.",
+              "every_hours": "Checked on the full hour."
+            }
+          },
+          "steam": {
+            "name": "Steam",
+            "data": {
+              "check_every_hours": "Check every",
+              "stalled_minutes": "Download stalled after",
+              "link": "Link on tap",
+              "api_key": "Steam Web API key",
+              "steam_id": "Steam ID"
+            },
+            "data_description": {
+              "check_every_hours": "Compares the installed games with the public build and depot manifests on Steam (the PC stays off). Also after every Steam download.",
+              "stalled_minutes": "A push comes when a running Steam job shows no progress this long (checked every 10 min, at most every 30 min).",
+              "link": "Dashboard path opened when a Steam push is tapped.",
+              "api_key": "Key from steamcommunity.com/dev/apikey. Used to list your owned games (not installed, new purchases).",
+              "steam_id": "SteamID64 (17 digits, starts with 7656), the address of your Steam profile, or the name from its custom profile URL (steamcommunity.com/id/yourname). Saved as SteamID64."
+            }
+          },
+          "active_hours": {
+            "name": "Active hours (automatic work)",
+            "data": {
+              "enabled": "Limit to active hours",
+              "start": "From",
+              "end": "Until"
+            },
+            "data_description": {
+              "enabled": "Automatic updates and the automatic install of new purchases start only in this time, and the PC is only switched on for them then. What comes up outside it waits and starts by itself when the time begins. Everything you start by hand runs at once. The checks for updates and purchases run at any time (the PC stays off).",
+              "start": "Start of the active hours. A time window may cross midnight (e.g. 22:00 to 06:00).",
+              "end": "End of the active hours. A job that is still running then is finished; queued automatic work waits for the next start. The same time as the start means all day."
+            }
+          }
+        }
       }
     },
     "error": {
@@ -107,7 +213,12 @@
       "steam_id_not_found": "No Steam profile found for this Steam ID, address or name.",
       "profile_private": "Steam shows no games for this profile. Set \"Game details\" to Public in the Steam privacy settings, and check the Steam ID.",
       "cannot_connect": "Steam did not answer. Try again later, or enter the SteamID64.",
-      "notify_not_found": "There is no notify service with this name. Pick one from the list (the Companion app's is called mobile_app_ and the phone's name)."
+      "notify_not_found": "There is no notify service with this name. Pick one from the list (the Companion app's is called mobile_app_ and the phone's name).",
+      "pc_name_invalid": "The name needs letters or digits.",
+      "pc_exists": "Steam Engine is set up for this PC already."
+    },
+    "abort": {
+      "already_configured": "Steam Engine is set up for this PC already."
     }
   },
   "options": {

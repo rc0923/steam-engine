@@ -23,18 +23,20 @@ from .const import (
     KEY_WOKEN_BY_AUTOMATION,
     unique_id,
 )
+from .pc import UNNAMED, PcNames
 
 
 class OwnEntities:
     """Current entity IDs of this integration's entities that the logic reads or switches."""
 
-    def __init__(self, hass: HomeAssistant, entry_id: str) -> None:
+    def __init__(self, hass: HomeAssistant, entry_id: str, names: PcNames = UNNAMED) -> None:
         self._registry = er.async_get(hass)
         self._entry_id = entry_id
+        self._names = names
 
     def _find(self, domain: str, key: str, fallback: str) -> str:
         found = self._registry.async_get_entity_id(domain, DOMAIN, unique_id(self._entry_id, key))
-        return found or fallback
+        return found or self._names.own(fallback)
 
     @property
     def auto_off_enabled(self) -> str:

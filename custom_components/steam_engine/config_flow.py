@@ -60,6 +60,7 @@ from .const import (
     WAKE_ACTIONS,
     merged_options,
 )
+from .pc import CONF_PC_NAME, entry_pc_names, matches, pc_id_of
 from .steam_account import async_check_account
 
 
@@ -250,17 +251,65 @@ async def _checked(hass: HomeAssistant, user_input: dict[str, Any], before: dict
 
 
 class SteamEngineConfigFlow(ConfigFlow, domain=DOMAIN):
-    """Set up Steam Engine. Settings live in the options (Configure)."""
+    """Set up Steam Engine, one entry per PC. The first PC has no name; every further one is asked
+    for the name it was given in its setup (PcName in settings.psd1), then for its settings, filled
+    in with those of the first PC. Settings live in the options (Configure)."""
 
     VERSION = 1
 
+    def __init__(self) -> None:
+        self._pc_name = ""
+
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        if self._async_current_entries():
+            return await self.async_step_pc()
         options, errors = merged_options(DEFAULT_OPTIONS), {}
         if user_input is not None:
             options, errors = await _checked(self.hass, user_input, merged_options(DEFAULT_OPTIONS))
             if not errors:
                 return self.async_create_entry(title="Steam Engine", data={}, options=options)
         return self.async_show_form(step_id="user", data_schema=_schema(self.hass, options), errors=errors)
+
+    async def async_step_pc(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """A further PC: its name, as set on that PC."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            name = str(user_input.get(CONF_PC_NAME) or "").strip()
+            try:
+                pc_id = pc_id_of(name)
+            except ValueError:
+                pc_id = ""
+            taken = [e for e in self._async_current_entries() if matches(entry_pc_names(e.data), name)]
+            if not pc_id:
+                errors["base"] = "pc_name_invalid"
+            elif taken:
+                errors["base"] = "pc_exists"
+            else:
+                await self.async_set_unique_id(pc_id)
+                self._abort_if_unique_id_configured()
+                self._pc_name = name
+                return await self.async_step_settings()
+        return self.async_show_form(
+            step_id="pc", data_schema=vol.Schema({vol.Required(CONF_PC_NAME): TextSelector()}), errors=errors
+        )
+
+    async def async_step_settings(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """The settings of a further PC, filled in with those of the first one."""
+        first = self._async_current_entries()[0]
+        before = merged_options(dict(first.options))
+        options, errors = before, {}
+        if user_input is not None:
+            options, errors = await _checked(self.hass, user_input, before)
+            if not errors:
+                return self.async_create_entry(
+                    title=f"Steam Engine {self._pc_name}", data={CONF_PC_NAME: self._pc_name}, options=options
+                )
+        return self.async_show_form(
+            step_id="settings",
+            data_schema=_schema(self.hass, options),
+            errors=errors,
+            description_placeholders={"pc": self._pc_name},
+        )
 
     @staticmethod
     @callback

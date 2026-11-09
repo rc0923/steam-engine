@@ -1,5 +1,5 @@
 """What every entity of this integration shares: the device "Steam Engine", the unique ID
-"<entry ID>_<key>", the entity ID it is created with, the translation key (= key), and writing the
+"<entry ID>_<key>", the entity ID it is created with (of its PC, pc.py), the translation key (= key), and writing the
 state only when it changed."""
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ class SteamEngineEntity(Entity):
         self._attr_unique_id = unique_id(entry.entry_id, key)
         self._attr_device_info = entry.runtime_data.device
         self._attr_translation_key = key
-        self.entity_id = entity_id
+        self.entity_id = entry.runtime_data.names.own(entity_id)
         self._written: Any = _NOTHING_WRITTEN
 
     @callback
