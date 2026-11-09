@@ -7,6 +7,9 @@
 - Internal, preparation for several PCs: every name of a PC (MQTT topics, the agent's unique IDs,
   the own entity IDs, push tags and actions, store, label, device name) comes from one place
   (`pc.py`); tests pin the names of the PC without a name, which stay exactly the same.
+- Every action has an optional field `pc` (the name of the PC). Without it, the action goes to the
+  only PC, else to the PC without a name, else it says that a PC is needed; an unknown name says
+  which PCs there are. With one PC nothing changes.
 
 ### Changes (PC side)
 

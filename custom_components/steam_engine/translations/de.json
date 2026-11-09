@@ -237,6 +237,10 @@
         "timeout_minutes": {
           "name": "Maximale Wartezeit",
           "description": "Höchstens so viele Minuten warten."
+        },
+        "pc": {
+          "name": "PC",
+          "description": "Nur bei mehreren PCs an einem Home Assistant: der Name des PCs (wie am PC eingerichtet). Leer: der einzige PC oder der PC ohne Namen."
         }
       }
     },
@@ -247,12 +251,22 @@
         "max_wait_hours": {
           "name": "Maximale Wartezeit",
           "description": "Höchstens so viele Stunden warten."
+        },
+        "pc": {
+          "name": "PC",
+          "description": "Nur bei mehreren PCs an einem Home Assistant: der Name des PCs (wie am PC eingerichtet). Leer: der einzige PC oder der PC ohne Namen."
         }
       }
     },
     "check_updates": {
       "name": "Steam-Updates prüfen",
-      "description": "Vergleicht die installierten Spiele mit dem öffentlichen Stand auf api.steamcmd.net. Antwort: games (veraltete Spiele), skipped."
+      "description": "Vergleicht die installierten Spiele mit dem öffentlichen Stand auf api.steamcmd.net. Antwort: games (veraltete Spiele), skipped.",
+      "fields": {
+        "pc": {
+          "name": "PC",
+          "description": "Nur bei mehreren PCs an einem Home Assistant: der Name des PCs (wie am PC eingerichtet). Leer: der einzige PC oder der PC ohne Namen."
+        }
+      }
     },
     "install": {
       "name": "Spiel installieren oder aktualisieren",
@@ -261,6 +275,10 @@
         "appid": {
           "name": "App-ID",
           "description": "Steam-App-ID, mehrere mit Komma getrennt."
+        },
+        "pc": {
+          "name": "PC",
+          "description": "Nur bei mehreren PCs an einem Home Assistant: der Name des PCs (wie am PC eingerichtet). Leer: der einzige PC oder der PC ohne Namen."
         }
       }
     },
@@ -271,16 +289,32 @@
         "appid": {
           "name": "App-ID",
           "description": "Steam-App-ID."
+        },
+        "pc": {
+          "name": "PC",
+          "description": "Nur bei mehreren PCs an einem Home Assistant: der Name des PCs (wie am PC eingerichtet). Leer: der einzige PC oder der PC ohne Namen."
         }
       }
     },
     "refresh": {
       "name": "Jetzt abgleichen",
-      "description": "Holt die Spielebibliothek vom PC (wenn der Agent online ist) und sucht dann nach Updates und neuen Käufen. Antwort: library_refreshed, games (Updates), skipped, new_purchases, owned_skipped."
+      "description": "Holt die Spielebibliothek vom PC (wenn der Agent online ist) und sucht dann nach Updates und neuen Käufen. Antwort: library_refreshed, games (Updates), skipped, new_purchases, owned_skipped.",
+      "fields": {
+        "pc": {
+          "name": "PC",
+          "description": "Nur bei mehreren PCs an einem Home Assistant: der Name des PCs (wie am PC eingerichtet). Leer: der einzige PC oder der PC ohne Namen."
+        }
+      }
     },
     "check_owned": {
       "name": "Gekaufte Spiele abgleichen",
-      "description": "Vergleicht die gekauften Spiele (Steam-Web-API) mit den installierten und meldet Neukäufe. Antwort: games (nicht installiert), new, skipped."
+      "description": "Vergleicht die gekauften Spiele (Steam-Web-API) mit den installierten und meldet Neukäufe. Antwort: games (nicht installiert), new, skipped.",
+      "fields": {
+        "pc": {
+          "name": "PC",
+          "description": "Nur bei mehreren PCs an einem Home Assistant: der Name des PCs (wie am PC eingerichtet). Leer: der einzige PC oder der PC ohne Namen."
+        }
+      }
     },
     "launch": {
       "name": "Spiel starten",
@@ -289,6 +323,10 @@
         "appid": {
           "name": "App-ID",
           "description": "Steam-App-ID."
+        },
+        "pc": {
+          "name": "PC",
+          "description": "Nur bei mehreren PCs an einem Home Assistant: der Name des PCs (wie am PC eingerichtet). Leer: der einzige PC oder der PC ohne Namen."
         }
       }
     },
@@ -303,6 +341,10 @@
         "enabled": {
           "name": "An",
           "description": "An oder aus; weglassen zum Umschalten."
+        },
+        "pc": {
+          "name": "PC",
+          "description": "Nur bei mehreren PCs an einem Home Assistant: der Name des PCs (wie am PC eingerichtet). Leer: der einzige PC oder der PC ohne Namen."
         }
       }
     }
@@ -398,6 +440,12 @@
     },
     "pc_stays_on": {
       "message": "Der PC bleibt an: {reason}."
+    },
+    "unknown_pc": {
+      "message": "Steam Engine kennt keinen PC namens {pc} (PCs: {pcs})."
+    },
+    "pc_needed": {
+      "message": "Es gibt mehrere PCs ({pcs}): im Feld PC angeben, welcher gemeint ist."
     }
   },
   "issues": {

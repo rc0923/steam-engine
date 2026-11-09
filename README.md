@@ -677,6 +677,10 @@ views:
 | `steam_engine.pc_wake` | Wake the PC and wait until it is ready (for your own automations) |
 | `steam_engine.pc_shutdown_when_idle` | Shut down a woken PC once nothing needs it any more |
 
+Every action has an optional field `pc` for several PCs on one Home Assistant (coming with 0.7): the
+name of the PC as set on the PC. Without it the action goes to the only PC, else to the PC without a
+name; with only one PC you never need it.
+
 ## Events
 
 For automations of your own (trigger *Event*, or *Manual event* in the editor), fired whether

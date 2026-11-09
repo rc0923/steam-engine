@@ -237,6 +237,10 @@
         "timeout_minutes": {
           "name": "Maximum wait",
           "description": "Minutes to wait at most."
+        },
+        "pc": {
+          "name": "PC",
+          "description": "Only with several PCs on one Home Assistant: the name of the PC (as set on the PC). Empty: the only PC, or the PC without a name."
         }
       }
     },
@@ -247,12 +251,22 @@
         "max_wait_hours": {
           "name": "Maximum wait",
           "description": "Hours to wait at most."
+        },
+        "pc": {
+          "name": "PC",
+          "description": "Only with several PCs on one Home Assistant: the name of the PC (as set on the PC). Empty: the only PC, or the PC without a name."
         }
       }
     },
     "check_updates": {
       "name": "Check Steam updates",
-      "description": "Compares the installed games with the public builds and depot manifests on api.steamcmd.net. Response: games (outdated), skipped."
+      "description": "Compares the installed games with the public builds and depot manifests on api.steamcmd.net. Response: games (outdated), skipped.",
+      "fields": {
+        "pc": {
+          "name": "PC",
+          "description": "Only with several PCs on one Home Assistant: the name of the PC (as set on the PC). Empty: the only PC, or the PC without a name."
+        }
+      }
     },
     "install": {
       "name": "Install or update game",
@@ -261,6 +275,10 @@
         "appid": {
           "name": "App ID",
           "description": "Steam app ID, several separated by commas."
+        },
+        "pc": {
+          "name": "PC",
+          "description": "Only with several PCs on one Home Assistant: the name of the PC (as set on the PC). Empty: the only PC, or the PC without a name."
         }
       }
     },
@@ -271,16 +289,32 @@
         "appid": {
           "name": "App ID",
           "description": "Steam app ID."
+        },
+        "pc": {
+          "name": "PC",
+          "description": "Only with several PCs on one Home Assistant: the name of the PC (as set on the PC). Empty: the only PC, or the PC without a name."
         }
       }
     },
     "refresh": {
       "name": "Sync now",
-      "description": "Asks the PC for its game library (when the agent is online), then checks for updates and new purchases. Response: library_refreshed, games (updates), skipped, new_purchases, owned_skipped."
+      "description": "Asks the PC for its game library (when the agent is online), then checks for updates and new purchases. Response: library_refreshed, games (updates), skipped, new_purchases, owned_skipped.",
+      "fields": {
+        "pc": {
+          "name": "PC",
+          "description": "Only with several PCs on one Home Assistant: the name of the PC (as set on the PC). Empty: the only PC, or the PC without a name."
+        }
+      }
     },
     "check_owned": {
       "name": "Check owned games",
-      "description": "Compares the owned games (Steam Web API) with the installed ones and reports new purchases. Response: games (not installed), new, skipped."
+      "description": "Compares the owned games (Steam Web API) with the installed ones and reports new purchases. Response: games (not installed), new, skipped.",
+      "fields": {
+        "pc": {
+          "name": "PC",
+          "description": "Only with several PCs on one Home Assistant: the name of the PC (as set on the PC). Empty: the only PC, or the PC without a name."
+        }
+      }
     },
     "launch": {
       "name": "Launch game",
@@ -289,6 +323,10 @@
         "appid": {
           "name": "App ID",
           "description": "Steam app ID."
+        },
+        "pc": {
+          "name": "PC",
+          "description": "Only with several PCs on one Home Assistant: the name of the PC (as set on the PC). Empty: the only PC, or the PC without a name."
         }
       }
     },
@@ -303,6 +341,10 @@
         "enabled": {
           "name": "On",
           "description": "On or off; leave out to toggle."
+        },
+        "pc": {
+          "name": "PC",
+          "description": "Only with several PCs on one Home Assistant: the name of the PC (as set on the PC). Empty: the only PC, or the PC without a name."
         }
       }
     }
@@ -398,6 +440,12 @@
     },
     "pc_stays_on": {
       "message": "The PC stays on: {reason}."
+    },
+    "unknown_pc": {
+      "message": "Steam Engine knows no PC named {pc} (PCs: {pcs})."
+    },
+    "pc_needed": {
+      "message": "There are several PCs ({pcs}): say which one in the field PC."
     }
   },
   "issues": {

@@ -1,5 +1,10 @@
 pc_wake:
   fields:
+    pc:
+      required: false
+      example: "Kids PC"
+      selector:
+        text:
     wait_for_entity:
       required: false
       selector:
@@ -19,6 +24,11 @@ pc_wake:
           unit_of_measurement: min
 pc_shutdown_when_idle:
   fields:
+    pc:
+      required: false
+      example: "Kids PC"
+      selector:
+        text:
     max_wait_hours:
       required: false
       default: 6
@@ -28,10 +38,33 @@ pc_shutdown_when_idle:
           max: 24
           unit_of_measurement: h
 check_updates:
+  fields:
+    pc:
+      required: false
+      example: "Kids PC"
+      selector:
+        text:
 check_owned:
+  fields:
+    pc:
+      required: false
+      example: "Kids PC"
+      selector:
+        text:
 refresh:
+  fields:
+    pc:
+      required: false
+      example: "Kids PC"
+      selector:
+        text:
 install:
   fields:
+    pc:
+      required: false
+      example: "Kids PC"
+      selector:
+        text:
     appid:
       required: true
       example: "440"
@@ -39,6 +72,11 @@ install:
         text:
 uninstall:
   fields:
+    pc:
+      required: false
+      example: "Kids PC"
+      selector:
+        text:
     appid:
       required: true
       example: "440"
@@ -46,6 +84,11 @@ uninstall:
         text:
 launch:
   fields:
+    pc:
+      required: false
+      example: "Kids PC"
+      selector:
+        text:
     appid:
       required: true
       example: "440"
@@ -53,6 +96,11 @@ launch:
         text:
 set_auto_update:
   fields:
+    pc:
+      required: false
+      example: "Kids PC"
+      selector:
+        text:
     appid:
       required: true
       example: "440"

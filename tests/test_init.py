@@ -233,3 +233,20 @@ async def test_every_key_is_an_entity(hass: HomeAssistant, entry: MockConfigEntr
     registry = er.async_get(hass)
     unique_ids = {e.unique_id for e in er.async_entries_for_config_entry(registry, entry.entry_id)}
     assert {const.unique_id(entry.entry_id, key) for key in keys} == unique_ids
+
+
+async def test_actions_pick_the_pc(hass: HomeAssistant, entry: MockConfigEntry) -> None:
+    """The field "pc": empty or "Steam PC" is the PC without a name; an unknown PC says which there are."""
+    await hass.services.async_call(DOMAIN, "set_auto_update", {"appid": "10", "enabled": True}, blocking=True)
+    await hass.services.async_call(
+        DOMAIN, "set_auto_update", {"appid": "10", "enabled": False, "pc": "Steam PC"}, blocking=True
+    )
+    await hass.services.async_call(DOMAIN, "set_auto_update", {"appid": "10", "enabled": True, "pc": ""}, blocking=True)
+    assert entry.runtime_data.jobs.auto_update == ["10"]
+    with pytest.raises(ServiceValidationError) as err:
+        await hass.services.async_call(
+            DOMAIN, "set_auto_update", {"appid": "10", "enabled": False, "pc": "Kinder-PC"}, blocking=True
+        )
+    assert err.value.translation_key == "unknown_pc"
+    assert err.value.translation_placeholders == {"pc": "Kinder-PC", "pcs": "Steam PC"}
+    assert entry.runtime_data.jobs.auto_update == ["10"]

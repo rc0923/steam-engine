@@ -50,6 +50,7 @@ from .game_choice import GameChoice
 from .issues import SteamEngineIssues, delete_all
 from .own_entities import OwnEntities
 from .parts import Part, start_task
+from .pc import ATTR_PC, entry_pc_names, matches
 from .pc_power import PcPower
 from .plugin_busy import PluginBusy
 from .presence import PcPresence
@@ -78,21 +79,25 @@ SERVICE_SET_AUTO_UPDATE = "set_auto_update"
 SERVICE_LAUNCH = "launch"
 SERVICE_REFRESH = "refresh"
 
+# Every action takes "pc": only with several PCs, which one (_loaded_entry)
+PC_FIELD = {vol.Optional(ATTR_PC): cv.string}
 PC_WAKE_SCHEMA = vol.Schema(
     {
+        **PC_FIELD,
         vol.Optional("wait_for_entity"): cv.entity_id,
         vol.Optional("wait_for_state"): cv.string,
         vol.Optional("timeout_minutes", default=6): vol.All(vol.Coerce(int), vol.Range(min=1, max=30)),
     }
 )
-NO_FIELDS_SCHEMA = vol.Schema({})
+NO_FIELDS_SCHEMA = vol.Schema(PC_FIELD)
 # install takes several games (a comma separated text or a list), the others exactly one
-INSTALL_SCHEMA = vol.Schema({vol.Required("appid"): vol.Any(cv.string, [vol.Coerce(str)])})
+INSTALL_SCHEMA = vol.Schema({**PC_FIELD, vol.Required("appid"): vol.Any(cv.string, [vol.Coerce(str)])})
 ONE_APPID = vol.All(cv.string, vol.Match(r"^\s*\d+\s*$", msg="appid must be one app ID"))
-ONE_APPID_SCHEMA = vol.Schema({vol.Required("appid"): ONE_APPID})
-AUTO_UPDATE_SCHEMA = vol.Schema({vol.Required("appid"): ONE_APPID, vol.Optional("enabled"): cv.boolean})
+ONE_APPID_SCHEMA = vol.Schema({**PC_FIELD, vol.Required("appid"): ONE_APPID})
+AUTO_UPDATE_SCHEMA = vol.Schema({**PC_FIELD, vol.Required("appid"): ONE_APPID, vol.Optional("enabled"): cv.boolean})
 PC_SHUTDOWN_SCHEMA = vol.Schema(
     {
+        **PC_FIELD,
         vol.Optional("max_wait_hours", default=6): vol.All(vol.Coerce(int), vol.Range(min=1, max=24)),
     }
 )
@@ -208,12 +213,29 @@ async def _async_options_updated(hass: HomeAssistant, entry: SteamEngineConfigEn
     await hass.config_entries.async_reload(entry.entry_id)
 
 
-def _loaded_entry(hass: HomeAssistant) -> SteamEngineConfigEntry:
-    """The loaded entry (there is at most one); the services stay registered while it reloads."""
+def _loaded_entry(hass: HomeAssistant, pc: str | None = None) -> SteamEngineConfigEntry:
+    """The loaded entry of the PC asked for (the action's field "pc"). Without one: the only PC,
+    else the PC without a name, else an error; so automations of one PC keep working when a second
+    PC comes. The services stay registered while an entry reloads."""
     entries: list[SteamEngineConfigEntry] = hass.config_entries.async_loaded_entries(DOMAIN)
     if not entries:
         raise ServiceValidationError(translation_domain=DOMAIN, translation_key="not_loaded")
-    return entries[0]
+    known = ", ".join(entry_pc_names(e.data).pc_name or "Steam PC" for e in entries)
+    if pc and pc.strip():
+        for entry in entries:
+            if matches(entry_pc_names(entry.data), pc):
+                return entry
+        raise ServiceValidationError(
+            translation_domain=DOMAIN, translation_key="unknown_pc", translation_placeholders={"pc": pc, "pcs": known}
+        )
+    if len(entries) == 1:
+        return entries[0]
+    for entry in entries:
+        if not entry_pc_names(entry.data).named:
+            return entry
+    raise ServiceValidationError(
+        translation_domain=DOMAIN, translation_key="pc_needed", translation_placeholders={"pcs": known}
+    )
 
 
 async def _respond_or_start(
@@ -319,7 +341,7 @@ def _register_services(hass: HomeAssistant) -> None:
 
     def bind(handler: ServiceHandler) -> Callable[[ServiceCall], Awaitable[ServiceResponse]]:
         async def call_handler(call: ServiceCall) -> ServiceResponse:
-            return await handler(hass, _loaded_entry(hass), call)
+            return await handler(hass, _loaded_entry(hass, call.data.get(ATTR_PC)), call)
 
         return call_handler
 

@@ -137,6 +137,12 @@ class PcNames:
         return f"pc_busy_{self.pc_id}" if self.named else "pc_busy"
 
 
+# Key in a config entry's data: the PC's name as set on the PC ("" or missing = the unnamed PC)
+CONF_PC_NAME = "pc_name"
+# The optional field of the actions that picks the PC
+ATTR_PC = "pc"
+
+
 def pc_names(pc_name: str = "") -> PcNames:
     """The names of the PC called pc_name ("" = the unnamed PC)."""
     pc_id = pc_id_of(pc_name)
@@ -145,3 +151,18 @@ def pc_names(pc_name: str = "") -> PcNames:
 
 # The unnamed PC, the only one so far
 UNNAMED = pc_names()
+
+
+def entry_pc_names(data: dict) -> PcNames:
+    """The names of the PC of a config entry (its data)."""
+    return pc_names(str(data.get(CONF_PC_NAME) or ""))
+
+
+def matches(names: PcNames, pc: str) -> bool:
+    """Whether the PC asked for by name (the action's field "pc") is this one. The unnamed PC is
+    also "Steam PC", the name of its device."""
+    try:
+        wanted = pc_id_of(pc)
+    except ValueError:
+        return False
+    return wanted == names.pc_id or (not names.named and wanted == "steampc")
