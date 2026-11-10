@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.1 – unreleased
+
+### Changes
+
+- The free space sensor (`sensor.steam_pc_library_free`) no longer expires: while the PC is off it
+  keeps the last known values, and the card shows them as the last known state.
+
 ## 0.7.0 – 2026-11-09
 
 ### Changes (integration)

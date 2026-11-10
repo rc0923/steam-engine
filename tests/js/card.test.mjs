@@ -746,6 +746,9 @@ test('the status chips: PC, download, updates and free space', () => {
     ['pc', 'neutral', 'PC aus'],
     ['updates', 'green', 'alles aktuell'],
   ]);
+  // The free space sensor keeps the last known values while the PC is off
+  const offKnown = card.statusChips('de', chipModel({ pcOn: false, updates: [] }), 'de');
+  assert.deepEqual(offKnown.map((c) => c.key), ['pc', 'updates', 'free']);
   const steam = card.statusChips('en', chipModel({ steamDownloading: true }), 'en');
   assert.equal(steam[1].text, 'Steam downloading');
 });

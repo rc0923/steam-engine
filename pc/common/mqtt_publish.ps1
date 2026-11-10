@@ -836,7 +836,8 @@ function Get-SteamEngineDiscovery($Names = $SteamEngineNames) {
         }
         & $add 'binary_sensor' $s.key $cfg
     }
-    # Free space: the state is the largest value, the list per library is an attribute
+    # Free space: the state is the largest value, the list per library is an attribute. It does not
+    # expire: while the PC is off it keeps the last known values (agent/state is retained)
     & $add 'sensor' 'library_free' ([ordered]@{
         name                     = 'Steam library free space'
         state_topic              = $t.AgentState
@@ -847,7 +848,6 @@ function Get-SteamEngineDiscovery($Names = $SteamEngineNames) {
         icon                     = 'mdi:harddisk'
         json_attributes_topic    = $t.AgentState
         json_attributes_template = '{{ {"libraries": value_json.libraries} | tojson }}'
-        expire_after             = $expireSec
         device                   = $device
     })
     & $add 'sensor' 'last_input' ([ordered]@{

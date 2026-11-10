@@ -181,6 +181,7 @@ export const TEXTS = {
     free_of: '{free} free of {total}',
     free_unknown: 'No data from the PC yet.',
     free_pc_off: 'The PC is off. Free space shows when it is on.',
+    free_last_known: 'Last known state, the PC is off.',
     confirm_uninstall_title: 'Uninstall {name}?',
     confirm_uninstall_text: 'The game files ({size}) will be deleted from the PC.',
     confirm_uninstall_text_nosize: 'The game files will be deleted from the PC.',
@@ -379,6 +380,7 @@ export const TEXTS = {
     free_of: '{free} frei von {total}',
     free_unknown: 'Noch keine Daten vom PC.',
     free_pc_off: 'Der PC ist aus. Der freie Platz erscheint, sobald er an ist.',
+    free_last_known: 'Letzter bekannter Stand, der PC ist aus.',
     confirm_uninstall_title: '{name} deinstallieren?',
     confirm_uninstall_text: 'Die Spieldateien ({size}) werden vom PC gelöscht.',
     confirm_uninstall_text_nosize: 'Die Spieldateien werden vom PC gelöscht.',
@@ -2414,13 +2416,15 @@ const TILES = {
 
   free(view) {
     const { lang, locale, m } = view;
-    // The agent's free space sensor expires while the PC is off and loses its libraries then
+    // The agent's free space sensor keeps its last values while the PC is off (no data only before
+    // the agent's first message)
     if (!m.free) return hint(t(lang, m.pcOn ? 'free_unknown' : 'free_pc_off'));
+    const note = m.pcOn ? '' : hint(t(lang, 'free_last_known'));
     if (!m.free.libraries.length) {
-      return `<div class="tile drive"><div class="trow">${bubble('neutral', 'mdi:harddisk')}
+      return `${note}<div class="tile drive"><div class="trow">${bubble('neutral', 'mdi:harddisk')}
         <div class="info"><div class="p">${escapeHtml(t(lang, 'free_most', { free: formatGb(m.free.free, locale) }))}</div></div></div></div>`;
     }
-    return m.free.libraries.map((lib) => {
+    return note + m.free.libraries.map((lib) => {
       const hasTotal = Number.isFinite(lib.total_gb) && lib.total_gb > 0 && Number.isFinite(lib.free_gb);
       const used = hasTotal ? Math.max(0, Math.min(100, Math.round(100 - (lib.free_gb / lib.total_gb) * 100))) : 0;
       const text = hasTotal

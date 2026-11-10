@@ -339,7 +339,7 @@ that already exist keep theirs):
 | `sensor.steam_pc_install_status` | Steam job: state and progress of a job |
 | `sensor.steam_pc_library` | Installed games |
 | `sensor.steam_pc_history` | Update history |
-| `sensor.steam_pc_library_free` | Most free space of all libraries (attribute `libraries`) |
+| `sensor.steam_pc_library_free` | Most free space of all libraries (attribute `libraries`); keeps the last known value while the PC is off |
 | `binary_sensor.steam_pc_steam_running` | Steam client running |
 | `binary_sensor.steam_pc_steam_downloading` | Steam downloading (attribute `appids`) |
 | `binary_sensor.steam_pc_game_running` | A game runs (attribute `appid`) |
@@ -382,7 +382,8 @@ danger). From top to bottom:
 - **Tabs** for the lists below, *Space* first so the card does not open on the long list of
   installed games; the tab you pick is remembered in this browser. The rows have no icon: their
   state shows as small coloured tags.
-  - **Space** (`free_space`): free space and use of each Steam library on the PC.
+  - **Space** (`free_space`): free space and use of each Steam library on the PC; while the PC is off,
+    the last known state.
   - **Updates** (only while there are any, with their number): each game with its size and an
     *Update* button, a mark for games with automatic updates, *Install all* and *Sync now*.
   - **Installed**: all installed games sorted by name, with size, last played, a switch for
