@@ -792,4 +792,5 @@ against the oldest supported one (`requirements_test_min.txt`, the version in `h
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+[PolyForm Noncommercial License 1.0.0](LICENSE): free for personal and other non-commercial use;
+any commercial use is not allowed. Later versions may be released under different terms.

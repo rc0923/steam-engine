@@ -4,6 +4,7 @@
 
 ### Changes
 
+- License: PolyForm Noncommercial 1.0.0 instead of MIT. Commercial use is not allowed.
 - The free space sensor (`sensor.steam_pc_library_free`) no longer expires: while the PC is off it
   keeps the last known values, and the card shows them as the last known state.
 
