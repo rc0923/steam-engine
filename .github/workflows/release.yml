@@ -47,9 +47,13 @@ jobs:
             grep -qU $'\r$' "$f" || { echo "::error::$f has no CRLF line endings"; exit 1; }
           done
           (cd build && zip -r -X "$name.zip" "$name")
-          # The integration: the folder steam_engine at the top, so it unzips into custom_components
+          # The integration: the folder steam_engine at the top, so it unzips into custom_components;
+          # with the license inside it
           ha="steam_engine-${{ steps.version.outputs.version }}"
-          (cd custom_components && zip -r -X "../build/$ha.zip" steam_engine -x '*/__pycache__/*')
+          mkdir -p build/ha
+          cp -r custom_components/steam_engine build/ha/
+          cp LICENSE build/ha/steam_engine/
+          (cd build/ha && zip -r -X "../$ha.zip" steam_engine -x '*/__pycache__/*')
           echo "ZIP_PC=build/$name.zip" >> "$GITHUB_ENV"
           echo "ZIP_HA=build/$ha.zip" >> "$GITHUB_ENV"
 

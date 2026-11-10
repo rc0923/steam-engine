@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.8.0 – unreleased
+## 0.8.0 – 2026-11-10
 
 ### Changes
 
@@ -11,6 +11,7 @@
 - *Automatic updates quietly* (off by default): jobs of only games with automatic updates push
   nothing while they run or when they went well; a push comes on too little space or when the
   second try failed too. The update push leaves the automatic updates out.
+- The integration zip of a release holds the license too.
 
 ## 0.7.1 – 2026-11-10
 
