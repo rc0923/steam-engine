@@ -894,7 +894,7 @@ async def test_no_pushes(hass: HomeAssistant, setup_entry: Setup, caplog: pytest
     hass.states.async_set(STATUS, "done", _done(failed=["10"]))
     await _settle(hass)
     assert pushes == []
-    assert "not found" not in caplog.text
+    assert "Notify service" not in caplog.text
 
 
 async def test_quiet_automatic_updates(
