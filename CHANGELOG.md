@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.8.0 – unreleased
+
+### Changes
+
+- Notifications: choose which kinds of pushes come (job started and progress, result, new updates,
+  new purchases, uninstalled, idle PC and automatic shut down, auto off reminder, problems), all on
+  by default; answers to a button of a push always come. *No pushes* sends nothing (no warning in
+  the log any more); the events stay.
+- *Automatic updates quietly* (off by default): jobs of only games with automatic updates push
+  nothing while they run or when they went well; a push comes on too little space or when the
+  second try failed too. The update push leaves the automatic updates out.
+
 ## 0.7.1 – 2026-11-10
 
 ### Changes

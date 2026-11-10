@@ -42,6 +42,8 @@ from .const import (
     CONF_NETWORK_LIMIT_KBS,
     CONF_NOTIFY_SERVICE,
     CONF_PROMPT_AFTER_MINUTES,
+    CONF_PUSH_KINDS,
+    CONF_QUIET_AUTO_UPDATES,
     CONF_QUIET_MINUTES,
     CONF_REMINDER_AFTER_HOURS,
     CONF_REMINDER_EVERY_HOURS,
@@ -52,6 +54,8 @@ from .const import (
     CONF_WAKE_ENTITY,
     DEFAULT_OPTIONS,
     DOMAIN,
+    NOTIFY_NONE,
+    PUSH_KINDS,
     SECTION_ACTIVE_HOURS,
     SECTION_AUTO_OFF,
     SECTION_IDLE_PROMPT,
@@ -75,11 +79,11 @@ def _number(minimum: int, maximum: int, unit: str) -> NumberSelector:
 
 
 def _notify_services(hass: HomeAssistant, current: str) -> list[str]:
-    """Mobile app notify services, plus the current value if it is something else."""
+    """"No pushes", the mobile app notify services, and the current value if it is something else."""
     services = sorted(s for s in hass.services.async_services_for_domain("notify") if s.startswith("mobile_app_"))
     if current and current not in services:
         services.insert(0, current)
-    return services
+    return [NOTIFY_NONE, *services]
 
 
 def _entity(key: str, current: str, domains: list[str]) -> tuple[vol.Optional, EntitySelector]:
@@ -126,13 +130,29 @@ def _schema(hass: HomeAssistant, opts: dict[str, dict]) -> vol.Schema:
             vol.Required(SECTION_NOTIFY): section(
                 vol.Schema(
                     {
-                        vol.Required(CONF_NOTIFY_SERVICE, default=notify[CONF_NOTIFY_SERVICE]): SelectSelector(
+                        vol.Required(
+                            CONF_NOTIFY_SERVICE, default=notify[CONF_NOTIFY_SERVICE] or NOTIFY_NONE
+                        ): SelectSelector(
                             SelectSelectorConfig(
                                 options=_notify_services(hass, notify[CONF_NOTIFY_SERVICE]),
                                 mode=SelectSelectorMode.DROPDOWN,
                                 custom_value=True,
+                                translation_key=CONF_NOTIFY_SERVICE,
                             )
                         ),
+                        vol.Required(
+                            CONF_PUSH_KINDS, default=[k for k in PUSH_KINDS if k in notify[CONF_PUSH_KINDS]]
+                        ): SelectSelector(
+                            SelectSelectorConfig(
+                                options=list(PUSH_KINDS),
+                                multiple=True,
+                                mode=SelectSelectorMode.LIST,
+                                translation_key=CONF_PUSH_KINDS,
+                            )
+                        ),
+                        vol.Required(
+                            CONF_QUIET_AUTO_UPDATES, default=bool(notify[CONF_QUIET_AUTO_UPDATES])
+                        ): BooleanSelector(),
                         **dict([_text(CONF_LINK, notify[CONF_LINK])]),
                     }
                 ),
@@ -234,7 +254,11 @@ async def _checked(hass: HomeAssistant, user_input: dict[str, Any], before: dict
     # a changed one must exist, or every push would be dropped
     notify = options[SECTION_NOTIFY]
     service = (notify.get(CONF_NOTIFY_SERVICE) or "").strip().removeprefix("notify.")
+    if service == NOTIFY_NONE:
+        service = ""  # no pushes
     notify[CONF_NOTIFY_SERVICE] = service
+    # Only known kinds, in their order
+    notify[CONF_PUSH_KINDS] = [k for k in PUSH_KINDS if k in (notify.get(CONF_PUSH_KINDS) or [])]
     if (
         service
         and service != before[SECTION_NOTIFY].get(CONF_NOTIFY_SERVICE)

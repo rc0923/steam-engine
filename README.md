@@ -52,7 +52,7 @@ build.
   a smart plug with "power on after AC loss" in the BIOS, or a small device that presses the power
   button. Optional: a binary sensor that shows whether the PC is
   reachable (e.g. Ping); without one, the agent's reports tell whether the PC is on.
-- The Home Assistant Companion App for push notifications.
+- The Home Assistant Companion App for push notifications (optional: without it, choose *No pushes*).
 - Optional: a Steam Web API key (steamcommunity.com/dev/apikey) and your Steam profile to notice new
   purchases and to pick games to install (without them the list of games that are not installed
   stays empty). The game details of the profile must be public. Games shared with you through Steam
@@ -221,12 +221,26 @@ Then remove the integration under *Settings → Devices & services*.
 | Section | What you set |
 |---|---|
 | PC | "PC reachable" sensor, the entity that switches the PC on, and *Start games without the lock* (off by default, see below) |
-| Notifications | Companion App notify service, page to open when tapping a notification |
+| Notifications | Companion App notify service or *No pushes*, which kinds of pushes come, *Automatic updates quietly*, page to open when tapping a notification |
 | Auto off | Idle time, quiet time, minimum time after waking, network limit |
 | Idle prompt | When to ask about a PC that was started by hand |
 | Reminder | Reminder while auto off is switched off |
 | Steam | Update check interval, stall limit, page to open, Steam Web API key and Steam ID |
 | Active hours | Whether automatic work is limited to a time of day, and from when until when (off by default; 08:00 to 20:00 preset) |
+
+**Notifications:** under *Pushes about* you choose the kinds: job started and progress, result of a
+job, new updates, new purchases, uninstalled, idle PC (shut down?) and automatic shut down, reminder
+that auto off is switched off, and problems (stalled or aborted job, agent silent or not reachable,
+PC not shut down). All are on by default. The answer to a button of a push (e.g. *Delete?* after
+*Not enough space*) always comes. Without the idle kind nobody is asked about a PC switched on by
+hand; one woken by Home Assistant still shuts down by itself. *No pushes* sends nothing; the
+[events](#events) stay for your own automations.
+
+**Automatic updates quietly** (off by default): a job of only games with automatic updates pushes
+nothing while it runs, when it goes well or when it is aborted (it goes on by itself). A push comes
+when a game had too little space, or when its second try failed too; the first failure is retried
+quietly. The update push then leaves the automatic updates out. A job with a game you asked for
+yourself pushes as usual.
 
 **Active hours** limit only what Steam Engine starts by itself: the automatic updates (with their
 second try), the automatic install of new purchases, and switching the PC on for them. Everything

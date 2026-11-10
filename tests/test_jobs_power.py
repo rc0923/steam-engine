@@ -42,11 +42,14 @@ from custom_components.steam_engine.const import (
     CONF_ACTIVE_END,
     CONF_ACTIVE_START,
     CONF_NOTIFY_SERVICE,
+    CONF_PUSH_KINDS,
+    CONF_QUIET_AUTO_UPDATES,
     CONF_WAKE_ENTITY,
     DOMAIN,
     ENTITY_PC,
     ENTITY_STEAM_BUSY,
     ENTITY_WOKEN_BY_AUTOMATION,
+    PUSH_KINDS,
     SECTION_ACTIVE_HOURS,
     SECTION_NOTIFY,
     SECTION_PC,
@@ -840,3 +843,136 @@ async def test_refresh_with_an_unchanged_library(
     assert response["library_refreshed"] is True
     assert response["games"] == []
 
+
+
+def _job_pushes(calls: list[ServiceCall]) -> list[ServiceCall]:
+    """Pushes about a job (start, progress, result), not the clearing of one."""
+    return [
+        c
+        for c in calls
+        if c.data.get("message") != "clear_notification" and c.data.get("data", {}).get("tag") == TAG_PROGRESS
+    ]
+
+
+async def test_kinds_not_chosen_are_not_pushed(hass: HomeAssistant, setup_entry: Setup) -> None:
+    """Without "progress" only the result comes; without "result" the progress bar is cleared at the end."""
+    pushes = async_mock_service(hass, "notify", PHONE)
+    _pc_on(hass)
+    kinds = [k for k in PUSH_KINDS if k != "progress"]
+    entry = await setup_entry({SECTION_NOTIFY: {CONF_NOTIFY_SERVICE: PHONE, CONF_PUSH_KINDS: kinds}})
+    async_mock_service(hass, "mqtt", "publish")
+
+    hass.states.async_set(STATUS, "started", {"appids": ["10"], "count": 1})
+    hass.states.async_set(STATUS, "downloading", {"appid": "10", "position": 1, "count": 1, "percent": 40.0})
+    await _settle(hass)
+    assert _job_pushes(pushes) == []
+    hass.states.async_set(STATUS, "done", _done(ok=["10"]))
+    await _settle(hass)
+    assert len(_job_pushes(pushes)) == 1
+
+    # Progress yes, result no
+    hass.config_entries.async_update_entry(
+        entry, options={**entry.options, SECTION_NOTIFY: {CONF_NOTIFY_SERVICE: PHONE, CONF_PUSH_KINDS: ["progress"]}}
+    )
+    await _settle(hass)
+    pushes.clear()
+    hass.states.async_set(STATUS, "started", {"appids": ["20"], "count": 1})
+    await _settle(hass)
+    assert len(_job_pushes(pushes)) == 1
+    hass.states.async_set(STATUS, "done", _done(ok=["20"]))
+    await _settle(hass)
+    assert len(_job_pushes(pushes)) == 1
+    assert pushes[-1].data == {"message": "clear_notification", "data": {"tag": TAG_PROGRESS}}
+
+
+async def test_no_pushes(hass: HomeAssistant, setup_entry: Setup, caplog: pytest.LogCaptureFixture) -> None:
+    """No service chosen: nothing is sent, and nothing is logged as missing."""
+    pushes = async_mock_service(hass, "notify", PHONE)
+    _pc_on(hass)
+    await setup_entry({SECTION_NOTIFY: {CONF_NOTIFY_SERVICE: ""}})
+    hass.states.async_set(STATUS, "started", {"appids": ["10"], "count": 1})
+    hass.states.async_set(STATUS, "done", _done(failed=["10"]))
+    await _settle(hass)
+    assert pushes == []
+    assert "not found" not in caplog.text
+
+
+async def test_quiet_automatic_updates(
+    hass: HomeAssistant,
+    hass_storage: dict[str, Any],
+    setup_entry: Setup,
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    """With "automatic updates quiet" a job of automatic updates only pushes when its last try
+    failed; the update push leaves them out; a game asked for by hand is not quiet."""
+    pushes = async_mock_service(hass, "notify", PHONE)
+    _store(hass_storage, auto_update=["10"])
+    _pc_on(hass)
+    alpha = {"appid": "10", "name": "Alpha", "buildid": "1", "size_mb": 100}
+    beta = {"appid": "20", "name": "Beta", "buildid": "1", "size_mb": 100}
+    hass.states.async_set(LIBRARY, "2", {"games": [alpha, beta]})
+    _build_answer(aioclient_mock, "10", "2")
+    _build_answer(aioclient_mock, "20", "2")
+    entry = await setup_entry({SECTION_NOTIFY: {CONF_NOTIFY_SERVICE: PHONE, CONF_QUIET_AUTO_UPDATES: True}})
+    jobs = entry.runtime_data.jobs
+    publishes = async_mock_service(hass, "mqtt", "publish")
+
+    await hass.services.async_call(DOMAIN, "check_updates", {}, blocking=True, return_response=True)
+    await _settle(hass)
+    assert _installs(publishes) == ["install:10,"]
+    assert jobs.auto_quiet == {"10"}
+    updates = _update_pushes(pushes)
+    assert [u.data["message"] for u in updates] == ["Beta"]  # without "1 runs automatically"
+
+    # First try fails: quiet, the second try follows with the next check
+    hass.states.async_set(STATUS, "started", {"appids": ["10"], "count": 1})
+    hass.states.async_set(STATUS, "downloading", {"appid": "10", "position": 1, "count": 1, "percent": 40.0})
+    await _settle(hass)
+    hass.states.async_set(STATUS, "done_with_errors", _done(failed=["10"]))
+    await _settle(hass, 3)
+    assert _job_pushes(pushes) == updates
+    assert jobs.auto_quiet == set()
+
+    # Second try fails too: now the result is pushed
+    await hass.services.async_call(DOMAIN, "check_updates", {}, blocking=True, return_response=True)
+    await _settle(hass)
+    assert _installs(publishes) == ["install:10,", "install:10,"]
+    assert jobs.auto_quiet == {"10"}
+    hass.states.async_set(STATUS, "started", {"appids": ["10"], "count": 1})
+    await _settle(hass)
+    hass.states.async_set(STATUS, "done_with_errors", _done(failed=["10"]))
+    await _settle(hass, 3)
+    results = [c for c in _job_pushes(pushes) if c not in updates]
+    assert len(results) == 1
+    assert "Alpha" in results[0].data["message"]
+
+    # Asked for by hand: no longer quiet
+    await _settle(hass, QUEUE_DELAY + 1)
+    await hass.services.async_call(DOMAIN, "install", {"appid": "10"}, blocking=True)
+    await _settle(hass)
+    assert jobs.auto_quiet == set()
+    hass.states.async_set(STATUS, "started", {"appids": ["10"], "count": 1})
+    await _settle(hass)
+    assert len([c for c in _job_pushes(pushes) if c not in updates]) == 2
+
+
+async def test_quiet_automatic_update_without_space_is_pushed(
+    hass: HomeAssistant,
+    hass_storage: dict[str, Any],
+    setup_entry: Setup,
+) -> None:
+    """Too little space is pushed at once (a second try would not find more)."""
+    pushes = async_mock_service(hass, "notify", PHONE)
+    _store(hass_storage, job=["10"], auto_update=["10"], auto_quiet=["10"])
+    _pc_on(hass)
+    hass.states.async_set(LIBRARY, "1", {"games": [{"appid": "10", "name": "Alpha", "buildid": "1", "size_mb": 100}]})
+    await setup_entry({SECTION_NOTIFY: {CONF_NOTIFY_SERVICE: PHONE, CONF_QUIET_AUTO_UPDATES: True}})
+    async_mock_service(hass, "mqtt", "publish")
+
+    hass.states.async_set(STATUS, "started", {"appids": ["10"], "count": 1})
+    await _settle(hass)
+    assert _job_pushes(pushes) == []
+    no_space = [{"appid": "10", "needed_gb": 50, "free_gb": 10, "drive": "F:"}]
+    hass.states.async_set(STATUS, "done_with_errors", _done(no_space=no_space))
+    await _settle(hass)
+    assert len(_job_pushes(pushes)) == 1

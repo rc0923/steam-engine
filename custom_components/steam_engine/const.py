@@ -88,8 +88,32 @@ BUSY_STALL_LIMIT = timedelta(hours=6)
 
 # Options. Sections group the settings page; values inside are stored per section.
 SECTION_NOTIFY = "notify"
-CONF_NOTIFY_SERVICE = "notify_service"
+CONF_NOTIFY_SERVICE = "notify_service"  # empty: no pushes at all
 CONF_LINK = "link"
+CONF_PUSH_KINDS = "push_kinds"  # the kinds of pushes that are sent (push.py)
+CONF_QUIET_AUTO_UPDATES = "quiet_auto_updates"  # jobs of automatic updates only push on a failure
+# The value of "no pushes" in the form (stored as an empty service)
+NOTIFY_NONE = "none"
+# Kinds of pushes, in the order of the settings page. Pushes that answer a button of a push are sent
+# whatever is chosen.
+PUSH_PROGRESS = "progress"  # a job started, its progress
+PUSH_RESULT = "result"  # the end of a job
+PUSH_UPDATES = "updates"  # new updates found
+PUSH_PURCHASES = "purchases"  # new purchases
+PUSH_UNINSTALL = "uninstall"  # result of an uninstall
+PUSH_IDLE = "idle"  # idle PC: shut it down?, and the automatic shut down
+PUSH_REMINDER = "reminder"  # auto off has been switched off for long
+PUSH_PROBLEMS = "problems"  # stalled or aborted job, silent or unreachable agent, shut down refused
+PUSH_KINDS = (
+    PUSH_PROGRESS,
+    PUSH_RESULT,
+    PUSH_UPDATES,
+    PUSH_PURCHASES,
+    PUSH_UNINSTALL,
+    PUSH_IDLE,
+    PUSH_REMINDER,
+    PUSH_PROBLEMS,
+)
 
 SECTION_AUTO_OFF = "auto_off"
 CONF_IDLE_MINUTES = "idle_minutes"
@@ -137,6 +161,8 @@ DEFAULT_OPTIONS: dict[str, dict] = {
     SECTION_NOTIFY: {
         CONF_NOTIFY_SERVICE: "",
         CONF_LINK: "",
+        CONF_PUSH_KINDS: list(PUSH_KINDS),
+        CONF_QUIET_AUTO_UPDATES: False,
     },
     SECTION_AUTO_OFF: {
         CONF_IDLE_MINUTES: 30,

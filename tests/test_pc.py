@@ -193,14 +193,14 @@ async def test_pc_name_in_titles_only_with_several_pcs(hass: HomeAssistant) -> N
     pushes = async_mock_service(hass, "notify", "phone")
     kids = pc_names("Kinder-PC")
     MockConfigEntry(domain=const.DOMAIN, data={"pc_name": "Kinder-PC"}).add_to_hass(hass)
-    send_push(hass, "phone", PUSH, kids)
+    send_push(hass, {const.CONF_NOTIFY_SERVICE: "phone"}, PUSH, kids)
     await hass.async_block_till_done()
     assert pushes[-1].data["title"] == "Steam: 2 updates"
     assert pushes[-1].data["data"]["tag"] == "steam_engine_progress_kinderpc"
 
     MockConfigEntry(domain=const.DOMAIN, data={}).add_to_hass(hass)
-    send_push(hass, "phone", PUSH, kids)
-    send_push(hass, "phone", PUSH, UNNAMED)
+    send_push(hass, {const.CONF_NOTIFY_SERVICE: "phone"}, PUSH, kids)
+    send_push(hass, {const.CONF_NOTIFY_SERVICE: "phone"}, PUSH, UNNAMED)
     await hass.async_block_till_done()
     assert pushes[-2].data["title"] == "Kinder-PC: Steam: 2 updates"
     assert pushes[-1].data["title"] == "Steam: 2 updates"

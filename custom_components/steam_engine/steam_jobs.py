@@ -6,7 +6,9 @@ PC whose end was not seen yet), queue (games waiting for the running job), after
 started because a game was running, sent once it is closed), reported (updates already announced
 by push, steam_notify.py), auto_update (games whose updates start without asking), auto_tries
 (automatic jobs per game and public state), auto_added (games of the queue or of after_game that
-automatic work put there, see below) and auto_added_new (those of them that are new purchases).
+automatic work put there, see below), auto_added_new (those of them that are new purchases) and
+auto_quiet (games the automatic updates handed out and nobody asked for by hand since: with the
+option "automatic updates quiet" their jobs push only on a failure, steam_notify.py).
 
 A job ends with done or done_with_errors, whose result lists name its games, or with aborted. The
 job list keeps every game handed to the PC until an end names it; what is open goes out again (with
@@ -49,9 +51,9 @@ from .active_hours import ActiveHours
 from .agent_entities import AgentEntities, async_send_agent_command, library_games
 from .const import (
     CONF_LAUNCH_UNLOCKED,
-    CONF_NOTIFY_SERVICE,
     CONF_STEAM_LINK,
     LAUNCH_PENDING_VALID,
+    PUSH_PROBLEMS,
     SECTION_NOTIFY,
     SECTION_PC,
     SECTION_STEAM,
@@ -84,6 +86,7 @@ WAITING = "after_game"
 AUTO_TRIES_KEY = "auto_tries"  # {appid: [public state, jobs sent]}
 AUTO_ADDED = "auto_added"  # games of QUEUE or WAITING added by automatic work (active hours)
 AUTO_NEW = "auto_added_new"  # of AUTO_ADDED: new purchases (the others are updates)
+AUTO_QUIET = "auto_quiet"  # games of the automatic updates not asked for by hand since
 SORTED_LISTS = (REPORTED, AUTO_UPDATE)  # the others keep the order of the requests
 
 
@@ -117,7 +120,7 @@ class SteamJobs(Part):
         self.power = power
         self.progress = progress
         self.updates = updates
-        self.notify_service: str = options[SECTION_NOTIFY][CONF_NOTIFY_SERVICE]
+        self.notify: dict[str, Any] = options[SECTION_NOTIFY]
         self.link: str = options[SECTION_STEAM][CONF_STEAM_LINK]
         # Start a game on a switched-off PC without the lock at logon (see async_launch)
         self.launch_unlocked = bool(options[SECTION_PC][CONF_LAUNCH_UNLOCKED])
@@ -135,6 +138,7 @@ class SteamJobs(Part):
             WAITING: [],
             AUTO_ADDED: [],
             AUTO_NEW: [],
+            AUTO_QUIET: [],
         }
         self._auto_tries: dict[str, tuple[str, int]] = {}
         self._uninstall_sent: dict[str, datetime] = {}
@@ -209,6 +213,16 @@ class SteamJobs(Part):
     @property
     def auto_update(self) -> list[str]:
         return list(self._lists[AUTO_UPDATE])
+
+    @property
+    def auto_quiet(self) -> set[str]:
+        """Games the automatic updates handed out that nobody asked for by hand since."""
+        return set(self._lists[AUTO_QUIET])
+
+    def auto_tries_used(self, appid: str) -> bool:
+        """The automatic updates tried this game as often as they may for its public state."""
+        state, tries = self._auto_tries.get(str(appid), ("", 0))
+        return tries >= AUTO_TRIES and state == self.updates.fingerprints.get(str(appid), "")
 
     @property
     def deferred(self) -> list[str]:
@@ -298,7 +312,7 @@ class SteamJobs(Part):
     def _push_unreachable(self, title_key: str, tag: str, icon: str, extra: str = "") -> None:
         send_push(
             self.hass,
-            self.notify_service,
+            self.notify,
             {
                 "title": self.tx(title_key),
                 "message": self.tx("agent_unreachable") + extra,
@@ -310,6 +324,7 @@ class SteamJobs(Part):
                 },
             },
             self.names,
+            PUSH_PROBLEMS,
         )
 
     async def _agent_ready(
@@ -355,6 +370,9 @@ class SteamJobs(Part):
             await self._set_list(JOB, remaining)
         if live:
             await self._wait_or_queue(parse_appids(attrs.get("game_running") or []))
+        # Quiet only while the game is still open (a second try marks it again)
+        present = set(self._lists[JOB]) | set(self._lists[QUEUE]) | set(self._lists[WAITING])
+        await self._set_list(AUTO_QUIET, [i for i in self._lists[AUTO_QUIET] if i in present])
         if self._has_open():
             self._schedule_queue()
         else:
@@ -495,6 +513,7 @@ class SteamJobs(Part):
         async with self._lock:
             if not automatic:
                 await self._unmark(appids)
+                await self._set_list(AUTO_QUIET, [i for i in self._lists[AUTO_QUIET] if i not in appids])
             # Sent now: no longer waiting for a game (if a game still runs, the result puts it back)
             waiting = self._list(WAITING)
             if any(i in waiting for i in appids):
@@ -647,6 +666,7 @@ class SteamJobs(Part):
         if playing and playing in candidates:
             candidates.remove(playing)
             _LOGGER.info("Auto update of %s waits until the game is closed", playing)
+            await self._set_list(AUTO_QUIET, self._lists[AUTO_QUIET] + [playing])
             await self.async_wait_for_game([playing], automatic=True)
         before = dict(self._auto_tries)
         allowed: list[str] = []
@@ -670,6 +690,7 @@ class SteamJobs(Part):
             await self._save()
         if allowed:
             _LOGGER.info("Auto update: %s", allowed)
+            await self._set_list(AUTO_QUIET, self._lists[AUTO_QUIET] + allowed)
             await self.async_install(allowed, automatic=True)
         return allowed
 
@@ -688,6 +709,7 @@ class SteamJobs(Part):
         self._uninstall_sent[appid] = now
         if appid in self._list(WAITING):
             await self._set_list(WAITING, [i for i in self._list(WAITING) if i != appid])
+        await self._set_list(AUTO_QUIET, [i for i in self._lists[AUTO_QUIET] if i != appid])
         if appid in self._lists[AUTO_ADDED] and appid in self._lists[QUEUE]:
             # An automatic update waiting for the active hours would install the game again
             await self._set_list(QUEUE, [i for i in self._list(QUEUE) if i != appid])

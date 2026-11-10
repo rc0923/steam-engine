@@ -22,10 +22,14 @@
             "name": "Benachrichtigung",
             "data": {
               "notify_service": "Push an",
+              "push_kinds": "Pushes zu",
+              "quiet_auto_updates": "Automatische Updates still",
               "link": "Link beim Antippen"
             },
             "data_description": {
-              "notify_service": "Benachrichtigungsdienst der Companion App, z. B. mobile_app_deinhandy (notify. davor ist egal).",
+              "notify_service": "Benachrichtigungsdienst der Companion App, z. B. mobile_app_deinhandy (notify. davor ist egal). „Keine Pushes“: Es wird nichts gesendet, die Ereignisse für eigene Automationen bleiben.",
+              "push_kinds": "Antworten auf einen Knopf einer Push (z. B. „Löschen?“) kommen immer.",
+              "quiet_auto_updates": "Aufträge von Spielen mit automatischen Updates schicken während des Laufs und bei Erfolg keine Push. Eine Push kommt nur, wenn der Platz nicht reichte oder auch der zweite Versuch scheiterte. Die Update-Push lässt sie weg.",
               "link": "Dashboard-Pfad, der beim Antippen der Push geöffnet wird."
             }
           },
@@ -128,10 +132,14 @@
             "name": "Benachrichtigung",
             "data": {
               "notify_service": "Push an",
+              "push_kinds": "Pushes zu",
+              "quiet_auto_updates": "Automatische Updates still",
               "link": "Link beim Antippen"
             },
             "data_description": {
-              "notify_service": "Benachrichtigungsdienst der Companion App, z. B. mobile_app_deinhandy (notify. davor ist egal).",
+              "notify_service": "Benachrichtigungsdienst der Companion App, z. B. mobile_app_deinhandy (notify. davor ist egal). „Keine Pushes“: Es wird nichts gesendet, die Ereignisse für eigene Automationen bleiben.",
+              "push_kinds": "Antworten auf einen Knopf einer Push (z. B. „Löschen?“) kommen immer.",
+              "quiet_auto_updates": "Aufträge von Spielen mit automatischen Updates schicken während des Laufs und bei Erfolg keine Push. Eine Push kommt nur, wenn der Platz nicht reichte oder auch der zweite Versuch scheiterte. Die Update-Push lässt sie weg.",
               "link": "Dashboard-Pfad, der beim Antippen der Push geöffnet wird."
             }
           },
@@ -251,10 +259,14 @@
             "name": "Benachrichtigung",
             "data": {
               "notify_service": "Push an",
+              "push_kinds": "Pushes zu",
+              "quiet_auto_updates": "Automatische Updates still",
               "link": "Link beim Antippen"
             },
             "data_description": {
-              "notify_service": "Benachrichtigungsdienst der Companion App, z. B. mobile_app_deinhandy (notify. davor ist egal).",
+              "notify_service": "Benachrichtigungsdienst der Companion App, z. B. mobile_app_deinhandy (notify. davor ist egal). „Keine Pushes“: Es wird nichts gesendet, die Ereignisse für eigene Automationen bleiben.",
+              "push_kinds": "Antworten auf einen Knopf einer Push (z. B. „Löschen?“) kommen immer.",
+              "quiet_auto_updates": "Aufträge von Spielen mit automatischen Updates schicken während des Laufs und bei Erfolg keine Push. Eine Push kommt nur, wenn der Platz nicht reichte oder auch der zweite Versuch scheiterte. Die Update-Push lässt sie weg.",
               "link": "Dashboard-Pfad, der beim Antippen der Push geöffnet wird."
             }
           },
@@ -586,6 +598,25 @@
     "agent_not_running": {
       "title": "Der Steam-Agent läuft nicht auf dem PC",
       "description": "Der PC ist seit {minutes} Minuten erreichbar, aber der Steam-Agent meldet sich nicht. Steam-Aufträge und das automatische Ausschalten funktionieren deshalb nicht. Prüfe auf dem PC die geplante Aufgabe „Steam Engine Agent“ oder führe Install.cmd -Update aus. Der Hinweis verschwindet, sobald sich der Agent meldet."
+    }
+  },
+  "selector": {
+    "notify_service": {
+      "options": {
+        "none": "Keine Pushes"
+      }
+    },
+    "push_kinds": {
+      "options": {
+        "progress": "Auftrag gestartet und Fortschritt",
+        "result": "Ergebnis eines Auftrags",
+        "updates": "Neue Updates",
+        "purchases": "Neukäufe",
+        "uninstall": "Deinstalliert",
+        "idle": "PC im Leerlauf (herunterfahren?) und automatisches Herunterfahren",
+        "reminder": "Erinnerung: Auto-Aus ausgeschaltet",
+        "problems": "Probleme (Auftrag hängt oder abgebrochen, Agent still oder nicht erreichbar, PC nicht heruntergefahren)"
+      }
     }
   }
 }

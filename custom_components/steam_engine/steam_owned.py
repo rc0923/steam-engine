@@ -23,9 +23,9 @@ from .agent_entities import AgentEntities, library_games
 from .const import (
     DOMAIN,
     CONF_API_KEY,
-    CONF_NOTIFY_SERVICE,
     CONF_STEAM_ID,
     CONF_STEAM_LINK,
+    PUSH_PURCHASES,
     SECTION_NOTIFY,
     SECTION_STEAM,
 )
@@ -74,7 +74,7 @@ class SteamOwned(Part):
         self.jobs = jobs
         self.api_key: str = (options[SECTION_STEAM].get(CONF_API_KEY) or "").strip()
         self.steam_id: str = (options[SECTION_STEAM].get(CONF_STEAM_ID) or "").strip()
-        self.notify_service: str = options[SECTION_NOTIFY][CONF_NOTIFY_SERVICE]
+        self.notify: dict[str, Any] = options[SECTION_NOTIFY]
         self.link: str = options[SECTION_STEAM][CONF_STEAM_LINK]
         self._lock = asyncio.Lock()
         self._again = False
@@ -284,7 +284,7 @@ class SteamOwned(Part):
             icon = "mdi:cart-outline"
         send_push(
             self.hass,
-            self.notify_service,
+            self.notify,
             {
                 "title": self.tx("purchase_title"),
                 "message": message,
@@ -297,4 +297,5 @@ class SteamOwned(Part):
                 },
             },
             self.names,
+            PUSH_PURCHASES,
         )

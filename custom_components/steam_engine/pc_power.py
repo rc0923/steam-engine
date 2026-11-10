@@ -35,7 +35,6 @@ from .const import (
     CONF_LINK,
     CONF_MIN_AFTER_WAKE_MINUTES,
     CONF_NETWORK_LIMIT_KBS,
-    CONF_NOTIFY_SERVICE,
     CONF_PROMPT_AFTER_MINUTES,
     CONF_QUIET_MINUTES,
     CONF_REMINDER_AFTER_HOURS,
@@ -43,6 +42,9 @@ from .const import (
     CONF_WAKE_ENTITY,
     SECTION_AUTO_OFF,
     SECTION_IDLE_PROMPT,
+    PUSH_IDLE,
+    PUSH_PROBLEMS,
+    PUSH_REMINDER,
     SECTION_NOTIFY,
     SECTION_PC,
     SECTION_REMINDER,
@@ -226,8 +228,8 @@ class PcPower(Part):
         if wake is not None:
             await self.hass.services.async_call(wake[0], wake[1], target={"entity_id": self.wake_entity}, blocking=True)
 
-    def _notify(self, data: dict[str, Any]) -> None:
-        send_push(self.hass, self.notify[CONF_NOTIFY_SERVICE], data, self.names)
+    def _notify(self, kind: str | None, data: dict[str, Any]) -> None:
+        send_push(self.hass, self.notify, data, self.names, kind)
 
     # --- triggers --------------------------------------------------------------------------
 
@@ -308,6 +310,7 @@ class PcPower(Part):
         idle = self.auto_off[CONF_IDLE_MINUTES]
         _LOGGER.info("Auto off: PC safe since %s, shutting down", self.safe_since)
         self._notify(
+            PUSH_IDLE,
             {
                 "title": self.tx("auto_off_title"),
                 "message": self.tx("auto_off_message", idle=idle, quiet=self.auto_off[CONF_QUIET_MINUTES]),
@@ -344,6 +347,7 @@ class PcPower(Part):
         self._prompted_input = last_input
         _LOGGER.info("Idle prompt: no input since %s", last_input)
         self._notify(
+            PUSH_IDLE,
             {
                 "title": self.tx("idle_title"),
                 "message": self.tx("idle_message", duration=_minutes_text(self.tx, prompt_minutes)),
@@ -366,7 +370,7 @@ class PcPower(Part):
         if self.presence.on and (last_input is None or last_input <= self._prompted_input):
             return
         self._prompted_input = None
-        self._notify({"message": "clear_notification", "data": {"tag": TAG_PC_IDLE}})
+        self._notify(None, {"message": "clear_notification", "data": {"tag": TAG_PC_IDLE}})
 
     def _reminder(self, now: datetime) -> None:
         """Remind while the auto off switch has been off for a long time, then every N hours
@@ -383,6 +387,7 @@ class PcPower(Part):
             return
         self._last_reminder = now
         self._notify(
+            PUSH_REMINDER,
             {
                 "title": self.tx("reminder_title"),
                 "message": self.tx("reminder_message", hours=after),
@@ -404,12 +409,12 @@ class PcPower(Part):
         action = self.names.action_of(str(event.data.get("action") or ""))
         if action == ACTION_PC_SHUTDOWN:
             _LOGGER.info("Shutdown from the idle push")
-            self._notify({"message": "clear_notification", "data": {"tag": TAG_PC_IDLE}})
+            self._notify(None, {"message": "clear_notification", "data": {"tag": TAG_PC_IDLE}})
             # With the shutdown lock of the PC switch
             self.hass.async_create_task(self.async_pc_turn_off())
         elif action == ACTION_AUTO_OFF_ON:
             _LOGGER.info("Auto off switched on from the reminder push")
-            self._notify({"message": "clear_notification", "data": {"tag": TAG_AUTO_OFF_REMINDER}})
+            self._notify(None, {"message": "clear_notification", "data": {"tag": TAG_AUTO_OFF_REMINDER}})
             self.hass.async_create_task(
                 self.hass.services.async_call(
                     "switch", "turn_on", target={"entity_id": self.own.auto_off_enabled}, blocking=False
@@ -516,6 +521,7 @@ class PcPower(Part):
                 reason = self.tx("lock_plugin", names=", ".join(self.plugin_busy.names()))
             _LOGGER.info("PC switch off refused: %s", reason)
             self._notify(
+                PUSH_PROBLEMS,
                 {
                     "title": self.tx("lock_title"),
                     "message": self.tx("lock_message", reason=reason),

@@ -1,4 +1,5 @@
-"""Push notifications through the notify service chosen on the settings page."""
+"""Push notifications through the notify service chosen on the settings page, only of the kinds
+chosen there."""
 
 from __future__ import annotations
 
@@ -7,7 +8,7 @@ from typing import Any
 
 from homeassistant.core import HomeAssistant
 
-from .const import DOMAIN
+from .const import CONF_NOTIFY_SERVICE, CONF_PUSH_KINDS, DOMAIN
 from .pc import UNNAMED, PcNames
 
 _LOGGER = logging.getLogger(__name__)
@@ -67,12 +68,27 @@ def for_pc(data: dict[str, Any], names: PcNames, show_name: bool = True) -> dict
     return data
 
 
-def send_push(hass: HomeAssistant, service: str, data: dict[str, Any], names: PcNames = UNNAMED) -> None:
-    """Send without waiting. A missing service only logs, it must not stop the caller."""
+def wanted(notify: dict[str, Any], kind: str | None) -> bool:
+    """A push of this kind goes out (a service is chosen and, for a kind, it is chosen too)."""
+    if not notify.get(CONF_NOTIFY_SERVICE):
+        return False
+    return kind is None or kind in (notify.get(CONF_PUSH_KINDS) or [])
+
+
+def send_push(
+    hass: HomeAssistant, notify: dict[str, Any], data: dict[str, Any], names: PcNames = UNNAMED, kind: str | None = None
+) -> None:
+    """Send without waiting, with the notify section of the options. kind: one of PUSH_KINDS; a
+    kind not chosen is not sent. None for what is always sent: clearing a push, and the answer to a
+    button of a push. No service chosen: nothing is sent. A missing service only logs, it must not
+    stop the caller."""
+    if not wanted(notify, kind):
+        _LOGGER.debug("Push of kind %s not chosen, not sent: %s", kind, data.get("title"))
+        return
+    service = str(notify[CONF_NOTIFY_SERVICE])
     # The PC's name only while there is more than one: with one PC it would just take room
     data = for_pc(data, names, len(hass.config_entries.async_entries(DOMAIN)) > 1)
-    service = service or ""
-    if not service or not hass.services.has_service("notify", service):
+    if not hass.services.has_service("notify", service):
         _LOGGER.warning("Notify service notify.%s not found, message dropped: %s", service, data.get("title"))
         return
     data = _without_empty_links(data)

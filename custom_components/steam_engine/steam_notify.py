@@ -1,6 +1,11 @@
 """Steam pushes: start, progress and result of a job, aborted job, stalled download, uninstall
 result with the "make space" buttons, silent agent and new updates. Which games update by themselves
 is decided in steam_jobs.py; here only what to tell.
+
+With the option "automatic updates quiet" a job of only games the automatic updates handed out
+(steam_jobs.auto_quiet) pushes nothing while it runs and nothing when it goes well or is aborted (it
+goes on by itself); its result is pushed when a game had too little space, or failed on its last
+automatic try. The update push then leaves the automatic updates out.
 """
 
 from __future__ import annotations
@@ -22,16 +27,21 @@ from .agent_entities import AgentEntities, library_games
 from .const import (
     BUSY_STALL_LIMIT,
     CONF_LINK,
-    CONF_NOTIFY_SERVICE,
+    CONF_QUIET_AUTO_UPDATES,
     CONF_STALLED_MINUTES,
     CONF_STEAM_LINK,
+    PUSH_PROBLEMS,
+    PUSH_PROGRESS,
+    PUSH_RESULT,
+    PUSH_UNINSTALL,
+    PUSH_UPDATES,
     SECTION_NOTIFY,
     SECTION_STEAM,
 )
 from .parts import Part, start_task
 from .presence import PcPresence
 from .pc import UNNAMED, PcNames
-from .push import TAG_AGENT, TAG_PROGRESS, TAG_STALLED, TAG_UNINSTALL, TAG_UNINSTALL_ASK, send_push
+from .push import TAG_AGENT, TAG_PROGRESS, TAG_STALLED, TAG_UNINSTALL, TAG_UNINSTALL_ASK, send_push, wanted
 from .steam_events import EVENT_UNINSTALLED, fire, game
 from .steam_jobs import SteamJobs
 from .steam_owned import SteamOwned
@@ -97,7 +107,8 @@ class SteamNotify(Part):
         self.jobs = jobs
         self.updates = updates
         self.owned = owned
-        self.notify_service: str = options[SECTION_NOTIFY][CONF_NOTIFY_SERVICE]
+        self.notify: dict[str, Any] = options[SECTION_NOTIFY]
+        self.quiet_auto = bool(self.notify[CONF_QUIET_AUTO_UPDATES])
         self.link: str = options[SECTION_STEAM][CONF_STEAM_LINK]
         self.stalled_seconds: int = options[SECTION_STEAM][CONF_STALLED_MINUTES] * 60
         self.agent_link: str = options[SECTION_NOTIFY][CONF_LINK]
@@ -144,11 +155,17 @@ class SteamNotify(Part):
 
     # --- helpers ---------------------------------------------------------------------------
 
-    def _push(self, data: dict[str, Any]) -> None:
-        send_push(self.hass, self.notify_service, data, self.names)
+    def _push(self, kind: str | None, data: dict[str, Any]) -> None:
+        send_push(self.hass, self.notify, data, self.names, kind)
 
     def _clear(self, tag: str) -> None:
-        self._push({"message": "clear_notification", "data": {"tag": tag}})
+        self._push(None, {"message": "clear_notification", "data": {"tag": tag}})
+
+    def _quiet(self, appids: Any) -> bool:
+        """A job of these games stays quiet: the option is on and all of them came from the
+        automatic updates."""
+        ids = set(_id_list(appids))
+        return self.quiet_auto and bool(ids) and ids <= self.jobs.auto_quiet
 
     def _library(self) -> list[dict[str, Any]]:
         return library_games(self.hass, self.agent) or []
@@ -203,6 +220,8 @@ class SteamNotify(Part):
         jobs = _id_list(attrs.get("appids"))
         self._job_new = {i: i not in known for i in jobs}
         self._reasons = {}
+        if self._quiet(jobs):
+            return
         names = self._names(source, jobs)
         new_count = sum(1 for is_new in self._job_new.values() if is_new)
         count = len(names)
@@ -213,6 +232,7 @@ class SteamNotify(Part):
         else:
             title = self.tx("started_mixed", count=count)
         self._push(
+            PUSH_PROGRESS,
             {
                 "title": f"Steam: {title}",
                 "message": ", ".join(names),
@@ -239,6 +259,8 @@ class SteamNotify(Part):
         if now_pct // 5 == old_pct // 5:
             return
         appid = str(attrs.get("appid"))
+        if self._quiet(self.jobs.job or [appid]):
+            return
         # Install or update as known at the start; after a restart of HA from the library
         is_new = self._job_new.get(appid)
         if is_new is None:
@@ -249,6 +271,7 @@ class SteamNotify(Part):
         if count > 1:
             message += self.tx("progress_position", position=attrs.get("position"), count=count)
         self._push(
+            PUSH_PROGRESS,
             {
                 "title": self._name(self._name_source(), appid) or self.tx("game_fallback", appid=appid),
                 "message": message,
@@ -294,6 +317,15 @@ class SteamNotify(Part):
             )
             for k in no_space_raw
         ]
+        # The job list still holds the job's games here (steam_jobs.py settles it after the pushes)
+        if self._quiet(self.jobs.job or protocol.result_appids(attrs)):
+            failed_ids = _id_list(attrs.get("failed"))
+            if not no_space_raw and not any(self.jobs.auto_tries_used(i) for i in failed_ids):
+                # Went well, or a failed game gets its second try: nothing to tell
+                return
+        if not wanted(self.notify, PUSH_RESULT):
+            self._clear(TAG_PROGRESS)  # the progress bar must not stay
+            return
         new_ok = self._names(source, [i for i in ok_ids if i in new_ids])
         updated = self._names(source, [i for i in ok_ids if i not in new_ids])
         suggest = self._suggest_deletions(library, no_space_raw)
@@ -350,6 +382,7 @@ class SteamNotify(Part):
         else:
             icon = "mdi:check-circle"
         self._push(
+            PUSH_RESULT,
             {
                 "title": f"Steam: {title}",
                 "message": " ".join(parts) if parts else self.tx("done_all"),
@@ -387,10 +420,13 @@ class SteamNotify(Part):
         again once no job runs)."""
         self._clear(TAG_PROGRESS)
         open_ids = list(dict.fromkeys(self.jobs.job + self.jobs.queue))
+        if self._quiet(open_ids):
+            return  # it goes on by itself
         message = self.tx("aborted_message")
         if open_ids:
             message += self.tx("aborted_open", ids=", ".join(self._names(self._name_source(), open_ids)))
         self._push(
+            PUSH_PROBLEMS,
             {
                 "title": self.tx("aborted_title"),
                 "message": message,
@@ -427,6 +463,7 @@ class SteamNotify(Part):
         message += self.tx("stalled_rest", minutes=rest) if rest > 0 else self.tx("stalled_free")
         _LOGGER.info("Steam download stalled for %s s", stalled)
         self._push(
+            PUSH_PROBLEMS,
             {
                 "title": self.tx("stalled_title"),
                 "message": message,
@@ -466,6 +503,7 @@ class SteamNotify(Part):
         else:
             message = f"{name}: {self.tx.reason(data.get('reason'))}"
         self._push(
+            PUSH_UNINSTALL,
             {
                 "title": self.tx("uninstalled_title" if ok else "uninstall_failed_title"),
                 "message": message,
@@ -497,6 +535,7 @@ class SteamNotify(Part):
             if "size_mb" in game:
                 message += f" ({_whole(_num(game.get('size_mb'), 0) / 1024)} GB)"
             self._push(
+                None,  # the answer to a button: sent whatever kinds are chosen
                 {
                     "title": self.tx("uninstall_ask_title"),
                     "message": self.tx("uninstall_ask_message", game=message),
@@ -524,6 +563,7 @@ class SteamNotify(Part):
         ids = [str(g.get("appid")) for g in self.updates.outdated if str(g.get("appid")) not in open_ids]
         _LOGGER.info("Install all updates from push: %s", ids)
         self._push(
+            None,  # the answer to a button
             {
                 "title": self.tx("install_all_title"),
                 "message": self.tx.n("install_all_message", len(ids)) if ids else self.tx("install_all_nothing"),
@@ -573,6 +613,7 @@ class SteamNotify(Part):
         self._agent_warned = True
         _LOGGER.info("Steam agent silent while the PC is on (since %s)", since)
         self._push(
+            PUSH_PROBLEMS,
             {
                 "title": self.tx("agent_silent_title"),
                 "message": self.tx("agent_silent_message"),
@@ -621,7 +662,9 @@ class SteamNotify(Part):
                 return
             message = ", ".join(str(g.get("name")) for g in rest)
             hours = self.jobs.hours
-            if not hours.is_open():
+            if self.quiet_auto:
+                pass  # the automatic updates are not mentioned
+            elif not hours.is_open():
                 # Automatic updates waiting for the active hours are held in the queue: count them too
                 auto_count += len(all_outdated & set(self.jobs.deferred))
                 if auto_count:
@@ -629,6 +672,7 @@ class SteamNotify(Part):
             elif auto_count:
                 message += self.tx.n("updates_auto", auto_count)
             self._push(
+                PUSH_UPDATES,
                 {
                     "title": self.tx.n("updates_title", len(rest)),
                     "message": message,

@@ -19,6 +19,8 @@ from custom_components.steam_engine.const import (
     CONF_API_KEY,
     CONF_LAUNCH_UNLOCKED,
     CONF_NOTIFY_SERVICE,
+    CONF_PUSH_KINDS,
+    CONF_QUIET_AUTO_UPDATES,
     CONF_STEAM_ID,
     DEFAULT_OPTIONS,
     DOMAIN,
@@ -135,6 +137,24 @@ async def test_options_notify_service(hass: HomeAssistant) -> None:
         result = await hass.config_entries.options.async_configure(result["flow_id"], form)
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["data"][SECTION_NOTIFY][CONF_NOTIFY_SERVICE] == "mobile_app_phone"
+
+
+async def test_options_no_pushes_and_kinds(hass: HomeAssistant) -> None:
+    """"No pushes" is stored as an empty service; the kinds keep their order, unknown ones go."""
+    entry = MockConfigEntry(domain=DOMAIN, data={}, options=merged_options({}))
+    entry.add_to_hass(hass)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    form = _form_input()
+    form[SECTION_NOTIFY][CONF_NOTIFY_SERVICE] = "none"
+    form[SECTION_NOTIFY][CONF_PUSH_KINDS] = ["problems", "result"]
+    form[SECTION_NOTIFY][CONF_QUIET_AUTO_UPDATES] = True
+    with patch("custom_components.steam_engine.async_setup_entry", return_value=True):
+        result = await hass.config_entries.options.async_configure(result["flow_id"], form)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    notify = result["data"][SECTION_NOTIFY]
+    assert notify[CONF_NOTIFY_SERVICE] == ""
+    assert notify[CONF_PUSH_KINDS] == ["result", "problems"]
+    assert notify[CONF_QUIET_AUTO_UPDATES] is True
 
 
 async def test_options_active_hours(hass: HomeAssistant) -> None:

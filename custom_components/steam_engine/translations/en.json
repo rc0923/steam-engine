@@ -22,10 +22,14 @@
             "name": "Notifications",
             "data": {
               "notify_service": "Push to",
+              "push_kinds": "Pushes about",
+              "quiet_auto_updates": "Automatic updates quietly",
               "link": "Link on tap"
             },
             "data_description": {
-              "notify_service": "Companion app notify service, e.g. mobile_app_yourphone (notify. in front is fine).",
+              "notify_service": "Companion app notify service, e.g. mobile_app_yourphone (notify. in front is fine). \"No pushes\": nothing is sent; the events for your own automations stay.",
+              "push_kinds": "Answers to a button of a push (e.g. \"Delete?\") always come.",
+              "quiet_auto_updates": "Jobs of games with automatic updates push nothing while they run or when they went well. A push comes only when there was too little space, or when the second try failed too. The update push leaves them out.",
               "link": "Dashboard path opened when the push is tapped."
             }
           },
@@ -128,10 +132,14 @@
             "name": "Notifications",
             "data": {
               "notify_service": "Push to",
+              "push_kinds": "Pushes about",
+              "quiet_auto_updates": "Automatic updates quietly",
               "link": "Link on tap"
             },
             "data_description": {
-              "notify_service": "Companion app notify service, e.g. mobile_app_yourphone (notify. in front is fine).",
+              "notify_service": "Companion app notify service, e.g. mobile_app_yourphone (notify. in front is fine). \"No pushes\": nothing is sent; the events for your own automations stay.",
+              "push_kinds": "Answers to a button of a push (e.g. \"Delete?\") always come.",
+              "quiet_auto_updates": "Jobs of games with automatic updates push nothing while they run or when they went well. A push comes only when there was too little space, or when the second try failed too. The update push leaves them out.",
               "link": "Dashboard path opened when the push is tapped."
             }
           },
@@ -251,10 +259,14 @@
             "name": "Notifications",
             "data": {
               "notify_service": "Push to",
+              "push_kinds": "Pushes about",
+              "quiet_auto_updates": "Automatic updates quietly",
               "link": "Link on tap"
             },
             "data_description": {
-              "notify_service": "Companion app notify service, e.g. mobile_app_yourphone (notify. in front is fine).",
+              "notify_service": "Companion app notify service, e.g. mobile_app_yourphone (notify. in front is fine). \"No pushes\": nothing is sent; the events for your own automations stay.",
+              "push_kinds": "Answers to a button of a push (e.g. \"Delete?\") always come.",
+              "quiet_auto_updates": "Jobs of games with automatic updates push nothing while they run or when they went well. A push comes only when there was too little space, or when the second try failed too. The update push leaves them out.",
               "link": "Dashboard path opened when the push is tapped."
             }
           },
@@ -586,6 +598,25 @@
     "agent_not_running": {
       "title": "The Steam agent does not run on the PC",
       "description": "The PC has been reachable for {minutes} minutes, but the Steam agent has not reported, so Steam jobs and automatic shutdown do not work. On the PC, check the scheduled task \"Steam Engine Agent\" or run Install.cmd -Update. This message goes away once the agent reports."
+    }
+  },
+  "selector": {
+    "notify_service": {
+      "options": {
+        "none": "No pushes"
+      }
+    },
+    "push_kinds": {
+      "options": {
+        "progress": "Job started and progress",
+        "result": "Result of a job",
+        "updates": "New updates",
+        "purchases": "New purchases",
+        "uninstall": "Uninstalled",
+        "idle": "Idle PC (shut down?) and automatic shut down",
+        "reminder": "Reminder: auto off switched off",
+        "problems": "Problems (stalled or aborted job, agent silent or not reachable, PC not shut down)"
+      }
     }
   }
 }
