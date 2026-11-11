@@ -62,7 +62,7 @@ async def _next_job_ends(hass: HomeAssistant, appids: list[str], **lists: list[A
 
 
 async def test_no_space_goes_to_the_overflow_drive_once(
-    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup, mqtt_mock: Any
+    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup
 ) -> None:
     """No space on F: for a new purchase: sent again to E: at once, the result push of that end does
     not say "not enough space" and no push "not enough space" comes; the next result says where it
@@ -87,7 +87,7 @@ async def test_no_space_goes_to_the_overflow_drive_once(
 
 
 async def test_no_space_on_the_overflow_drive_either(
-    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup, mqtt_mock: Any
+    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup
 ) -> None:
     entry, pushes, publishes = await _job_without_space(
         hass, hass_storage, setup_entry, [NO_SPACE_40], options=_options(), lists={"purchased": ["40"]}
@@ -106,7 +106,7 @@ async def test_no_space_on_the_overflow_drive_either(
 
 
 async def test_overflow_try_that_does_not_install_says_why(
-    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup, mqtt_mock: Any
+    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup
 ) -> None:
     """The try on the overflow drive is not started because a game ran: the result says why it went
     there and the note is kept; it then fails: the result says so again, then the note goes."""
@@ -127,7 +127,7 @@ async def test_overflow_try_that_does_not_install_says_why(
 
 
 async def test_overflow_drive_space_is_shared(
-    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup, mqtt_mock: Any
+    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup
 ) -> None:
     """Two purchases without space on F: that each fit on E: (812 GB free), but not both: only the
     first goes there, the second gets the push "not enough space"."""
@@ -165,7 +165,6 @@ async def test_no_overflow(
     hass: HomeAssistant,
     hass_storage: dict[str, Any],
     setup_entry: Setup,
-    mqtt_mock: Any,
     overflow: str,
     lists: dict[str, Any],
     no_space: dict[str, Any],
@@ -183,7 +182,7 @@ async def test_no_overflow(
 
 
 async def test_default_drive_not_there_goes_to_the_overflow_drive(
-    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup, mqtt_mock: Any
+    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup
 ) -> None:
     """The default drive is unplugged (drive_unavailable, no drive is the default): a new purchase
     goes to the overflow drive; nothing is told until its result."""
@@ -217,7 +216,7 @@ async def test_default_drive_not_there_goes_to_the_overflow_drive(
     )
 
 
-async def test_purchase_marks(hass: HomeAssistant, setup_entry: Setup, mqtt_mock: Any) -> None:
+async def test_purchase_marks(hass: HomeAssistant, setup_entry: Setup) -> None:
     """New purchases (automatic or by the button of the purchase push) are marked while open; the
     same game asked for by hand loses the mark, an automatic update leaves it."""
     _pc_on(hass)

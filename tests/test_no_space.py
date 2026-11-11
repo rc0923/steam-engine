@@ -141,7 +141,7 @@ def _uninstall_result(hass: HomeAssistant, appid: str, name: str, ok: bool, free
 
 
 async def test_first_install_push_and_result_push(
-    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup, mqtt_mock: Any
+    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup
 ) -> None:
     """A first install without space: a push of its own with "Free up space" and "Other drive";
     the result push only names the game (no buttons to delete). Game 30, updated in the job that
@@ -166,7 +166,7 @@ async def test_first_install_push_and_result_push(
 
 
 async def test_room_ask_yes_and_install_again(
-    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup, mqtt_mock: Any
+    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup
 ) -> None:
     """Free up space -> the candidates -> asks, naming the game that waits -> uninstalls -> the
     game goes out again once the uninstall went well, as asked for by hand."""
@@ -213,7 +213,7 @@ async def test_room_ask_yes_and_install_again(
 
 
 async def test_cancel_and_failed_uninstall(
-    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup, mqtt_mock: Any
+    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup
 ) -> None:
     _entry, pushes, publishes = await _job_without_space(hass, hass_storage, setup_entry, [NO_SPACE_40])
     await _press(hass, "STEAM_ENGINE_UNINSTALL_ASK_20_40")
@@ -231,7 +231,7 @@ async def test_cancel_and_failed_uninstall(
 
 
 async def test_still_not_enough_space(
-    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup, mqtt_mock: Any
+    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup
 ) -> None:
     _entry, pushes, publishes = await _job_without_space(hass, hass_storage, setup_entry, [NO_SPACE_40])
     await _press(hass, "STEAM_ENGINE_UNINSTALL_YES_20_40")
@@ -246,7 +246,7 @@ async def test_still_not_enough_space(
 
 
 async def test_other_drive(
-    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup, mqtt_mock: Any
+    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup
 ) -> None:
     """Other drive -> up to three drives it fits on (libraries first, an SSD before others) -> the
     game is installed on the drive tapped, at once also outside the active hours."""
@@ -275,7 +275,7 @@ async def test_other_drive(
 
 
 async def test_neither_room_nor_other_drive(
-    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup, mqtt_mock: Any
+    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup
 ) -> None:
     """900 GB fit nowhere, and no single game frees enough: only "View"."""
     no_space = [{"appid": "40", "needed_gb": 990, "free_gb": 42, "drive": "F:"}]
@@ -294,7 +294,6 @@ async def test_size_unknown_offers_no_other_drive(
     hass: HomeAssistant,
     hass_storage: dict[str, Any],
     setup_entry: Setup,
-    mqtt_mock: Any,
     aioclient_mock: AiohttpClientMocker,
 ) -> None:
     """The size is asked for (api.steamcmd.net gives none): nothing can be said about the other
@@ -309,7 +308,7 @@ async def test_size_unknown_offers_no_other_drive(
 
 
 async def test_several_games_without_space(
-    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup, mqtt_mock: Any
+    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup
 ) -> None:
     """Buttons only for the first game, the others are named; none of them is a candidate."""
     no_space = [NO_SPACE_40, {"appid": "20", "needed_gb": 20, "free_gb": 42, "drive": "F:"}, {"appid": "41", "needed_gb": 30, "free_gb": 10, "drive": "F:"}]
@@ -323,7 +322,7 @@ async def test_several_games_without_space(
 
 
 async def test_earlier_game_without_space_is_a_candidate_again(
-    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup, mqtt_mock: Any
+    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup
 ) -> None:
     """Only the games without space of the same result are no candidates: an update that found no
     space in an earlier job (push left alone) may be suggested for another game."""
@@ -338,7 +337,7 @@ async def test_earlier_game_without_space_is_a_candidate_again(
 
 
 async def test_update_without_space_with_result_pushes_off(
-    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup, mqtt_mock: Any
+    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup
 ) -> None:
     """An automatic update without space: the push comes without result pushes chosen, has no
     "Other drive"; the automatic updates stop for the game until room is made through the push,
@@ -373,7 +372,7 @@ async def test_update_without_space_with_result_pushes_off(
 
 
 async def test_button_after_a_restart(
-    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup, mqtt_mock: Any
+    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup
 ) -> None:
     """What a button refers to is kept in memory only: after a restart a push says so, and "Yes,
     delete" deletes nothing (the game it promised to send again is not known any more)."""
@@ -395,7 +394,7 @@ async def test_button_after_a_restart(
     assert _installs(publishes) == [] and _uninstalls(publishes) == []
 
 
-async def test_named_pc(hass: HomeAssistant, hass_storage: dict[str, Any], mqtt_mock: Any) -> None:
+async def test_named_pc(hass: HomeAssistant, hass_storage: dict[str, Any]) -> None:
     """A named PC's buttons carry its ID; only its own are handled, and the install goes to it."""
     pushes = async_mock_service(hass, "notify", PHONE)
     _sizes(hass_storage, **{"40": 60 * GB})
