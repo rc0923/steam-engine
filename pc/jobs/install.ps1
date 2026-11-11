@@ -21,7 +21,7 @@ $lockFile      = Join-Path $PSScriptRoot 'install.lock'
 # The end state of a job that could not be sent (MQTT down); report.ps1 sends it later
 $finalFile     = Join-Path $PSScriptRoot 'install_final.json'
 $reportScript  = Join-Path $seRoot 'library\report.ps1'
-# Test switch: this file next to the script pretends that much free space (in GB)
+# Test switch: this file next to the script pretends free space in GB (Get-TestFreeGb, PROTOCOL.md)
 $spaceTestFile = Join-Path $PSScriptRoot 'space_test_free_gb.txt'
 # Reserve for the space check: 10 % of the game size, at least 5 GB
 $spaceReserveShare = 0.10
@@ -294,9 +294,25 @@ function Test-DriveReady($path) {
     try { return ([System.IO.DriveInfo]::new([System.IO.Path]::GetPathRoot($path))).IsReady } catch { return $false }
 }
 
-function Get-FreeBytes($root) {
+# The test value of space_test_free_gb.txt for the drive of $root, or $null: one value per line,
+# 'F:=20' for one drive (also 'f=20'), a plain number for every drive not named; anything else is
+# ignored. No file, or nothing for this drive: $null (the real free space counts).
+function Get-TestFreeGb($root) {
     $t = Read-SharedTextFile $spaceTestFile
-    if ($t -and $t.Trim() -match '^\d+$') { return [int64]$t.Trim() * 1GB }
+    if (-not $t) { return $null }
+    $letter = Get-SteamDriveLetter $root
+    $all = $null
+    foreach ($line in ($t -split "`r?`n")) {
+        $l = $line.Trim()
+        if ($l -match '^(\d+)$') { $all = [int64]$matches[1]; continue }
+        if ($l -match '^([A-Za-z]):?\s*=\s*(\d+)$' -and ($matches[1].ToUpperInvariant() + ':') -eq $letter) { return [int64]$matches[2] }
+    }
+    return $all
+}
+
+function Get-FreeBytes($root) {
+    $test = Get-TestFreeGb $root
+    if ($null -ne $test) { return $test * 1GB }
     return [System.IO.DriveInfo]::new([System.IO.Path]::GetPathRoot($root)).AvailableFreeSpace
 }
 
@@ -1019,8 +1035,9 @@ function Install-Game([string]$appId) {
             $reserve = [math]::Max([int64]$spaceReserveMin, [int64]($total * $spaceReserveShare))
             $neededBytes = $missing + $reserve
             $freeBytes = Get-FreeBytes $gameLibrary
-            $test = if (Test-Path -LiteralPath $spaceTestFile) { ' (TEST VALUE from space_test_free_gb.txt)' } else { '' }
-            $drive = [System.IO.Path]::GetPathRoot($gameLibrary).TrimEnd('\')
+            $test = if ($null -ne (Get-TestFreeGb $gameLibrary)) { ' (TEST VALUE from space_test_free_gb.txt)' } else { '' }
+            # Upper case like the drives list and the games' drive (report.ps1), so HA can compare them
+            $drive = Get-SteamDriveLetter $gameLibrary
             $neededGb = [math]::Round($neededBytes / 1GB, 1)
             $freeGb = [math]::Round($freeBytes / 1GB, 1)
             Write-Log ("Space appid={0}: game {1:N1} GB, missing {2:N1} GB + reserve {3:N1} GB = {4} GB, free on {5} {6} GB{7}." -f $appId, ($total / 1GB), ($missing / 1GB), ($reserve / 1GB), $neededGb, $drive, $freeGb, $test)

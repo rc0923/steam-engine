@@ -248,16 +248,60 @@ Then remove the integration under *Settings → Devices & services*.
 | Auto off | Idle time, quiet time, minimum time after waking, network limit |
 | Idle prompt | When to ask about a PC that was started by hand |
 | Reminder | Reminder while auto off is switched off |
-| Steam | Update check interval, stall limit, page to open, Steam Web API key and Steam ID |
+| Steam | Update check interval, stall limit, page to open, Steam Web API key and Steam ID, overflow drive |
 | Active hours | Whether automatic work is limited to a time of day, and from when until when (off by default; 08:00 to 20:00 preset) |
 
 **Notifications:** under *Pushes about* you choose the kinds: job started and progress, result of a
 job, new updates, new purchases, uninstalled, idle PC (shut down?) and automatic shut down, reminder
-that auto off is switched off, and problems (stalled or aborted job, agent silent or not reachable,
-PC not shut down). All are on by default. The answer to a button of a push (e.g. *Delete?* after
-*Not enough space*) always comes. Without the idle kind nobody is asked about a PC switched on by
+that auto off is switched off, and problems (not enough space, stalled or aborted job, agent silent
+or not reachable, PC not shut down). All are on by default. The answer to a button of a push (e.g.
+*Delete?* after *Not enough space*) always comes. Without the idle kind nobody is asked about a PC switched on by
 hand; one woken by Home Assistant still shuts down by itself. *No pushes* sends nothing; the
 [events](#events) stay for your own automations.
+
+**Not enough space:** the result push names each game that did not fit with its drive and the kind
+of disk, e.g. *F: (SSD)*, *G: (HDD, USB)*. The first of them also gets a push of its own, *Not
+enough space on F: (SSD)* (*No space for the update* for an installed game), with what it needs and
+what is free. It is a problem push, so it comes also when result pushes are not chosen. Its buttons:
+
+- **Free up space**, when removing one installed game on that drive frees enough (no combinations):
+  a push with up to three such games follows, the largest first, games played in the last 14 days
+  after them, games with an automatic update pending last; never the running game, nor one a job,
+  the queue or a running game holds. Tapping a game asks first and names what follows ("Then
+  Cyberpunk 2077 will be installed on F: (SSD)."); after *Yes, delete* the game is uninstalled, and
+  once that went well and the drive has enough space, the game that did not fit goes out again by
+  itself (a first install to the drive it was meant for, an update as it was). If the uninstall
+  fails or the space is still short, a short push says so. If no single game frees enough, the push
+  says so instead.
+- **Other drive**, only for a game that is not installed yet, when it fits on another drive of the
+  PC (its install size known, by the rule of the PC's space check; drives without a Steam library
+  count, the install creates one): a push with up to three such drives follows ("E: HDD", "G: SSD
+  USB"), tapping one installs the game there.
+- **View** when there is neither.
+
+What these buttons start goes out at once, as asked for by hand, also outside the active hours.
+They are kept in memory only: a button whose game is no longer known (installed or sent again
+meanwhile, or Home Assistant was restarted) only says so, and *Yes, delete* then deletes nothing.
+An automatic update without space is not tried again by itself for the same update (it is
+listed in the update push like any other) until room is made through the push.
+
+**Overflow drive** (*Steam* section of the settings, *None* by default, set per PC): a drive the PC
+reports (with its kind, free space and *new library* for a drive without a Steam library; the drive
+of the default library is marked *default library, no effect*; a drive stored before stays in the
+list while it is unplugged). It is only used for new purchases that are
+installed by themselves (*Install new purchases automatically*) or with the button *Install on
+<PC>* of the purchase push: when the PC reports no space for such a game on Steam's default drive,
+or that drive is not there, the game is sent once more, at once, to the overflow drive, if that is
+another drive, the PC reports it, and the game fits there (by the rule of the PC's space check; for
+an unplugged default drive with the install size if known, otherwise the PC decides). The result
+push of that job leaves the game out; the next one says "Cyberpunk 2077 is installed on E: (HDD),
+there was no space on F: (SSD) (overflow drive)." If that try fails or waits for a running game,
+the result says "Cyberpunk 2077 went to E: (HDD) (overflow drive) as there was no space on F:
+(SSD)." Several games of one job share the free space of the overflow drive. It is tried once:
+if there is no space on the
+overflow drive either, the push *Not enough space* follows as for any game, saying it was meant for
+the overflow drive. Games you install by hand (the card, the actions, the buttons of other pushes)
+and updates never go there.
 
 **Automatic updates quietly** (off by default): a job of only games with automatic updates pushes
 nothing while it runs, when it goes well or when it is aborted (it goes on by itself). A push comes
@@ -558,10 +602,17 @@ the game's sheet, which keeps the app ID of the game tapped in the same way.
   dialog keeps the game that was tapped, whatever the list does meanwhile. **Install** asks too,
   with the install size when it is known ("About 2.7 GB will be installed on the PC.", asked from
   the integration when the dialog or the game's sheet opens), otherwise with the hint that a first
-  install can be many GB. The card does not compare it with the free space yet. With two or more drives to pick from the install dialog
-  offers the drive, each with its free space and a star after Steam's default, which is picked at
-  first: the drives with a Steam library, then the drives without one with the hint *new Steam
-  library* (the install creates it there, see above), a USB drive with a *USB* badge; the drive picked is always sent with the install, also the default. *Update*, *Install all*, *Start* and the auto-update switch do
+  install can be many GB. With two or more drives to pick from the install dialog
+  offers the drive, each with its kind (*SSD*/*HDD*), its free space and a star after Steam's
+  default: the drives with a Steam library, then the drives without one with the hint *new Steam
+  library* (the install creates it there, see above), a USB drive with a *USB* badge. With a known
+  size each drive also says whether the game fits ("fits", "does not fit (31 GB missing)", by the
+  rule of the PC's space check: size plus 10 %, at least 5 GB). Steam's default is picked at first
+  if the game fits there, otherwise the first drive it fits on (libraries first, an SSD before an
+  HDD) with the hint "F: is too full, E: preselected."; if it fits nowhere the default stays. A
+  warning shows when the game probably does not fit on the drive picked, also with a single drive;
+  installing stays possible, the PC makes the final check. The drive picked is always sent with
+  the install, also the default. *Update*, *Install all*, *Start* and the auto-update switch do
   not ask.
 - The card says what happened, with the game's name: started or queued, rejected with the reason
   (e.g. a game is running, the agent cannot be reached, already in the job or the queue), and done

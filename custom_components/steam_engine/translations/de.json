@@ -79,14 +79,16 @@
               "stalled_minutes": "Download hängt nach",
               "link": "Link beim Antippen",
               "api_key": "Steam-Web-API-Schlüssel",
-              "steam_id": "Steam-ID"
+              "steam_id": "Steam-ID",
+              "overflow_drive": "Overflow-Platte"
             },
             "data_description": {
               "check_every_hours": "Vergleicht die installierten Spiele mit dem öffentlichen Stand bei Steam (der PC bleibt aus). Zusätzlich nach jedem Steam-Download.",
               "stalled_minutes": "Push, wenn ein laufender Steam-Auftrag so lange keinen Fortschritt zeigt (geprüft alle 10 min, höchstens alle 30 min).",
               "link": "Dashboard-Pfad, der beim Antippen einer Steam-Push geöffnet wird.",
               "api_key": "Schlüssel von steamcommunity.com/dev/apikey. Damit werden die gekauften Spiele abgefragt (nicht installiert, Neukäufe).",
-              "steam_id": "SteamID64 (17 Ziffern, beginnt mit 7656), die Adresse deines Steam-Profils oder der Name aus deiner benutzerdefinierten Profil-URL (steamcommunity.com/id/deinname). Gespeichert wird die SteamID64."
+              "steam_id": "SteamID64 (17 Ziffern, beginnt mit 7656), die Adresse deines Steam-Profils oder der Name aus deiner benutzerdefinierten Profil-URL (steamcommunity.com/id/deinname). Gespeichert wird die SteamID64.",
+              "overflow_drive": "Nur für neue Käufe, die sich selbst installieren oder über den Knopf der Kauf-Push-Nachricht: Hat die Standard-Bibliothek von Steam (der Stern in den Speicher-Einstellungen) keinen Platz für das Spiel oder ist ihr Laufwerk nicht da, wird das Spiel einmalig hier installiert, wenn es passt. Die Ergebnis-Push-Nachricht sagt das. Ein Laufwerk ohne Steam-Bibliothek bekommt eine. Spiele, die du von Hand installierst, kommen nie hierher. Das Laufwerk der Standard-Bibliothek selbst bewirkt nichts."
             }
           },
           "active_hours": {
@@ -189,14 +191,16 @@
               "stalled_minutes": "Download hängt nach",
               "link": "Link beim Antippen",
               "api_key": "Steam-Web-API-Schlüssel",
-              "steam_id": "Steam-ID"
+              "steam_id": "Steam-ID",
+              "overflow_drive": "Overflow-Platte"
             },
             "data_description": {
               "check_every_hours": "Vergleicht die installierten Spiele mit dem öffentlichen Stand bei Steam (der PC bleibt aus). Zusätzlich nach jedem Steam-Download.",
               "stalled_minutes": "Push, wenn ein laufender Steam-Auftrag so lange keinen Fortschritt zeigt (geprüft alle 10 min, höchstens alle 30 min).",
               "link": "Dashboard-Pfad, der beim Antippen einer Steam-Push geöffnet wird.",
               "api_key": "Schlüssel von steamcommunity.com/dev/apikey. Damit werden die gekauften Spiele abgefragt (nicht installiert, Neukäufe).",
-              "steam_id": "SteamID64 (17 Ziffern, beginnt mit 7656), die Adresse deines Steam-Profils oder der Name aus deiner benutzerdefinierten Profil-URL (steamcommunity.com/id/deinname). Gespeichert wird die SteamID64."
+              "steam_id": "SteamID64 (17 Ziffern, beginnt mit 7656), die Adresse deines Steam-Profils oder der Name aus deiner benutzerdefinierten Profil-URL (steamcommunity.com/id/deinname). Gespeichert wird die SteamID64.",
+              "overflow_drive": "Nur für neue Käufe, die sich selbst installieren oder über den Knopf der Kauf-Push-Nachricht: Hat die Standard-Bibliothek von Steam (der Stern in den Speicher-Einstellungen) keinen Platz für das Spiel oder ist ihr Laufwerk nicht da, wird das Spiel einmalig hier installiert, wenn es passt. Die Ergebnis-Push-Nachricht sagt das. Ein Laufwerk ohne Steam-Bibliothek bekommt eine. Spiele, die du von Hand installierst, kommen nie hierher. Das Laufwerk der Standard-Bibliothek selbst bewirkt nichts."
             }
           },
           "active_hours": {
@@ -316,14 +320,16 @@
               "stalled_minutes": "Download hängt nach",
               "link": "Link beim Antippen",
               "api_key": "Steam-Web-API-Schlüssel",
-              "steam_id": "Steam-ID"
+              "steam_id": "Steam-ID",
+              "overflow_drive": "Overflow-Platte"
             },
             "data_description": {
               "check_every_hours": "Vergleicht die installierten Spiele mit dem öffentlichen Stand bei Steam (der PC bleibt aus). Zusätzlich nach jedem Steam-Download.",
               "stalled_minutes": "Push, wenn ein laufender Steam-Auftrag so lange keinen Fortschritt zeigt (geprüft alle 10 min, höchstens alle 30 min).",
               "link": "Dashboard-Pfad, der beim Antippen einer Steam-Push geöffnet wird.",
               "api_key": "Schlüssel von steamcommunity.com/dev/apikey. Damit werden die gekauften Spiele abgefragt (nicht installiert, Neukäufe).",
-              "steam_id": "SteamID64 (17 Ziffern, beginnt mit 7656), die Adresse deines Steam-Profils oder der Name aus deiner benutzerdefinierten Profil-URL (steamcommunity.com/id/deinname). Gespeichert wird die SteamID64."
+              "steam_id": "SteamID64 (17 Ziffern, beginnt mit 7656), die Adresse deines Steam-Profils oder der Name aus deiner benutzerdefinierten Profil-URL (steamcommunity.com/id/deinname). Gespeichert wird die SteamID64.",
+              "overflow_drive": "Nur für neue Käufe, die sich selbst installieren oder über den Knopf der Kauf-Push-Nachricht: Hat die Standard-Bibliothek von Steam (der Stern in den Speicher-Einstellungen) keinen Platz für das Spiel oder ist ihr Laufwerk nicht da, wird das Spiel einmalig hier installiert, wenn es passt. Die Ergebnis-Push-Nachricht sagt das. Ein Laufwerk ohne Steam-Bibliothek bekommt eine. Spiele, die du von Hand installierst, kommen nie hierher. Das Laufwerk der Standard-Bibliothek selbst bewirkt nichts."
             }
           },
           "active_hours": {
@@ -619,7 +625,12 @@
         "uninstall": "Deinstalliert",
         "idle": "PC im Leerlauf (herunterfahren?) und automatisches Herunterfahren",
         "reminder": "Erinnerung: Auto-Aus ausgeschaltet",
-        "problems": "Probleme (Auftrag hängt oder abgebrochen, Agent still oder nicht erreichbar, PC nicht heruntergefahren)"
+        "problems": "Probleme (kein Platz, Auftrag hängt oder abgebrochen, Agent still oder nicht erreichbar, PC nicht heruntergefahren)"
+      }
+    },
+    "overflow_drive": {
+      "options": {
+        "none": "Keine"
       }
     }
   }

@@ -8,8 +8,9 @@ by push, steam_notify.py), auto_update (games whose updates start without asking
 (automatic jobs per game and public state), auto_added (games of the queue or of after_game that
 automatic work put there, see below), auto_added_new (those of them that are new purchases) and
 auto_quiet (games the automatic updates handed out and nobody asked for by hand since: with the
-option "automatic updates quiet" their jobs push only on a failure, steam_notify.py) and targets
-(the drive a game asked for by hand is installed to, see below).
+option "automatic updates quiet" their jobs push only on a failure, steam_notify.py), targets
+(the drive a game asked for by hand is installed to, see below) and purchased (new purchases that
+may go to the overflow drive, see below).
 
 A job ends with done or done_with_errors, whose result lists name its games, or with aborted. The
 job list keeps every game handed to the PC until an end names it; what is open goes out again (with
@@ -39,12 +40,28 @@ resend, a restart of HA and a wait for a running game; once it leaves all three,
 (_set_list). Without a drive (automatic work, the buttons, the pushes) a stored target is never
 changed and a game without one goes to Steam's default library. A new drive replaces the stored one
 until the PC accepted the game (in the job list while a job runs); after that it stays.
+
+Overflow drive (option overflow_drive): a new purchase installed by itself (automatic, purchase) or
+by the button "Install on <PC>" of the purchase push is marked in purchased while it is in the job
+list, the queue or after_game (asked for by hand otherwise, the mark goes). When its job ends with
+the game without space on the default drive (no_space) or with that drive not there
+(drive_unavailable), and the game has no target, it is sent once more with the overflow drive as
+its target, at once: if that is another drive than the one that was full, the PC reports it in
+drives, and it has room for the game by the rule of the install job (needed_gb of the no_space
+entry; for drive_unavailable the size game_size.py knows, unknown: the PC decides; several games
+of one end share its free space). The target set for that try is the loop guard: a game with a
+target never goes to the overflow drive. The plan is made when the end comes (overflow_now, read
+by the result push, which leaves these games out), the games sent there are remembered in memory
+until their next end that is not 'a game was running' (overflowed: the result push says where they
+went and why, whatever the result). If the overflow drive has no room either, the push "not enough
+space" follows as for any game.
 """
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Iterable
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 import json
 import logging
@@ -61,6 +78,7 @@ from .active_hours import ActiveHours
 from .agent_entities import AgentEntities, async_send_agent_command, library_games
 from .const import (
     CONF_LAUNCH_UNLOCKED,
+    CONF_OVERFLOW_DRIVE,
     CONF_STEAM_LINK,
     LAUNCH_PENDING_VALID,
     PUSH_PROBLEMS,
@@ -70,10 +88,12 @@ from .const import (
     STORAGE_VERSION,
     UNINSTALL_GUARD,
 )
+from .game_size import known_game_bytes
 from .parts import Part, start_task, wait_until
 from .pc_power import PcPower
 from .pc import UNNAMED, PcNames
 from .push import TAG_LAUNCH, TAG_PROGRESS, TAG_UNINSTALL, send_push
+from .space import drive_letter, drives_of, find_drive, needed_gb
 from .steam_progress import SteamProgress
 from .steam_updates import EVENT_CHECK_DONE, SteamUpdates
 from .texts import Texts
@@ -98,8 +118,31 @@ AUTO_ADDED = "auto_added"  # games of QUEUE or WAITING added by automatic work (
 AUTO_NEW = "auto_added_new"  # of AUTO_ADDED: new purchases (the others are updates)
 AUTO_QUIET = "auto_quiet"  # games of the automatic updates not asked for by hand since
 TARGETS_KEY = "targets"  # {appid: drive letter} of games in JOB, QUEUE or WAITING
+PURCHASED = "purchased"  # new purchases of JOB, QUEUE or WAITING that may go to the overflow drive
 OPEN_LISTS = (JOB, QUEUE, WAITING)  # a game in one of them keeps its target
 SORTED_LISTS = (REPORTED, AUTO_UPDATE)  # the others keep the order of the requests
+
+
+@dataclass(frozen=True)
+class Overflow:
+    """A new purchase sent (again) to the overflow drive."""
+
+    drive: str  # the overflow drive, a lower-case letter
+    full: str  # the drive it found full or not there ("F:"), "" when not known
+    reason: str  # no_space or drive_unavailable
+
+    def text_key(self, base: str) -> str:
+        """The text for this case: <base>[_default]_no_space or ..._unavailable (_default when the
+        drive that was full or not there is not known)."""
+        case = "unavailable" if self.reason == "drive_unavailable" else "no_space"
+        return f"{base}_{case}" if self.full else f"{base}_default_{case}"
+
+
+def _num(value: Any) -> float | None:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def parse_appids(value: Any) -> list[str]:
@@ -136,6 +179,8 @@ class SteamJobs(Part):
         self.link: str = options[SECTION_STEAM][CONF_STEAM_LINK]
         # Start a game on a switched-off PC without the lock at logon (see async_launch)
         self.launch_unlocked = bool(options[SECTION_PC][CONF_LAUNCH_UNLOCKED])
+        overflow = str(options[SECTION_STEAM].get(CONF_OVERFLOW_DRIVE) or "")
+        self.overflow_drive = overflow if protocol.valid_drive(overflow) else ""
         self._note_timer: CALLBACK_TYPE | None = None
         self._note_until: datetime | None = None  # end of a note that may still be on the broker
         self._lock = asyncio.Lock()  # one job hand-over at a time; later calls wait their turn
@@ -151,11 +196,18 @@ class SteamJobs(Part):
             AUTO_ADDED: [],
             AUTO_NEW: [],
             AUTO_QUIET: [],
+            PURCHASED: [],
         }
         self._auto_tries: dict[str, tuple[str, int]] = {}
         self._targets: dict[str, str] = {}
         self._draining = False  # _install_waiting runs
         self._uninstall_sent: dict[str, datetime] = {}
+        # The reason code of each game of the running job that failed (live error states)
+        self._fail_codes: dict[str, str] = {}
+        # The games of the end just seen that go to the overflow drive (set before the pushes of
+        # that end read it), and those sent there until their next end (in memory only)
+        self.overflow_now: dict[str, Overflow] = {}
+        self.overflowed: dict[str, Overflow] = {}
 
     # --- lifecycle -------------------------------------------------------------------------
 
@@ -178,6 +230,7 @@ class SteamJobs(Part):
                 for appid, drive in targets.items()
                 if str(appid) in present and protocol.valid_drive(drive)
             }
+        self._lists[PURCHASED] = [i for i in self._lists[PURCHASED] if i in self._open_ids()]
 
     @callback
     def async_start(self) -> None:
@@ -240,6 +293,11 @@ class SteamJobs(Part):
     def targets(self) -> dict[str, str]:
         """The drive letter per game asked for with one (only games of the job, queue or after_game)."""
         return dict(self._targets)
+
+    @property
+    def purchased(self) -> list[str]:
+        """New purchases of the job, the queue or after_game that may go to the overflow drive."""
+        return list(self._lists[PURCHASED])
 
     @property
     def auto_quiet(self) -> set[str]:
@@ -327,9 +385,11 @@ class SteamJobs(Part):
             marked = set(self._lists[AUTO_ADDED])
             self._lists[AUTO_NEW] = [i for i in self._lists[AUTO_NEW] if i in marked]
         if key in OPEN_LISTS:
-            # Targets only for games still open: a game moving between lists joins the new one first
+            # Targets and purchase marks only for games still open: a game moving between lists joins
+            # the new one first
             present = self._open_ids()
             self._targets = {i: d for i, d in self._targets.items() if i in present}
+            self._lists[PURCHASED] = [i for i in self._lists[PURCHASED] if i in present]
         return True
 
     async def async_set_reported(self, items: Iterable[str]) -> None:
@@ -386,21 +446,71 @@ class SteamJobs(Part):
     @callback
     def _on_job_state(self, _old: State | None, new: State, live: bool) -> None:
         """A change of the job state (steam_progress.py, before it evaluates busy again)."""
+        if live and new.state == protocol.STARTED:
+            self._fail_codes = {}
+        elif live and new.state == protocol.ERROR and new.attributes.get("appid") is not None:
+            self._fail_codes[str(new.attributes["appid"])] = str(new.attributes.get("reason_code") or "")
         if protocol.job_active(new.state, new.attributes):
             if live:
                 self._cancel_queue_timer()  # a job runs; its end moves the queue
             return
         if new.state not in protocol.ENDED:
             return
+        # Before the pushes of this end (steam_notify.py starts after this part): they leave out
+        # the games that go to the overflow drive
+        overflow = self._overflow_plan(new.attributes) if live and new.state in protocol.FINISHED else {}
+        self.overflow_now = overflow
         # Something may follow: Steam stays busy from now until the queue moved on
-        if self._has_open() or (live and new.attributes.get("game_running")):
+        if self._has_open() or overflow or (live and new.attributes.get("game_running")):
             self._schedule_queue()
         # Not eager: the pushes of this change see the lists as they were
         start_task(
-            self.hass, self._entry, self._job_ended(new.state, dict(new.attributes), live), "job end", eager=False
+            self.hass,
+            self._entry,
+            self._job_ended(new.state, dict(new.attributes), live, overflow),
+            "job end",
+            eager=False,
         )
 
-    async def _job_ended(self, state: str, attrs: dict[str, Any], live: bool) -> None:
+    def _overflow_plan(self, attrs: dict[str, Any]) -> dict[str, Overflow]:
+        """The new purchases of this end that go to the overflow drive (see the module text)."""
+        letter = self.overflow_drive
+        marked = set(self._lists[PURCHASED])
+        if not letter or not marked:
+            return {}
+        drives = drives_of(self.hass, self.names)
+        entry = find_drive(drives, letter)
+        free = _num(entry.get("free_gb")) if entry is not None else None
+        if free is None:
+            return {}  # not there now, or its free space is not known
+        star = next((d["drive"] for d in drives if d.get("default")), "")
+        found: list[tuple[str, str, str, float | None]] = []  # appid, full drive, reason, needed GB
+        for item in attrs.get("no_space") or []:
+            if isinstance(item, dict):
+                full = drive_letter(item.get("drive"))
+                found.append((str(item.get("appid")), full, "no_space", _num(item.get("needed_gb"))))
+        for appid in parse_appids(attrs.get("failed") or []):
+            if self._fail_codes.get(appid) == "drive_unavailable":
+                size = known_game_bytes(self.hass, appid)
+                found.append((appid, star, "drive_unavailable", needed_gb(size) if size else None))
+        plan: dict[str, Overflow] = {}
+        remaining = free  # less what the games planned before need (each with its own reserve)
+        for appid, full, reason, needed in found:
+            if appid not in marked or appid in self._targets or appid in plan:
+                continue  # not a new purchase of automatic work or its button, or tried with a target
+            if drive_letter(letter) in (full, star):
+                continue  # the overflow drive is the one that was full, or the default drive
+            if needed is not None:
+                if remaining < needed:
+                    _LOGGER.info("No space for %s on the overflow drive %s either", appid, letter)
+                    continue
+                remaining -= needed
+            plan[appid] = Overflow(letter, full, reason)
+        return plan
+
+    async def _job_ended(
+        self, state: str, attrs: dict[str, Any], live: bool, overflow: dict[str, Overflow] | None = None
+    ) -> None:
         job = self._list(JOB)
         if state == protocol.ABORTED:
             # Interrupted (PC off, script stopped): its games stay and go out again with the queue.
@@ -414,12 +524,27 @@ class SteamJobs(Part):
         # between). Games not started because a game ran go to after_game or the queue first, so
         # they keep their targets when they leave the job list.
         changed = self._wait_or_queue(parse_appids(attrs.get("game_running") or [])) if live else False
+        if live and state != protocol.ABORTED:
+            changed = self._give_up_without_space(attrs) or changed
         if self._put(JOB, remaining) or changed:
             await self._save()
             self._notify_listeners()
         # Quiet only while the game is still open (a second try marks it again)
         present = set(self._lists[JOB]) | set(self._lists[QUEUE]) | set(self._lists[WAITING])
         await self._set_list(AUTO_QUIET, [i for i in self._lists[AUTO_QUIET] if i in present])
+        # An end of their try on the overflow drive: told by this end's pushes already. Not started
+        # because a game ran is no end yet: its later result still tells why it went there.
+        waiting = set(parse_appids(attrs.get("game_running") or []))
+        for appid in protocol.result_appids(attrs) if state != protocol.ABORTED else ():
+            if appid not in waiting:
+                self.overflowed.pop(appid, None)
+        if overflow:
+            # Sent again at once, as the job that just ended ran (with what else is open; the queue
+            # timer set at the end keeps Steam busy until then)
+            _LOGGER.info("To the overflow drive %s: %s", self.overflow_drive, list(overflow))
+            self.overflowed.update(overflow)
+            await self.async_install(list(overflow), drive=self.overflow_drive)
+            return
         if self._has_open():
             self._schedule_queue()
         else:
@@ -473,13 +598,18 @@ class SteamJobs(Part):
         self._draining = True
         try:
             auto = set(self._lists[AUTO_ADDED])
+            purchased = set(self._lists[PURCHASED])
             _LOGGER.info("Game closed, installing what waited for it: %s", appids)
-            by_hand = [i for i in appids if i not in auto]
-            if by_hand:
-                await self.async_install(by_hand)
-            automatic = [i for i in appids if i in auto]
-            if automatic:
-                await self.async_install(automatic, automatic=True)
+            # By hand (a new purchase by the button of the purchase push keeps its mark), then
+            # automatic work
+            groups: list[tuple[list[str], dict[str, bool]]] = [
+                ([i for i in appids if i not in auto and i not in purchased], {}),
+                ([i for i in appids if i not in auto and i in purchased], {"purchase": True}),
+                ([i for i in appids if i in auto], {"automatic": True}),
+            ]
+            for group, flags in groups:
+                if group:
+                    await self.async_install(group, **flags)
         finally:
             self._draining = False
         if set(self._lists[WAITING]) - set(appids):
@@ -562,7 +692,9 @@ class SteamJobs(Part):
         that is queued already is not added again. automatic: work the integration starts by
         itself (automatic updates, new purchases with purchase); outside the active hours it waits in
         the queue for them. Games asked for by hand go out at once, also those automatic work queued
-        before. drive: the letter of the drive for a first install (see the module text); None
+        before. purchase: new purchases, by automatic work or by the button of the purchase push;
+        they may go to the overflow drive (see the module text), games asked for by hand otherwise
+        may not. drive: the letter of the drive for a first install (see the module text); None
         keeps what is stored."""
         appids = list(dict.fromkeys(appids))
         if not appids:
@@ -571,6 +703,11 @@ class SteamJobs(Part):
             if not automatic:
                 await self._unmark(appids)
                 await self._set_list(AUTO_QUIET, [i for i in self._lists[AUTO_QUIET] if i not in appids])
+            # Before the games join a list, like the targets (_put keeps the marks of open games)
+            if purchase:
+                await self._set_list(PURCHASED, self._lists[PURCHASED] + appids)
+            elif not automatic:
+                await self._set_list(PURCHASED, [i for i in self._lists[PURCHASED] if i not in appids])
             retargeted = await self._set_targets(appids, drive)
             if automatic and not self.hours.is_open():
                 open_ids = set(self._list(JOB)) | set(self._list(QUEUE))
@@ -729,12 +866,37 @@ class SteamJobs(Part):
             if tries > AUTO_TRIES and state == self.updates.fingerprints.get(appid, "")
         }
 
+    def _give_up_without_space(self, attrs: dict[str, Any]) -> bool:
+        """Games with automatic updates the PC had no space for: no further automatic try for
+        their public state (another try would not find more space, only push again), until the
+        user makes room through the push (async_retry_auto) or a new public state comes. True
+        when that changed something (the caller saves)."""
+        auto = set(self._lists[AUTO_UPDATE])
+        changed = False
+        for item in attrs.get("no_space") or []:
+            appid = str(item.get("appid")) if isinstance(item, dict) else ""
+            if appid not in auto:
+                continue
+            given_up = (self.updates.fingerprints.get(appid, ""), AUTO_TRIES + 1)
+            if self._auto_tries.get(appid) != given_up:
+                _LOGGER.info("Auto update of %s stops: not enough space on the PC", appid)
+                self._auto_tries[appid] = given_up
+                changed = True
+        return changed
+
+    async def async_retry_auto(self, appid: str) -> None:
+        """Room was made for a game whose automatic update found no space: the automatic updates
+        may try it again."""
+        if self._auto_tries.pop(str(appid), None) is not None:
+            await self._save()
+
     async def async_auto_update(self) -> list[str]:
         """After an update check: start the updates of games with automatic updates. Not for games
         a job has or that wait already; the game being played waits until it is closed. At most
         AUTO_TRIES jobs per public state of a game: if Steam reports a game as fine while the check
         still sees it outdated (e.g. a beta branch), it is not sent again and again; a new public
-        build or manifest allows new tries. Returns the app IDs handed to a job."""
+        build or manifest allows new tries. A game the PC had no space for counts as tried out at
+        once (_give_up_without_space). Returns the app IDs handed to a job."""
         outdated = [str(g.get("appid")) for g in self.updates.outdated]
         auto = set(self._lists[AUTO_UPDATE])
         open_ids = set(self._list(JOB)) | set(self._list(QUEUE)) | set(self._list(WAITING))

@@ -153,6 +153,12 @@ class GameSizes:
             return size_answer(appid, None)
         return None
 
+    def known_bytes(self, appid: str) -> int | None:
+        """The install size of one game in bytes if a fresh answer is kept (nothing is fetched), as
+        async_get would give it (whole MB); None when unknown or not asked for yet."""
+        size_mb = (self._cached(str(appid)) or {}).get("size_mb")
+        return size_mb * MB if isinstance(size_mb, int) and size_mb > 0 else None
+
     async def async_get(self, appid: str) -> dict[str, Any]:
         """The size of one game (size_answer); never raises for a missing answer."""
         cached = self._cached(appid)
@@ -235,6 +241,12 @@ async def async_game_sizes(hass: HomeAssistant) -> GameSizes:
     hass.data[DATA_KEY] = sizes
     loading.set_result(sizes)
     return sizes
+
+
+def known_game_bytes(hass: HomeAssistant, appid: str) -> int | None:
+    """GameSizes.known_bytes without loading the cache: None while it is not loaded."""
+    sizes = hass.data.get(DATA_KEY)
+    return sizes.known_bytes(appid) if isinstance(sizes, GameSizes) else None
 
 
 async def async_remove_store(hass: HomeAssistant) -> None:

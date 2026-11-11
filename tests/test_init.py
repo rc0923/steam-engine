@@ -349,6 +349,9 @@ async def test_one_steam_account_on_two_pcs(hass: HomeAssistant, aioclient_mock:
         await hass.async_block_till_done()
     installs = [c.data for c in publishes if str(c.data.get("payload", "")).startswith("install:")]
     assert installs == [{"topic": "steam/pc/kinderpc/agent/command", "payload": "install:50,"}]
+    # A new purchase: it may go to the Kinder-PC's overflow drive (steam_jobs.py)
+    assert kids.runtime_data.jobs.purchased == ["50"]
+    assert first.runtime_data.jobs.purchased == []
 
     for item in (kids, first):
         assert await hass.config_entries.async_unload(item.entry_id)

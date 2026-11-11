@@ -103,7 +103,7 @@ PUSH_PURCHASES = "purchases"  # new purchases
 PUSH_UNINSTALL = "uninstall"  # result of an uninstall
 PUSH_IDLE = "idle"  # idle PC: shut it down?, and the automatic shut down
 PUSH_REMINDER = "reminder"  # auto off has been switched off for long
-PUSH_PROBLEMS = "problems"  # stalled or aborted job, silent or unreachable agent, shut down refused
+PUSH_PROBLEMS = "problems"  # not enough space, stalled or aborted job, silent or unreachable agent, shut down refused
 PUSH_KINDS = (
     PUSH_PROGRESS,
     PUSH_RESULT,
@@ -144,6 +144,10 @@ CONF_STEAM_LINK = "link"
 CONF_STALLED_MINUTES = "stalled_minutes"
 CONF_API_KEY = "api_key"
 CONF_STEAM_ID = "steam_id"
+# Overflow drive (steam_jobs.py): a lower-case drive letter ("e"), "" for none. A new purchase
+# installed by itself (or by the button of the purchase push) that finds no space on the default
+# drive, or finds it not there, goes there once instead. NOTIFY_NONE stands for "" in the form.
+CONF_OVERFLOW_DRIVE = "overflow_drive"
 
 # Active hours (active_hours.py): automatic work starts only inside this window of the day.
 # Times as HH:MM:SS (what the time selector stores); start == end means all day.
@@ -185,6 +189,7 @@ DEFAULT_OPTIONS: dict[str, dict] = {
         CONF_STALLED_MINUTES: 20,
         CONF_API_KEY: "",
         CONF_STEAM_ID: "",
+        CONF_OVERFLOW_DRIVE: "",
     },
     SECTION_ACTIVE_HOURS: {
         CONF_ACTIVE_ENABLED: False,

@@ -55,6 +55,11 @@
 - Each game of the library report (`steam/library`, attribute `games` of
   `sensor.steam_pc_library`) has the field `drive`: the drive letter of its library in upper case
   (`F:`), `null` when unknown (see PROTOCOL.md).
+- `no_space` of an install job names the drive in upper case (`F:`), the same form as `drives` and
+  the games' `drive`.
+- Test switch `space_test_free_gb.txt` next to `install.ps1`: besides a plain number for every drive
+  it takes one value per drive, one per line (`F:=20`); a plain number then applies to the drives not
+  named (see PROTOCOL.md).
 
 ### Changes (integration)
 
@@ -101,6 +106,71 @@
   each with its size, the largest first (one drive at a time, a tap again closes it; a library
   without games says so). Drives without a library are not buttons. From an older PC without
   `drive` per game the card shows neither the drive nor the lists.
+- Dashboard card, install dialog: each drive shows its kind (*SSD*, *HDD*, nothing when unknown)
+  after its letter and, when the install size is known, whether the game fits there: "1,179 GB free
+  · fits" or "42 GB free · does not fit (31 GB missing)". The rule is the one of the install job's
+  space check (`install.ps1`): the size plus a reserve of 10 %, at least 5 GB, against the free
+  space. When the game does not fit on Steam's default drive, the first drive it fits on is picked
+  (drives with a Steam library before those without, an SSD before an HDD), with the hint "F: is too
+  full, E: preselected."; when it fits nowhere the default stays picked. A warning says when the
+  game probably does not fit on the drive picked ("Probably not enough space on F: (31 GB missing:
+  needs 73 GB, 42 GB free)."), also with a single drive that offers no choice; installing stays possible, the PC
+  makes the final check. Without a known size the dialog shows no fit and no warning.
+- Not enough space: a push of its own for the first game that did not fit (tag
+  `steam_engine_no_space`, icon `mdi:harddisk-remove`, kind *problems*, so it comes also when result
+  pushes are not chosen; the others are named in its text), titled "Not enough space on F: (SSD)" or,
+  for an installed game, "No space for the update on F: (SSD)". The result push still names every
+  game without space, but has no deletion buttons any more. Buttons of the new push (at most three):
+  - *Free up space* when removing one installed game on the full drive frees enough (what lacks is
+    `needed_gb` minus `free_gb` of the PC, the reserve included; no combinations): a push with up to
+    three such games follows, the largest first, games played in the last 14 days after them, games
+    with an automatic update pending last; never the running game, an unavailable game, a game
+    without space, nor a game the job, the queue or after_game holds. A game's button asks first and
+    names the game that waits ("Then Cyberpunk 2077 will be installed on F: (SSD)." / "... will be
+    updated."). After *Yes, delete* and a successful uninstall with enough free space (`free_gb` of
+    the uninstall result) the game is sent again by itself, a first install to the drive it was meant
+    for; a failed uninstall or space still short gives a short push instead. Kept in memory only.
+  - *Other drive*, only for a first install, when the game fits on another drive of the PC (install
+    size from `game_size.py`, free space from `drives`, the rule of the install job; drives without a
+    library count): a push with up to three drives follows ("E: HDD", "G: SSD USB"), a tap installs
+    the game on that drive.
+  - *View* when there is neither. If no single game frees enough, the push says so.
+  Everything these buttons start goes out at once, as by hand (also outside the active hours). A
+  button whose game is no longer known (installed or sent again meanwhile, or Home Assistant was
+  restarted) only says so; *Yes, delete* then deletes nothing.
+- Push actions are dispatched by their prefix: `STEAM_ENGINE_ROOM_<appid>`,
+  `STEAM_ENGINE_OTHER_<appid>`, `STEAM_ENGINE_DRIVE_<appid>_<letter>`,
+  `STEAM_ENGINE_UNINSTALL_ASK|YES_<appid>[_<waiting appid>]` and `STEAM_ENGINE_UNINSTALL_NO_0[_<waiting
+  appid>]`, each with `@<id>` for a named PC.
+- An automatic update the PC had no space for is not tried a second time automatically for the same
+  public state (it would only push again); it is listed in the update push like other updates. Making
+  room through the push sends it again and lets the automatic updates try it again.
+- Drives in the pushes are named with the kind of disk from `drives`: `F: (SSD)`, `G: (HDD, USB)`,
+  `G: (USB)` when the media is unknown, the letter alone when nothing is known.
+- New module `space.py`: the drives of a PC (attribute `drives` of its `library_free` sensor, looked
+  up like the card does), drive labels, the fit rule of the install job's space check (size plus
+  max(5 GB, 10 % of the size)) and the deletion candidates; new module `no_space.py`: the push "not
+  enough space" and its buttons.
+- Overflow drive: a new option in the *Steam* section of the settings (`overflow_drive`, a lower-case
+  drive letter, empty for none; per PC, not taken over when a further PC is set up). The list offers
+  the drives of the PC's `drives` with their kind and free space ("E: · HDD · 812 GB free", "· new
+  library", the default library's drive "· default library, no effect"), plus the stored drive while
+  it is not reported. Only for new purchases installed by
+  themselves or with the button *Install on <PC>* of the purchase push (marked in the new list
+  `purchased` of the store while they are in the job, the queue or after_game; asked for by hand
+  otherwise, the mark goes): when their job ends with `no_space` on the default drive or with
+  `drive_unavailable` (the default drive unplugged), the game is sent once more at once with the
+  overflow drive as its target, if that is another drive, it is in `drives` and the game fits there
+  (`needed_gb` of the PC's entry; for `drive_unavailable` the known install size, unknown: the PC
+  decides; several games of one end share its free space). The target is the loop guard: a game
+  with a target never goes to the overflow drive.
+  The result push of that end leaves the game out (no "not enough space", no push of its own); the
+  result of the next try says "X is installed on E: (HDD), there was no space on F: (SSD) (overflow
+  drive)." (or "... F: was not available ..."); a try there that fails, is skipped or waits for a
+  running game says "X went to E: (HDD) (overflow drive) as there was no space on F: (SSD)." (kept
+  until an end other than game_running). No space there either: the push "not enough space"
+  as for any game, with a line that it was meant for the overflow drive. The button of the purchase
+  push now installs as a purchase (`async_install(..., purchase=True)`).
 
 ## 0.8.0 – 2026-11-10
 

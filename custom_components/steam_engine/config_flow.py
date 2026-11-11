@@ -41,6 +41,7 @@ from .const import (
     CONF_MIN_AFTER_WAKE_MINUTES,
     CONF_NETWORK_LIMIT_KBS,
     CONF_NOTIFY_SERVICE,
+    CONF_OVERFLOW_DRIVE,
     CONF_PROMPT_AFTER_MINUTES,
     CONF_PUSH_KINDS,
     CONF_QUIET_AUTO_UPDATES,
@@ -66,8 +67,11 @@ from .const import (
     WAKE_ACTIONS,
     merged_options,
 )
-from .pc import CONF_PC_NAME, UNNAMED_PC, UNNAMED_UNIQUE_ID, entry_pc_names, matches, pc_id_of, pc_names
+from . import protocol
+from .pc import CONF_PC_NAME, UNNAMED, UNNAMED_PC, UNNAMED_UNIQUE_ID, PcNames, entry_pc_names, matches, pc_id_of, pc_names
+from .space import drive_letter, drives_of, kinds_of
 from .steam_account import async_check_account
+from .texts import Texts
 
 
 def _number(minimum: int, maximum: int, unit: str) -> NumberSelector:
@@ -86,6 +90,30 @@ def _notify_services(hass: HomeAssistant, current: str) -> list[str]:
     return [NOTIFY_NONE, *services]
 
 
+def _overflow_drives(hass: HomeAssistant, names: PcNames, current: str) -> list[dict[str, str]]:
+    """"None" and the drives the PC reports, with what is known of them ("E: · HDD · 812 GB free",
+    "G: · SSD · USB · 230 GB free · new library", the default library's drive marked as without
+    effect), and the stored drive also when it is not
+    reported now. Values: lower-case letters as stored (NOTIFY_NONE for none, its label is
+    translated)."""
+    tx = Texts(hass)
+    found = [{"value": NOTIFY_NONE, "label": NOTIFY_NONE}]
+    for drive in drives_of(hass, names):
+        parts = [drive["drive"], *kinds_of(drive)]
+        try:
+            parts.append(tx("drive_option_free", free=int(float(drive.get("free_gb")))))
+        except (TypeError, ValueError):
+            pass  # free space not known
+        if not drive.get("library"):
+            parts.append(tx("drive_option_new"))
+        if drive.get("default"):
+            parts.append(tx("drive_option_default"))  # steam_jobs.py never falls back to the star
+        found.append({"value": drive["drive"][0].lower(), "label": " · ".join(parts)})
+    if protocol.valid_drive(current) and current not in [d["value"] for d in found]:
+        found.append({"value": current, "label": f"{drive_letter(current)} · {tx('drive_option_missing')}"})
+    return found
+
+
 def _entity(key: str, current: str, domains: list[str]) -> tuple[vol.Optional, EntitySelector]:
     """Optional entity field; an empty value is shown as empty, not as an invalid default."""
     marker = vol.Optional(key, description={"suggested_value": current}) if current else vol.Optional(key)
@@ -100,7 +128,7 @@ def _text(key: str, current: str, password: bool = False) -> tuple[vol.Optional,
     return marker, TextSelector(config)
 
 
-def _schema(hass: HomeAssistant, opts: dict[str, dict]) -> vol.Schema:
+def _schema(hass: HomeAssistant, opts: dict[str, dict], names: PcNames = UNNAMED) -> vol.Schema:
     pc = opts[SECTION_PC]
     notify = opts[SECTION_NOTIFY]
     auto_off = opts[SECTION_AUTO_OFF]
@@ -218,6 +246,15 @@ def _schema(hass: HomeAssistant, opts: dict[str, dict]) -> vol.Schema:
                                 _text(CONF_STEAM_ID, steam[CONF_STEAM_ID]),
                             ]
                         ),
+                        vol.Required(
+                            CONF_OVERFLOW_DRIVE, default=steam[CONF_OVERFLOW_DRIVE] or NOTIFY_NONE
+                        ): SelectSelector(
+                            SelectSelectorConfig(
+                                options=_overflow_drives(hass, names, steam[CONF_OVERFLOW_DRIVE]),
+                                mode=SelectSelectorMode.DROPDOWN,
+                                translation_key=CONF_OVERFLOW_DRIVE,
+                            )
+                        ),
                     }
                 ),
                 {"collapsed": False},
@@ -266,6 +303,9 @@ async def _checked(hass: HomeAssistant, user_input: dict[str, Any], before: dict
     ):
         return options, {"base": "notify_not_found"}
     steam = options[SECTION_STEAM]
+    # A drive letter as stored ("e"), "" for none (NOTIFY_NONE)
+    overflow = str(steam.get(CONF_OVERFLOW_DRIVE) or "").strip().lower()
+    steam[CONF_OVERFLOW_DRIVE] = overflow if protocol.valid_drive(overflow) else ""
     steam[CONF_API_KEY] = (steam.get(CONF_API_KEY) or "").strip()
     steam[CONF_STEAM_ID] = (steam.get(CONF_STEAM_ID) or "").strip()
     old = before[SECTION_STEAM]
@@ -363,6 +403,8 @@ class SteamEngineConfigFlow(ConfigFlow, domain=DOMAIN):
         """The settings of a further PC, filled in with those of the first one (if there is one)."""
         entries = self._async_current_entries()
         before = merged_options(dict(entries[0].options) if entries else DEFAULT_OPTIONS)
+        # The overflow drive is one of the first PC's drives: not taken over
+        before[SECTION_STEAM][CONF_OVERFLOW_DRIVE] = ""
         options, errors = before, {}
         if user_input is not None:
             options, errors = await _checked(self.hass, user_input, before)
@@ -372,7 +414,7 @@ class SteamEngineConfigFlow(ConfigFlow, domain=DOMAIN):
                 )
         return self.async_show_form(
             step_id="settings",
-            data_schema=_schema(self.hass, options),
+            data_schema=_schema(self.hass, options, pc_names(self._pc_name)),
             errors=errors,
             description_placeholders={"pc": self._pc_name},
         )
@@ -392,4 +434,5 @@ class SteamEngineOptionsFlow(OptionsFlow):
             options, errors = await _checked(self.hass, user_input, options)
             if not errors:
                 return self.async_create_entry(data=options)
-        return self.async_show_form(step_id="init", data_schema=_schema(self.hass, options), errors=errors)
+        names = entry_pc_names(dict(self.config_entry.data))
+        return self.async_show_form(step_id="init", data_schema=_schema(self.hass, options, names), errors=errors)

@@ -253,13 +253,14 @@ class SteamOwned(Part):
 
     @callback
     def _on_push_action(self, event: Event) -> None:
-        """"Install on <PC>" of the purchase push: only the PC the button is for installs."""
+        """"Install on <PC>" of the purchase push: only the PC the button is for installs (at once,
+        as asked for by hand; a new purchase, so it may go to the overflow drive)."""
         action = self.names.action_of(str(event.data.get("action") or ""))
         if action is None or not action.startswith(ACTION_INSTALL_PURCHASES):
             return
         appids = [a for a in action.removeprefix(ACTION_INSTALL_PURCHASES).split("-") if a.isdigit()]
         if appids:
-            start_task(self.hass, self._entry, self.jobs.async_install(appids), "install purchases from push")
+            start_task(self.hass, self._entry, self.jobs.async_install(appids, purchase=True), "install purchases from push")
 
     async def _report_purchases(self, new: list[str]) -> None:
         """New purchases that are not installed. With the switch on, they are installed at once, or

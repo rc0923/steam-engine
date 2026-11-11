@@ -1301,8 +1301,8 @@ test('the install dialog offers the drives with a library, then those without, f
   const e = card.confirmContent('en', request, withEmpty, config, 'en');
   assert.equal(e.driveLabel, 'Install to');
   assert.deepEqual(e.drives, [
-    { letter: 'f', label: 'F:', free: '1,179\u00a0GB free', note: '', usb: false, default: true, checked: true },
-    { letter: 'd', label: 'D:', free: '1,595\u00a0GB free', note: 'new Steam library', usb: false, default: false, checked: false },
+    { letter: 'f', label: 'F:', free: '1,179\u00a0GB free', note: '', usb: false, media: '', fits: null, fit: '', default: true, checked: true },
+    { letter: 'd', label: 'D:', free: '1,595\u00a0GB free', note: 'new Steam library', usb: false, media: '', fits: null, fit: '', default: false, checked: false },
   ]);
   assert.deepEqual(card.confirmContent('de', request, withEmpty, config, 'de').drives.map((d) => d.note), ['', 'neue Steam-Bibliothek']);
   // Only drives without a library (Steam's folder holds the only library, but on no letter): a choice too
@@ -1314,9 +1314,9 @@ test('the install dialog offers the drives with a library, then those without, f
   const c = card.confirmContent('en', request, two, config, 'en');
   assert.equal(c.driveLabel, 'Install to');
   assert.deepEqual(c.drives, [
-    { letter: 'c', label: 'C:', free: '360\u00a0GB free', note: '', usb: false, default: false, checked: false },
-    { letter: 'f', label: 'F:', free: '1,179\u00a0GB free', note: '', usb: false, default: true, checked: true },
-    { letter: 'd', label: 'D:', free: '1,595\u00a0GB free', note: 'new Steam library', usb: false, default: false, checked: false },
+    { letter: 'c', label: 'C:', free: '360\u00a0GB free', note: '', usb: false, media: '', fits: null, fit: '', default: false, checked: false },
+    { letter: 'f', label: 'F:', free: '1,179\u00a0GB free', note: '', usb: false, media: '', fits: null, fit: '', default: true, checked: true },
+    { letter: 'd', label: 'D:', free: '1,595\u00a0GB free', note: 'new Steam library', usb: false, media: '', fits: null, fit: '', default: false, checked: false },
   ]);
   assert.equal(card.confirmContent('de', request, two, config, 'de').driveLabel, 'Installieren auf');
   // Without a marked default the first drive is checked
@@ -1338,6 +1338,141 @@ test('the install dialog offers the drives with a library, then those without, f
   // Uninstall and the PC dialogs never offer drives
   assert.deepEqual(card.confirmContent('en', { action: 'uninstall', appid: '440', name: 'TF2' }, two, config, 'en').drives, []);
   assert.deepEqual(card.confirmContent('en', { action: 'pc_restart' }, two, config, 'en').drives, []);
+});
+
+test('the space check of the card counts the reserve as install.ps1 does', () => {
+  // install.ps1: needed = size + max(5 GB, 10 % of the size); it stops when free < needed
+  assert.deepEqual([card.SPACE_RESERVE_SHARE, card.SPACE_RESERVE_MIN_GB], [0.1, 5]);
+  assert.equal(card.neededGb(10 * 1024), 15); // 10 GB: the minimum of 5 GB
+  assert.equal(card.neededGb(100 * 1024), 110); // 100 GB: 10 %
+  assert.equal(card.neededGb(50 * 1024), 55); // the two meet at 50 GB
+  for (const size of [0, -1, null, undefined, 'x']) assert.equal(card.neededGb(size), 0);
+  // Exactly the space needed fits, a bit less does not
+  assert.deepEqual(card.driveFit(100 * 1024, 110), { fits: true, needed: 110, missing: 0 });
+  assert.deepEqual(card.driveFit(100 * 1024, 79), { fits: false, needed: 110, missing: 31 });
+  // Unknown size or free space: no check
+  assert.equal(card.driveFit(0, 500), null);
+  assert.equal(card.driveFit(1024, NaN), null);
+  assert.equal(card.driveFit(1024, undefined), null);
+});
+
+test('the install dialog says per drive whether the game fits, with its media', () => {
+  const config = card.normalizeConfig({ show_images: false });
+  // F: the star, an HDD with 42 GB free; C: an SSD; E: an HDD without a library; G: a USB SSD without one
+  const drives = [
+    { ...F, free_gb: 42, media: 'hdd', bus: 'sata' },
+    { ...C, media: 'ssd', bus: 'nvme' },
+    { ...D, drive: 'E:', free_gb: 812, media: 'hdd', bus: 'sata' },
+    { ...D, drive: 'G:', free_gb: 230, media: 'ssd', bus: 'usb' },
+  ];
+  const m = { pcOn: true, free: card.freeSpace(freeState(drives)) };
+  const request = { action: 'install', appid: '1091500', name: 'Cyberpunk 2077', size: 66 * 1024 }; // needs 72.6 GB
+  const c = card.confirmContent('en', request, m, config, 'en');
+  assert.deepEqual(c.drives.map((d) => [d.letter, d.media, d.fits, d.fit, d.checked]), [
+    ['f', 'HDD', false, 'does not fit (31 GB missing)', false],
+    ['c', 'SSD', true, 'fits', true],
+    ['e', 'HDD', true, 'fits', false],
+    ['g', 'SSD', true, 'fits', false],
+  ]);
+  // The star is too full: the first drive it fits on is preselected, with the hint; no warning
+  assert.equal(c.driveHint, 'F: is too full, C: preselected.');
+  assert.deepEqual(c.warnings, []);
+  const html = card.RENDERERS.tiles.dialog({ lang: 'en' }, c);
+  assert.match(html, /F:<span class="dm"> · HDD<\/span>/);
+  assert.match(html, /G:<span class="dm"> · SSD<\/span><span class="usb"/);
+  assert.match(html, /<span class="df nofit">42 GB free · does not fit \(31 GB missing\)<\/span>/);
+  assert.match(html, /<span class="df">360 GB free · fits<\/span>/);
+  assert.match(html, /<p class="dhint" data-hint>F: is too full, C: preselected\.<\/p>/);
+  assert.match(html, /<div data-warnings><\/div>/);
+  // German
+  const de = card.confirmContent('de', request, m, config, 'de');
+  assert.deepEqual(de.drives.map((d) => d.fit), ['passt nicht (fehlen 31 GB)', 'passt', 'passt', 'passt']);
+  assert.equal(de.driveHint, 'F: ist zu voll, C: vorgewählt.');
+
+  // The star drive picked anyway: the warning, no hint; installing stays possible
+  const picked = card.confirmContent('en', { ...request, drive: 'f' }, m, config, 'en');
+  assert.deepEqual(picked.drives.map((d) => d.checked), [true, false, false, false]);
+  assert.equal(picked.driveHint, '');
+  assert.deepEqual(picked.warnings, ['Probably not enough space on F: (31 GB missing: needs 73 GB, 42 GB free).']);
+  assert.match(card.RENDERERS.tiles.dialog({ lang: 'en' }, picked), /<div data-warnings><div id="dialog-warning" class="dwarn">/);
+  assert.deepEqual(card.confirmContent('de', { ...request, drive: 'f' }, m, config, 'de').warnings,
+    ['Auf F: ist voraussichtlich nicht genug Platz (fehlen 31 GB: braucht 73 GB, frei 42 GB).']);
+  // The preselected drive picked again: the hint is back; a letter not offered counts for nothing
+  assert.equal(card.confirmContent('en', { ...request, drive: 'c' }, m, config, 'en').driveHint, 'F: is too full, C: preselected.');
+  assert.equal(card.confirmContent('en', { ...request, drive: 'z' }, m, config, 'en').drives.find((d) => d.checked).letter, 'c');
+  // Another fitting drive picked: no hint, no warning
+  const other = card.confirmContent('en', { ...request, drive: 'e' }, m, config, 'en');
+  assert.deepEqual([other.driveHint, other.warnings], ['', []]);
+
+  // It fits on the star: the star stays checked, no hint
+  const small = card.confirmContent('en', { ...request, size: 10 * 1024 }, m, config, 'en');
+  assert.deepEqual([small.drives.find((d) => d.checked).letter, small.driveHint, small.warnings], ['f', '', []]);
+  assert.deepEqual(small.drives.map((d) => d.fit), ['fits', 'fits', 'fits', 'fits']);
+  // Size unknown: no fit info, the media still shown, the star checked
+  const unknown = card.confirmContent('en', { ...request, size: 0 }, m, config, 'en');
+  assert.deepEqual(unknown.drives.map((d) => [d.media, d.fits, d.fit, d.checked]),
+    [['HDD', null, '', true], ['SSD', null, '', false], ['HDD', null, '', false], ['SSD', null, '', false]]);
+  assert.deepEqual([unknown.driveHint, unknown.warnings], ['', []]);
+  const unknownHtml = card.RENDERERS.tiles.dialog({ lang: 'en' }, unknown);
+  assert.match(unknownHtml, /<span class="df">42 GB free<\/span>/);
+  assert.match(unknownHtml, /<p class="dhint" data-hint hidden><\/p>/);
+  // Fits nowhere: the star stays checked, with the warning, no hint
+  const huge = card.confirmContent('en', { ...request, size: 2000 * 1024 }, m, config, 'en');
+  assert.deepEqual([huge.drives.find((d) => d.checked).letter, huge.driveHint], ['f', '']);
+  assert.deepEqual(huge.drives.map((d) => d.fits), [false, false, false, false]);
+  assert.equal(huge.warnings.length, 1);
+  // Media unknown: no media text; size unknown: the free space alone
+  assert.equal(card.driveMediaText({ media: '' }), '');
+  assert.equal(card.driveFreeText({ free: '5 GB free', fit: '' }), '5 GB free');
+  assert.equal(card.driveFreeClass({ fits: null }), 'df');
+});
+
+test('the preselection prefers drives with a library, then an SSD', () => {
+  const choices = [
+    { letter: 'e', newLibrary: true, media: 'ssd', free_gb: 900 },
+    { letter: 'd', newLibrary: false, media: 'hdd', free_gb: 900 },
+    { letter: 'c', newLibrary: false, media: 'ssd', free_gb: 900 },
+    { letter: 'b', newLibrary: false, media: 'ssd', free_gb: 1 },
+    { letter: 'h', newLibrary: true, media: 'hdd', free_gb: 900 },
+  ];
+  assert.equal(card.firstFittingDrive(choices, 1024).letter, 'c');
+  assert.equal(card.firstFittingDrive(choices.filter((d) => d.letter !== 'c'), 1024).letter, 'd');
+  assert.equal(card.firstFittingDrive(choices.filter((d) => !'cd'.includes(d.letter)), 1024).letter, 'e');
+  // Unknown media counts as not an SSD, otherwise the PC's order
+  assert.equal(card.firstFittingDrive([{ letter: 'x', media: '', free_gb: 900 }, { letter: 'y', media: 'hdd', free_gb: 900 }], 1024).letter, 'x');
+  assert.equal(card.firstFittingDrive(choices, 0), null);
+  assert.equal(card.firstFittingDrive(choices, 5000 * 1024), null);
+  assert.equal(card.firstFittingDrive(undefined, 1024), null);
+  // A drive with a library wins over an SSD without one
+  const config = card.normalizeConfig({ show_images: false });
+  const m = { pcOn: true, free: card.freeSpace(freeState([{ ...F, free_gb: 10 }, { ...D, drive: 'G:', media: 'ssd' }, { ...C, media: 'hdd' }])) };
+  const c = card.confirmContent('en', { action: 'install', appid: '1', name: 'X', size: 30 * 1024 }, m, config, 'en');
+  assert.equal(c.drives.find((d) => d.checked).letter, 'c');
+  assert.equal(c.driveHint, 'F: is too full, C: preselected.');
+});
+
+test('the install dialog warns also with a single drive, which offers no choice', () => {
+  const config = card.normalizeConfig({ show_images: false });
+  const request = { action: 'install', appid: '1', name: 'X', size: 66 * 1024 };
+  const one = { pcOn: true, free: card.freeSpace(freeState([{ ...F, free_gb: 42 }])) };
+  const c = card.confirmContent('en', request, one, config, 'en');
+  assert.deepEqual([c.drives, c.driveHint], [[], '']);
+  assert.deepEqual(c.warnings, ['Probably not enough space on F: (31 GB missing: needs 73 GB, 42 GB free).']);
+  // Just short of the limit (needs 110.44 GB, 110 free): the numbers never look equal
+  const tight = { pcOn: true, free: card.freeSpace(freeState([{ ...F, free_gb: 110 }])) };
+  assert.deepEqual(card.confirmContent('en', { ...request, size: 102810 }, tight, config, 'en').warnings,
+    ['Probably not enough space on F: (1 GB missing: needs 111 GB, 110 GB free).']);
+  // The only library without a star mark counts as the target too
+  const unmarked = { pcOn: true, free: card.freeSpace(freeState([{ ...F, free_gb: 42, default: false }])) };
+  assert.equal(card.confirmContent('en', request, unmarked, config, 'en').warnings.length, 1);
+  assert.equal(card.installDrive(unmarked).label, 'F:');
+  // Fits, size unknown, no data: no warning
+  assert.deepEqual(card.confirmContent('en', { ...request, size: 10 * 1024 }, one, config, 'en').warnings, []);
+  assert.deepEqual(card.confirmContent('en', { ...request, size: 0 }, one, config, 'en').warnings, []);
+  assert.deepEqual(card.confirmContent('en', request, { pcOn: true }, config, 'en').warnings, []);
+  assert.equal(card.installDrive({ pcOn: true }), null);
+  // Uninstall never warns about space
+  assert.deepEqual(card.confirmContent('en', { action: 'uninstall', appid: '1', name: 'X', size: 66 * 1024 }, one, config, 'en').warnings, []);
 });
 
 test('the install from the dialog sends the drive picked, nothing without a choice', () => {

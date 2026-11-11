@@ -19,6 +19,7 @@ from custom_components.steam_engine.const import (
     CONF_API_KEY,
     CONF_LAUNCH_UNLOCKED,
     CONF_NOTIFY_SERVICE,
+    CONF_OVERFLOW_DRIVE,
     CONF_PUSH_KINDS,
     CONF_QUIET_AUTO_UPDATES,
     CONF_STEAM_ID,
@@ -30,6 +31,8 @@ from custom_components.steam_engine.const import (
     SECTION_STEAM,
     merged_options,
 )
+from custom_components.steam_engine.config_flow import _overflow_drives
+from custom_components.steam_engine.pc import UNNAMED, pc_names
 from custom_components.steam_engine.steam_api import OWNED_URL
 
 STEAM_ID = "76561198000000001"
@@ -42,6 +45,7 @@ def _form_input(api_key: str = "", steam_id: str = "", options: dict | None = No
     data[SECTION_PC] = {k: v for k, v in data[SECTION_PC].items() if v}
     data[SECTION_STEAM][CONF_API_KEY] = api_key
     data[SECTION_STEAM][CONF_STEAM_ID] = steam_id
+    data[SECTION_STEAM][CONF_OVERFLOW_DRIVE] = data[SECTION_STEAM][CONF_OVERFLOW_DRIVE] or "none"
     return data
 
 
@@ -198,6 +202,45 @@ async def test_options_launch_unlocked(hass: HomeAssistant) -> None:
         result = await hass.config_entries.options.async_configure(result["flow_id"], form)
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["data"][SECTION_PC][CONF_LAUNCH_UNLOCKED] is True
+
+
+async def test_options_overflow_drive(hass: HomeAssistant) -> None:
+    """None by default; the choice lists the drives the PC reports (with what is known of them, the
+    default library's drive marked as without effect) and the stored drive also when it is not
+    reported now; stored as a lower-case letter, "none" as ""."""
+    assert DEFAULT_OPTIONS[SECTION_STEAM][CONF_OVERFLOW_DRIVE] == ""
+    drives = [
+        {"drive": "F:", "free_gb": 42, "library": "F:\\SteamLibrary", "default": True, "bus": "nvme", "media": "ssd"},
+        {"drive": "E:", "free_gb": 812, "library": "E:\\SteamLibrary", "default": False, "bus": "sata", "media": "hdd"},
+        {"drive": "G:", "free_gb": 230, "library": None, "default": False, "bus": "usb", "media": "ssd"},
+    ]
+    hass.states.async_set("sensor.steam_pc_library_free", "42", {"drives": drives})
+    assert _overflow_drives(hass, UNNAMED, "z") == [
+        {"value": "none", "label": "none"},
+        {"value": "f", "label": "F: · SSD · 42 GB free · default library, no effect"},
+        {"value": "e", "label": "E: · HDD · 812 GB free"},
+        {"value": "g", "label": "G: · SSD · USB · 230 GB free · new library"},
+        {"value": "z", "label": "Z: · not reported now"},
+    ]
+    # Another PC's drives come from its own sensor
+    assert _overflow_drives(hass, pc_names("Kinder-PC"), "") == [{"value": "none", "label": "none"}]
+
+    entry = MockConfigEntry(domain=DOMAIN, data={}, options=merged_options({}))
+    entry.add_to_hass(hass)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    form = _form_input()
+    form[SECTION_STEAM][CONF_OVERFLOW_DRIVE] = "e"
+    with patch("custom_components.steam_engine.async_setup_entry", return_value=True):
+        result = await hass.config_entries.options.async_configure(result["flow_id"], form)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"][SECTION_STEAM][CONF_OVERFLOW_DRIVE] == "e"
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    form = _form_input()
+    form[SECTION_STEAM][CONF_OVERFLOW_DRIVE] = "none"
+    with patch("custom_components.steam_engine.async_setup_entry", return_value=True):
+        result = await hass.config_entries.options.async_configure(result["flow_id"], form)
+    assert result["data"][SECTION_STEAM][CONF_OVERFLOW_DRIVE] == ""
 
 
 async def test_second_pc_asks_its_name(hass: HomeAssistant, aioclient_mock: AiohttpClientMocker) -> None:

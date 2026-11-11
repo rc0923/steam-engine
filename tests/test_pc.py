@@ -9,7 +9,7 @@ import pytest
 from homeassistant.core import HomeAssistant
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_mock_service
 
-from custom_components.steam_engine import agent_entities, const, push, steam_images, steam_notify
+from custom_components.steam_engine import agent_entities, const, no_space, push, steam_images, steam_notify
 from custom_components.steam_engine.push import for_pc, send_push
 from custom_components.steam_engine.pc import AGENT_ENTITIES, UNNAMED, pc_id_of, pc_names
 
@@ -57,6 +57,7 @@ TAGS = {
     "TAG_AGENT": "steam_engine_agent",
     "TAG_UNINSTALL": "steam_engine_uninstall",
     "TAG_UNINSTALL_ASK": "steam_engine_uninstall_ask",
+    "TAG_NO_SPACE": "steam_engine_no_space",
     "TAG_LAUNCH": "steam_engine_launch",
     "TAG_PURCHASE": "steam_engine_new_purchase",
 }
@@ -82,7 +83,7 @@ def test_unnamed_pc_keeps_every_name() -> None:
     assert steam_images.STORAGE_KEY == "steam_engine.images"
     assert const.ACTION_PC_SHUTDOWN == "STEAM_ENGINE_PC_SHUTDOWN"
     assert const.ACTION_AUTO_OFF_ON == "STEAM_ENGINE_AUTO_OFF_ON"
-    assert steam_notify.ACTION_PREFIX == "STEAM_ENGINE_UNINSTALL_"
+    assert no_space.ACTION_UNINSTALL == "STEAM_ENGINE_UNINSTALL_"
     assert steam_notify.ACTION_INSTALL_ALL == "STEAM_ENGINE_INSTALL_ALL"
     assert UNNAMED.device_name == "Steam Engine"
     assert UNNAMED.title("Steam: 2 updates") == "Steam: 2 updates"

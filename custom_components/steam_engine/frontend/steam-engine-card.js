@@ -197,6 +197,12 @@ export const TEXTS = {
     drive_no_library: 'no Steam library',
     drive_usb: 'USB',
     drive_usb_title: 'USB drive',
+    drive_ssd: 'SSD',
+    drive_hdd: 'HDD',
+    drive_fits: 'fits',
+    drive_no_fit: 'does not fit ({missing} missing)',
+    drive_preselected: '{full} is too full, {drive} preselected.',
+    warn_no_space: 'Probably not enough space on {drive} ({missing} missing: needs {needed}, {free} free).',
     size_on_drive: '{size} on {drive}',
     on_drive: 'on {drive}',
     drive_games_one: '{count} game',
@@ -409,6 +415,12 @@ export const TEXTS = {
     drive_no_library: 'keine Steam-Bibliothek',
     drive_usb: 'USB',
     drive_usb_title: 'USB-Laufwerk',
+    drive_ssd: 'SSD',
+    drive_hdd: 'HDD',
+    drive_fits: 'passt',
+    drive_no_fit: 'passt nicht (fehlen {missing})',
+    drive_preselected: '{full} ist zu voll, {drive} vorgewählt.',
+    warn_no_space: 'Auf {drive} ist voraussichtlich nicht genug Platz (fehlen {missing}: braucht {needed}, frei {free}).',
     size_on_drive: '{size} auf {drive}',
     on_drive: 'auf {drive}',
     drive_games_one: '{count} Spiel',
@@ -1199,6 +1211,63 @@ export function driveChoices(m) {
   return choices.length >= 2 ? choices : [];
 }
 
+/** The reserve of the space check before an install: 10 % of the game size, at least 5 GB. Must
+ * match pc/jobs/install.ps1 ($spaceReserveShare, $spaceReserveMin), which makes the final check. */
+export const SPACE_RESERVE_SHARE = 0.1;
+export const SPACE_RESERVE_MIN_GB = 5;
+
+/** The space in GB a first install of a game needs, as install.ps1 counts it: its install size (in
+ * MB) plus the reserve. 0 when the size is unknown. */
+export function neededGb(sizeMb) {
+  const size = Number(sizeMb);
+  if (!Number.isFinite(size) || size <= 0) return 0;
+  const gb = size / 1024;
+  return gb + Math.max(SPACE_RESERVE_MIN_GB, gb * SPACE_RESERVE_SHARE);
+}
+
+/** Whether a game of sizeMb fits on a drive with freeGb free, by the rule of install.ps1 (it stops
+ * when the free space is below the size plus the reserve): { fits, needed (GB), missing (GB, 0
+ * when it fits) }; null when the size or the free space is unknown (no check, as on the PC). */
+export function driveFit(sizeMb, freeGb) {
+  const needed = neededGb(sizeMb);
+  const free = Number(freeGb);
+  if (!needed || !Number.isFinite(free) || free < 0) return null;
+  return free >= needed ? { fits: true, needed, missing: 0 } : { fits: false, needed, missing: needed - free };
+}
+
+/** The drive a first install goes to when the dialog offers no choice: Steam's default library,
+ * else the only drive with a library; null when that is not known. */
+export function installDrive(m) {
+  const drives = m && m.free && Array.isArray(m.free.drives) ? m.free.drives : [];
+  return drives.find((d) => d.default) || (drives.length === 1 ? drives[0] : null);
+}
+
+/** The first drive of choices a game of sizeMb fits on: the drives with a library before those
+ * without one, an SSD before others, otherwise in the order of choices; null when none fits or the
+ * size is unknown. */
+export function firstFittingDrive(choices, sizeMb) {
+  const rank = (d) => (d.newLibrary ? 2 : 0) + (d.media === 'ssd' ? 0 : 1);
+  const fitting = (choices || []).filter((d) => {
+    const fit = driveFit(sizeMb, d.free_gb);
+    return fit && fit.fits;
+  });
+  return fitting.map((d, i) => [d, i]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).map((x) => x[0])[0] || null;
+}
+
+/** The warning of an install dialog when the game probably does not fit on the drive it goes to;
+ * '' when it fits or that is not known. Needed and missing rounded up like the drive rows (the PC
+ * sends free_gb rounded down), so the numbers can never look equal. */
+function noSpaceWarning(lang, locale, drive, sizeMb) {
+  const fit = drive ? driveFit(sizeMb, drive.free_gb) : null;
+  if (!fit || fit.fits) return '';
+  return t(lang, 'warn_no_space', {
+    drive: drive.label,
+    missing: formatGb(Math.ceil(fit.missing), locale),
+    needed: formatGb(Math.ceil(fit.needed), locale),
+    free: formatGb(drive.free_gb, locale),
+  });
+}
+
 function timeOf(iso) {
   const time = new Date(String(iso || '')).getTime();
   return Number.isNaN(time) ? -Infinity : time;
@@ -1575,16 +1644,22 @@ export function rowState(list, game, m) {
  * header picture when images are on (the resolved one from m.images when there is one). A game's
  * text says when the PC is switched on for it. drives: for an install with at least two drives to
  * pick from (driveChoices), the choice of the target drive: { letter, label, free (text), note (the
- * hint on a drive without a library, else ''), usb (a USB drive), default, checked }, Steam's default
- * drive checked (the
- * first one when none is marked); [] otherwise. */
+ * hint on a drive without a library, else ''), usb (a USB drive), media ('SSD', 'HDD' or ''), fits
+ * (true, false, null while the install size is unknown), fit (its text: "fits", "does not fit (31
+ * GB missing)", ''), default, checked }; [] otherwise. Checked is the drive request.drive names
+ * (picked in the dialog), else the preselection: Steam's default drive (the first one when none is
+ * marked) when the game fits there or the size is unknown, else the first drive it fits on
+ * (firstFittingDrive), named in driveHint ("F: is too full, E: preselected."; '' otherwise and
+ * once another drive is picked); when it fits nowhere the default stays. warnings of an install:
+ * the game probably does not fit on the drive checked, or without a choice on the drive it goes to
+ * (installDrive); installing stays possible, the PC makes the final check. */
 export function confirmContent(lang, request, m, config, locale) {
   const cancel = t(lang, 'cancel');
   const pc = pcDialogAction(request.action);
   if (pc) {
     const texts = pcConfirm(lang, pc, m || {});
     return {
-      ...texts, cancel, tone: 'red', icon: PC_ICONS[pc], okTone: 'danger', okIcon: PC_ICONS[pc], image: '', drives: [], driveLabel: '',
+      ...texts, cancel, tone: 'red', icon: PC_ICONS[pc], okTone: 'danger', okIcon: PC_ICONS[pc], image: '', drives: [], driveLabel: '', driveHint: '',
     };
   }
   const uninstall = request.action === 'uninstall';
@@ -1594,20 +1669,35 @@ export function confirmContent(lang, request, m, config, locale) {
   else text = size ? t(lang, 'confirm_install_text_size', { size }) : t(lang, 'confirm_install_text');
   if (m && !m.pcOn) text += ` ${t(lang, 'confirm_pc_off')}`;
   const choices = uninstall ? [] : driveChoices(m);
-  const preselected = (choices.find((d) => d.default) || choices[0] || {}).letter;
-  const drives = choices.map((d) => ({
-    letter: d.letter,
-    label: d.label,
-    free: Number.isFinite(d.free_gb) ? t(lang, 'free_most', { free: formatGb(d.free_gb, locale) }) : '',
-    note: d.newLibrary ? t(lang, 'drive_new_library') : '',
-    usb: d.bus === 'usb',
-    default: d.default,
-    checked: d.letter === preselected,
-  }));
+  const sizeMb = uninstall ? 0 : request.size;
+  const star = choices.find((d) => d.default) || choices[0] || null;
+  const starFit = star ? driveFit(sizeMb, star.free_gb) : null;
+  const better = starFit && !starFit.fits ? firstFittingDrive(choices, sizeMb) : null;
+  const preselected = better || star;
+  const picked = choices.find((d) => request.drive && d.letter === request.drive) || preselected;
+  const driveHint = better && picked === better ? t(lang, 'drive_preselected', { full: star.label, drive: better.label }) : '';
+  const drives = choices.map((d) => {
+    const fit = driveFit(sizeMb, d.free_gb);
+    let fitText = '';
+    if (fit) fitText = fit.fits ? t(lang, 'drive_fits') : t(lang, 'drive_no_fit', { missing: formatGb(Math.ceil(fit.missing), locale) });
+    return {
+      letter: d.letter,
+      label: d.label,
+      free: Number.isFinite(d.free_gb) ? t(lang, 'free_most', { free: formatGb(d.free_gb, locale) }) : '',
+      note: d.newLibrary ? t(lang, 'drive_new_library') : '',
+      usb: d.bus === 'usb',
+      media: d.media ? t(lang, `drive_${d.media}`) : '',
+      fits: fit ? fit.fits : null,
+      fit: fitText,
+      default: d.default,
+      checked: d === picked,
+    };
+  });
+  const warning = uninstall ? '' : noSpaceWarning(lang, locale, choices.length ? picked : installDrive(m), sizeMb);
   return {
     title: t(lang, uninstall ? 'confirm_uninstall_title' : 'confirm_install_title', { name: request.name }),
     text,
-    warnings: [],
+    warnings: warning ? [warning] : [],
     ok: t(lang, uninstall ? 'action_uninstall' : 'action_install'),
     cancel,
     tone: uninstall ? 'red' : 'blue',
@@ -1617,6 +1707,7 @@ export function confirmContent(lang, request, m, config, locale) {
     image: config && config.show_images && request.appid ? steamImageUrl(m && m.images, request.appid, 'header') : '',
     drives,
     driveLabel: drives.length ? t(lang, 'install_to') : '',
+    driveHint,
   };
 }
 
@@ -2291,6 +2382,9 @@ dialog.fallback[open] { position: fixed; inset: 0; margin: auto; height: fit-con
 .dopt .dl { flex: 1; min-width: 0; font-weight: 500; }
 .dopt .df { flex: none; color: var(--se-text2); font-size: 0.8125rem; }
 .dopt .dn { margin-left: 8px; font-weight: 400; color: var(--se-text2); font-size: 0.8125rem; }
+.dopt .dm { font-weight: 400; color: var(--se-text2); }
+.dopt .df.nofit { color: color-mix(in srgb, var(--se-warning) 72%, var(--se-text)); }
+.dchoice .dhint { margin: 0 0 4px; font-size: 0.8125rem; color: var(--se-text2); }
 `;
 
 function bubble(tone, mdi, spin) {
@@ -2330,6 +2424,29 @@ function metaLine(tagHtml, parts) {
 
 function hint(text) {
   return `<p class="hint">${escapeHtml(text)}</p>`;
+}
+
+/** The warnings block of a confirmation ('' without warnings). */
+export function dialogWarnings(c) {
+  return c.warnings.length
+    ? `<div id="dialog-warning" class="dwarn">${icon('mdi:alert-outline')}<span>${c.warnings.map((w) => `<span>${escapeHtml(w)}</span>`).join('')}</span></div>`
+    : '';
+}
+
+/** The media of a drive row of the install dialog after its letter (" · SSD"), '' when unknown. */
+export function driveMediaText(d) {
+  return d.media ? ` · ${d.media}` : '';
+}
+
+/** The right part of a drive row of the install dialog: free space and whether the game fits
+ * ("1,179 GB free · fits"), the free space alone while the size is unknown. */
+export function driveFreeText(d) {
+  return [d.free, d.fit].filter(Boolean).join(' · ');
+}
+
+/** The class of that part: marked when the game does not fit there. */
+export function driveFreeClass(d) {
+  return d.fits === false ? 'df nofit' : 'df';
 }
 
 /** The badge after a drive on USB (a disk that may be unplugged). */
@@ -2736,21 +2853,21 @@ const TILES = {
     const image = c.image
       ? `<div class="dimg" data-img><img src="${escapeHtml(c.image)}" alt=""></div>`
       : '';
-    const warnings = c.warnings.length
-      ? `<div id="dialog-warning" class="dwarn">${icon('mdi:alert-outline')}<span>${c.warnings.map((w) => `<span>${escapeHtml(w)}</span>`).join('')}</span></div>`
-      : '';
-    // The target drive of an install: radio buttons (a native select cannot show the star)
+    // The target drive of an install: radio buttons (a native select cannot show the star). The
+    // warnings (data-warnings), the hint (data-hint) and each row's free space and fit follow the
+    // drive picked and the install size when it comes, without a new render (_refreshDialog)
     const drives = c.drives && c.drives.length
-      ? `<fieldset class="dchoice"><legend>${escapeHtml(c.driveLabel)}</legend>${c.drives.map((d) => `<label class="dopt">
+      ? `<fieldset class="dchoice"><legend>${escapeHtml(c.driveLabel)}</legend>
+          <p class="dhint" data-hint${c.driveHint ? '' : ' hidden'}>${escapeHtml(c.driveHint || '')}</p>${c.drives.map((d) => `<label class="dopt">
           <input type="radio" name="drive" value="${escapeHtml(d.letter)}"${d.checked ? ' checked' : ''}>
-          <span class="dl">${escapeHtml(d.label)}${d.usb ? usbBadge(view.lang) : ''}${d.default ? defaultStar(view.lang) : ''}${d.note ? `<span class="dn">${escapeHtml(d.note)}</span>` : ''}</span>
-          <span class="df">${escapeHtml(d.free)}</span></label>`).join('')}</fieldset>`
+          <span class="dl">${escapeHtml(d.label)}${d.media ? `<span class="dm">${escapeHtml(driveMediaText(d))}</span>` : ''}${d.usb ? usbBadge(view.lang) : ''}${d.default ? defaultStar(view.lang) : ''}${d.note ? `<span class="dn">${escapeHtml(d.note)}</span>` : ''}</span>
+          <span class="${driveFreeClass(d)}">${escapeHtml(driveFreeText(d))}</span></label>`).join('')}</fieldset>`
       : '';
     return `${image}<div class="dbody">
         <div class="dicon" aria-hidden="true">${bubble(c.tone, c.icon)}</div>
         <h2 id="dialog-title">${escapeHtml(c.title)}</h2>
         <p id="dialog-text">${escapeHtml(c.text)}</p>
-        ${warnings}${drives}
+        <div data-warnings>${dialogWarnings(c)}</div>${drives}
         <div class="dacts">
           <button type="button" class="pill neutral grow" data-dialog="cancel">${escapeHtml(c.cancel)}</button>
           <button type="button" class="pill ${c.okTone} grow" data-dialog="ok">${icon(c.okIcon)}<span>${escapeHtml(c.ok)}</span></button>
@@ -3624,6 +3741,14 @@ function defineElements() {
         this._listening = true;
         root.addEventListener('click', (ev) => this._onClick(ev));
         root.addEventListener('keydown', (ev) => this._onKeydown(ev));
+        // A drive picked in the install dialog: kept with the request, the warnings follow it
+        root.addEventListener('change', (ev) => {
+          const target = ev.target;
+          const request = this._confirm;
+          if (!target || target.name !== 'drive' || !request || request.action !== 'install') return;
+          request.drive = target.value;
+          this._refreshDialog();
+        });
         // Images that do not load (no picture on the CDN) are hidden, with their frame when they
         // have one (data-img), and remembered: the renderer leaves them out from then on (the
         // library style shows its placeholder instead). error does not bubble.
@@ -4027,11 +4152,38 @@ function defineElements() {
           this._gameSizes.set(id, { ...entry, at: Date.now() });
           if (this._sheet && this._sheet.appid === id) this._renderSheet();
           const request = this._confirm;
-          if (this._built && request && request.action === 'install' && request.appid === id) {
-            const text = this._confirmDialog().querySelector('#dialog-text');
-            if (text) text.textContent = this._confirmContent(request).text;
-          }
+          if (this._built && request && request.action === 'install' && request.appid === id) this._refreshDialog();
         });
+    }
+
+    /** Brings the open install dialog up to date (the install size came, or another drive was
+     * picked): its text, warnings, hint and each drive's free space and fit, without a new render that would take
+     * the focus away. */
+    _refreshDialog() {
+      const request = this._confirm;
+      if (!this._built || !request) return;
+      const dialog = this._confirmDialog();
+      const c = this._confirmContent(request);
+      const text = dialog.querySelector('#dialog-text');
+      if (text) text.textContent = c.text;
+      const warnings = dialog.querySelector('[data-warnings]');
+      if (warnings) warnings.innerHTML = dialogWarnings(c);
+      const hint = dialog.querySelector('[data-hint]');
+      if (hint) {
+        hint.textContent = c.driveHint || '';
+        hint.hidden = !c.driveHint;
+      }
+      dialog.querySelectorAll('input[name="drive"]').forEach((input) => {
+        const d = c.drives.find((x) => x.letter === input.value);
+        const row = input.closest('.dopt');
+        if (!d || !row) return;
+        input.checked = d.checked;
+        const free = row.querySelector('.df');
+        if (free) {
+          free.className = driveFreeClass(d);
+          free.textContent = driveFreeText(d);
+        }
+      });
     }
 
     /** confirmContent with the install size known for a game to install. */

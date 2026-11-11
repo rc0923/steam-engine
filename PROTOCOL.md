@@ -172,7 +172,7 @@ Attributes:
 | `reason_code` | a code for `reason` on `error` and `skipped`, and on a `done_with_errors` of the whole job, see below |
 | `needed_gb` / `free_gb` | space needed and free for a game skipped for lack of space |
 | `ok`, `failed`, `skipped` | lists of app IDs; `skipped` only holds games the Steam client was already handling, games without space are in `no_space`, games held back by a running game in `game_running` |
-| `no_space` | list of `{appid, needed_gb, free_gb, drive}` |
+| `no_space` | list of `{appid, needed_gb, free_gb, drive}`; `needed_gb` includes the reserve (the missing part of the game plus max(5 GB, 10 % of its size)), `drive` is the letter in upper case (`"F:"`) |
 | `new` | app IDs installed for the first time |
 | `game_running` | app IDs not started because a game was running |
 
@@ -201,6 +201,20 @@ Attributes:
 | `unexpected_error` | an unexpected error with this game |
 | `job_failed` | `done_with_errors`: the job stopped unexpectedly |
 | `job_running` | `done_with_errors`: another Steam job (not an install) held the job lock for more than 10 minutes |
+
+### Test switch for the space check
+
+A file `space_test_free_gb.txt` next to `install.ps1` (`%LOCALAPPDATA%\SteamEngine\jobs`) makes the
+space check use made-up free space in GB instead of the real one, to test what follows a
+`no_space` without filling a disk. One value per line:
+
+- `F:=20` (also `f=20`): 20 GB free on drive F:;
+- a plain number (`20`): for every drive not named on a line of its own.
+
+Other lines are ignored; a drive without a value (and no plain number) uses its real free space. The
+log line of the space check ends in `(TEST VALUE from space_test_free_gb.txt)` when a value applied.
+Only the install job reads it: `free_gb` and `drives` in `steam/agent/state` stay real. Delete the
+file after the test.
 
 ## Library (`steam/library`)
 

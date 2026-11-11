@@ -1,6 +1,6 @@
 """Steam pushes: start, progress and result of a job, aborted job, stalled download, uninstall
-result with the "make space" buttons, silent agent and new updates. Which games update by themselves
-is decided in steam_jobs.py; here only what to tell.
+result, silent agent and new updates; the push "not enough space" with its buttons is no_space.py.
+Which games update by themselves is decided in steam_jobs.py; here only what to tell.
 
 With the option "automatic updates quiet" a job of only games the automatic updates handed out
 (steam_jobs.auto_quiet) pushes nothing while it runs and nothing when it goes well or is aborted (it
@@ -41,9 +41,11 @@ from .const import (
 from .parts import Part, start_task
 from .presence import PcPresence
 from .pc import UNNAMED, PcNames
-from .push import TAG_AGENT, TAG_PROGRESS, TAG_STALLED, TAG_UNINSTALL, TAG_UNINSTALL_ASK, send_push, wanted
+from .no_space import NoSpace
+from .push import TAG_AGENT, TAG_PROGRESS, TAG_STALLED, TAG_UNINSTALL, send_push, wanted
+from .space import drive_label, drives_of
 from .steam_events import EVENT_UNINSTALLED, fire, game
-from .steam_jobs import SteamJobs
+from .steam_jobs import Overflow, SteamJobs
 from .steam_owned import SteamOwned
 from .steam_progress import SteamProgress
 from .steam_updates import EVENT_CHECK_DONE, SteamUpdates
@@ -54,11 +56,8 @@ _LOGGER = logging.getLogger(__name__)
 NOT_FROM = (STATE_UNKNOWN, STATE_UNAVAILABLE)  # HA's MQTT connection is down, or nothing known yet
 STALL_TICK = timedelta(minutes=10)
 STALL_REPEAT = timedelta(minutes=30)
-SUGGEST_RECENT_DAYS = 14  # games played this recently are suggested for deletion last
 AGENT_SILENT_AFTER = timedelta(minutes=10)  # PC on, agent quiet this long: push
 AGENT_TICK = timedelta(minutes=1)
-# Buttons: ..._ASK_<appid> asks first, only ..._YES_<appid> uninstalls, ..._NO_0 cancels
-ACTION_PREFIX = "STEAM_ENGINE_UNINSTALL_"
 ACTION_INSTALL_ALL = "STEAM_ENGINE_INSTALL_ALL"
 STALL_PHASES = ("verify", "commit", "prepare")  # phases of install.ps1 with their own text
 
@@ -120,6 +119,7 @@ class SteamNotify(Part):
         # reason code of each game that failed (for the result)
         self._job_new: dict[str, bool] = {}
         self._reasons: dict[str, str] = {}
+        self.no_space = NoSpace(self)
 
     # --- lifecycle -------------------------------------------------------------------------
 
@@ -292,43 +292,64 @@ class SteamNotify(Part):
         return self.tx("name_reason", name=name, reason=self.tx.reason(code)) if code else name
 
     def _done(self, attrs: dict[str, Any]) -> None:
-        """End: result with the game names, on too little space with deletion suggestions."""
+        """End: result with the game names; games without space get a push of their own
+        (no_space.py), also when result pushes are not chosen or the job is quiet. New purchases
+        that go to the overflow drive now (steam_jobs.overflow_now) are left out: the result of
+        that try tells where they went and why (steam_jobs.overflowed), installed or not."""
         self._end_stall()
         source = self._name_source()
         library = self._library()
+        retry = self.jobs.overflow_now
+        overflowed = self.jobs.overflowed
         ok_ids = _id_list(attrs.get("ok"))
         new_ids = set(_id_list(attrs.get("new")))
         # A game's own reason, else the one of the whole job (it stopped, or waited too long)
         job_code = str(attrs.get("reason_code") or "")
+        failed_ids = [i for i in _id_list(attrs.get("failed")) if i not in retry]
         failed = [
             self._with_reason(name, self._reasons.get(appid) or job_code)
-            for appid, name in zip(_id_list(attrs.get("failed")), self._names(source, attrs.get("failed")))
+            for appid, name in zip(failed_ids, self._names(source, failed_ids))
         ]
         in_client = self._names(source, attrs.get("skipped"))
         game_running = self._names(source, attrs.get("game_running"))
-        no_space_raw = [k for k in (attrs.get("no_space") or []) if isinstance(k, dict)]
+        # Their try on the overflow drive did not install them: say why they went there
+        tried = [
+            i
+            for i in dict.fromkeys(failed_ids + _id_list(attrs.get("skipped")) + _id_list(attrs.get("game_running")))
+            if i in overflowed
+        ]
+        no_space_raw = [
+            k for k in (attrs.get("no_space") or []) if isinstance(k, dict) and str(k.get("appid")) not in retry
+        ]
+        drives = drives_of(self.hass, self.names)
         no_space = [
             self.tx(
                 "no_space_item",
                 name=self._name(source, k.get("appid")) or self.tx("game_fallback", appid=k.get("appid")),
                 needed=_whole(_num(k.get("needed_gb"), 0)),
                 free=_whole(_num(k.get("free_gb"), 0)),
-                drive=k.get("drive"),
+                drive=drive_label(k.get("drive"), drives),
             )
             for k in no_space_raw
         ]
+        self.no_space.job_ended(no_space_raw, ok_ids, {str(g.get("appid")) for g in library}, dict(self._job_new))
         # The job list still holds the job's games here (steam_jobs.py settles it after the pushes)
         if self._quiet(self.jobs.job or protocol.result_appids(attrs)):
-            failed_ids = _id_list(attrs.get("failed"))
             if not no_space_raw and not any(self.jobs.auto_tries_used(i) for i in failed_ids):
                 # Went well, or a failed game gets its second try: nothing to tell
                 return
-        if not wanted(self.notify, PUSH_RESULT):
+        told = ok_ids or failed or in_client or game_running or no_space
+        if not wanted(self.notify, PUSH_RESULT) or (retry and not told):
+            # Nothing to tell when only games that go to the overflow drive are left: their job
+            # follows at once
             self._clear(TAG_PROGRESS)  # the progress bar must not stay
             return
-        new_ok = self._names(source, [i for i in ok_ids if i in new_ids])
-        updated = self._names(source, [i for i in ok_ids if i not in new_ids])
-        suggest = self._suggest_deletions(library, no_space_raw)
+        moved = [
+            self._overflow_text("done_overflow", source, i, overflowed[i], drives) for i in ok_ids if i in overflowed
+        ]
+        notes = [self._overflow_text("overflow_note", source, i, overflowed[i], drives) for i in tried]
+        new_ok = self._names(source, [i for i in ok_ids if i in new_ids and i not in overflowed])
+        updated = self._names(source, [i for i in ok_ids if i not in new_ids and i not in overflowed])
 
         if failed:
             title = self.tx.n("done_failed", len(failed))
@@ -338,9 +359,9 @@ class SteamNotify(Part):
             title = self.tx("done_game_running")
         elif not ok_ids and in_client:
             title = self.tx("done_in_client_title")
-        elif new_ok and not updated:
-            title = self.tx.n("done_install", len(new_ok))
-        elif not new_ok:
+        elif (new_ok or moved) and not updated:
+            title = self.tx.n("done_install", len(new_ok) + len(moved))
+        elif not new_ok and not moved:
             title = self.tx.n("done_update", len(updated))
         else:
             title = self.tx("done_mixed", count=len(ok_ids))
@@ -348,6 +369,7 @@ class SteamNotify(Part):
         parts: list[str] = []
         if new_ok:
             parts.append(self.tx.n("done_installed", len(new_ok), names=", ".join(new_ok)))
+        parts.extend(moved)
         if updated:
             parts.append(self.tx.n("done_updated", len(updated), names=", ".join(updated)))
         if failed:
@@ -358,19 +380,9 @@ class SteamNotify(Part):
             parts.append(self.tx("done_game_running_list", names=", ".join(game_running)))
         if no_space:
             parts.append(self.tx("done_no_space_list", items=", ".join(no_space)))
-        if suggest:
-            listed = []
-            for game in suggest:
-                played = str(game.get("last_played") or "")
-                when = self.tx("played_last", date=self.tx.date(played)) if played else self.tx("played_never")
-                size = _whole(_num(game.get("size_mb"), 0) / 1024)
-                listed.append(self.tx("suggest_item", name=game.get("name"), size=size, played=when))
-            parts.append(self.tx("suggest", items=", ".join(listed)))
+        parts.extend(notes)
 
-        if suggest:
-            actions = [{"action": f"{ACTION_PREFIX}ASK_{g.get('appid')}", "title": g.get("name")} for g in suggest]
-        else:
-            actions = [{"action": "URI", "title": self.tx("button_view"), "uri": self.link}]
+        actions = [{"action": "URI", "title": self.tx("button_view"), "uri": self.link}]
         if failed:
             icon = "mdi:alert-circle"
         elif no_space:
@@ -397,23 +409,17 @@ class SteamNotify(Part):
             }
         )
 
-    def _suggest_deletions(self, library: list[dict[str, Any]], no_space: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Up to three of the largest games, those played in the last 14 days last; never the
-        running game, nor one on a drive that is not there."""
-        if not no_space:
-            return []
-        skip = {str(k.get("appid")) for k in no_space}
-        game_state = self.hass.states.get(self.agent.game_running)
-        running = str(game_state.attributes.get("appid")) if game_state is not None and game_state.state == "on" else ""
-        limit = (dt_util.now() - timedelta(days=SUGGEST_RECENT_DAYS)).strftime("%Y-%m-%d")
-        old, recent = [], []
-        for game in sorted(library, key=lambda g: _num(g.get("size_mb"), 0), reverse=True):
-            appid = str(game.get("appid"))
-            # unavailable: on a drive that is not there, it can be neither deleted nor would it free space
-            if appid in skip or appid == running or game.get("unavailable"):
-                continue
-            (recent if str(game.get("last_played") or "") >= limit else old).append(game)
-        return (old + recent)[:3]
+    def _overflow_text(
+        self, base: str, source: list[dict[str, Any]], appid: str, overflow: Overflow, drives: list[dict[str, Any]]
+    ) -> str:
+        """done_overflow: "X is installed on E: (HDD), there was no space on F: (SSD) (overflow
+        drive).", overflow_note: "X went to E: (HDD) (overflow drive) as ..." (not installed)."""
+        return self.tx(
+            overflow.text_key(base),
+            name=self._name(source, appid) or self.tx("game_fallback", appid=appid),
+            drive=drive_label(overflow.drive, drives),
+            full=drive_label(overflow.full, drives),
+        )
 
     def _aborted(self) -> None:
         """Remove the progress bar and say which games are still open (steam_jobs.py sends them
@@ -496,10 +502,12 @@ class SteamNotify(Part):
             },
             self.names,
         )
+        then = self.no_space.uninstalled(str(data.get("appid")), ok, str(name), data.get("reason"), data.get("free_gb"))
         if ok:
             message = self.tx("uninstalled_message", name=name)
             if data.get("free_gb") is not None:
                 message += self.tx("uninstalled_free", free=data.get("free_gb"))
+            message += then
         else:
             message = f"{name}: {self.tx.reason(data.get('reason'))}"
         self._push(
@@ -518,43 +526,15 @@ class SteamNotify(Part):
 
     @callback
     def _on_push_action(self, event: Event) -> None:
-        """Buttons of the pushes: "Install all" of the update push; those of the
-        "not enough space" push (the first one asks, only "Yes, delete" uninstalls)."""
+        """Buttons of the pushes: "Install all" of the update push; those of the "not enough
+        space" pushes (no_space.py), by the prefix of their action."""
         action = self.names.action_of(str(event.data.get("action") or ""))
         if action is None:
             return  # another PC's button
         if action == ACTION_INSTALL_ALL:
             start_task(self.hass, self._entry, self._install_all(), "install all")
             return
-        if not action.startswith(ACTION_PREFIX):
-            return
-        appid = action.rsplit("_", 1)[-1]
-        if action.startswith(f"{ACTION_PREFIX}ASK_"):
-            game = next((g for g in self._library() if str(g.get("appid")) == appid), {})
-            message = str(game.get("name") or self.tx("game_fallback", appid=appid))
-            if "size_mb" in game:
-                message += f" ({_whole(_num(game.get('size_mb'), 0) / 1024)} GB)"
-            self._push(
-                None,  # the answer to a button: sent whatever kinds are chosen
-                {
-                    "title": self.tx("uninstall_ask_title"),
-                    "message": self.tx("uninstall_ask_message", game=message),
-                    "data": {
-                        "tag": TAG_UNINSTALL_ASK,
-                        "channel": self.tx("channel_steam"),
-                        "notification_icon": "mdi:delete-alert",
-                        "actions": [
-                            {"action": f"{ACTION_PREFIX}YES_{appid}", "title": self.tx("uninstall_yes")},
-                            {"action": f"{ACTION_PREFIX}NO_0", "title": self.tx("uninstall_no")},
-                        ],
-                    },
-                }
-            )
-            return
-        self._clear(TAG_UNINSTALL_ASK)
-        if action.startswith(f"{ACTION_PREFIX}YES_") and appid.isdigit() and int(appid) > 0:
-            _LOGGER.info("Uninstall %s confirmed from push", appid)
-            start_task(self.hass, self._entry, self.jobs.async_uninstall(appid), "uninstall")
+        self.no_space.on_action(action)
 
     async def _install_all(self) -> None:
         """All open updates, except those a job has or that are queued already. Automatic updates
