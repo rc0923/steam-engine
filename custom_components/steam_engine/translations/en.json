@@ -408,7 +408,7 @@
         },
         "drive": {
           "name": "Drive",
-          "description": "Only for a first install: the letter of the drive with the Steam library to install to (e.g. E). Empty: Steam's default library (the star in Steam's storage settings). An installed game stays where it is."
+          "description": "Only for a first install: the letter of the drive to install to (e.g. E): its Steam library, or a new one the install creates on a drive without one. Empty: Steam's default library (the star in Steam's storage settings). An installed game stays where it is."
         },
         "pc": {
           "name": "PC",

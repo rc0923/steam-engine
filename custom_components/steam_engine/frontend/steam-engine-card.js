@@ -189,6 +189,7 @@ export const TEXTS = {
     confirm_install_text: 'The game will be downloaded to the PC. A first install can take many GB.',
     install_to: 'Install to',
     drive_default: "Steam's default for new games",
+    drive_new_library: 'new Steam library',
     confirm_pc_off: 'The PC is switched on for it.',
     msg_waking: 'Switching the PC on for {name} …',
     msg_install_sent: 'Installation of {name} started',
@@ -390,6 +391,7 @@ export const TEXTS = {
     confirm_install_text: 'Das Spiel wird auf den PC geladen. Eine Erstinstallation kann viele GB groß sein.',
     install_to: 'Installieren auf',
     drive_default: 'Steam-Standard für neue Spiele',
+    drive_new_library: 'neue Steam-Bibliothek',
     confirm_pc_off: 'Der PC wird dafür eingeschaltet.',
     msg_waking: 'PC wird für {name} eingeschaltet …',
     msg_install_sent: 'Installation von {name} gestartet',
@@ -1002,25 +1004,28 @@ export function deferredWork(state) {
 /** Free space: the most free space of the drives with a Steam library, and each of those drives
  * from the attribute drives: { label ("F:"), letter ("f", '' when the entry has no drive letter),
  * path (its library), free_gb, total_gb, default (Steam's default library for new games, the star
- * in Steam) }. Drives without a library are left out. null without data. */
+ * in Steam) }. noLibrary: the drives without a library that the PC offers for a first install (it
+ * creates a Steam library there), same shape with path '' and default false; only those with a
+ * drive letter. null without data. */
 export function freeSpace(state) {
   if (!hasState(state)) return null;
-  const drives = Array.isArray(attrs(state).drives) ? attrs(state).drives : [];
+  const raw = Array.isArray(attrs(state).drives) ? attrs(state).drives : [];
+  const entry = (d) => {
+    const drive = String(d.drive || '').trim();
+    return {
+      label: drive || String(d.library || ''),
+      letter: /^[A-Za-z]:?$/.test(drive) ? drive[0].toLowerCase() : '',
+      path: d.library ? String(d.library) : '',
+      free_gb: Number(d.free_gb),
+      total_gb: Number(d.total_gb),
+      default: !!d.library && d.default === true,
+    };
+  };
+  const drives = raw.filter((d) => d && typeof d === 'object');
   return {
     free: Number(state.state),
-    drives: drives
-      .filter((d) => d && typeof d === 'object' && d.library)
-      .map((d) => {
-        const drive = String(d.drive || '').trim();
-        return {
-          label: drive || String(d.library),
-          letter: /^[A-Za-z]:?$/.test(drive) ? drive[0].toLowerCase() : '',
-          path: String(d.library),
-          free_gb: Number(d.free_gb),
-          total_gb: Number(d.total_gb),
-          default: d.default === true,
-        };
-      }),
+    drives: drives.filter((d) => d.library).map(entry),
+    noLibrary: drives.filter((d) => !d.library).map(entry).filter((d) => d.letter),
   };
 }
 
@@ -1043,12 +1048,18 @@ export function installData(appid, drive) {
   return drive ? { appid, drive } : { appid };
 }
 
-/** The drives a first install may go to: those with a library and a drive letter, one per letter.
- * Only with at least two (one drive is no choice); [] otherwise. */
+/** The drives a first install may go to: those with a library and a drive letter, then the drives
+ * without a library (newLibrary true: the PC creates a Steam library there), one per letter. Only
+ * with at least two (one drive is no choice); [] otherwise. */
 export function driveChoices(m) {
-  const drives = m && m.free && Array.isArray(m.free.drives) ? m.free.drives : [];
+  const free = m && m.free;
+  const drives = free && Array.isArray(free.drives) ? free.drives : [];
+  const others = free && Array.isArray(free.noLibrary) ? free.noLibrary : [];
   const seen = new Set();
-  const choices = drives.filter((d) => d.letter && !seen.has(d.letter) && seen.add(d.letter));
+  const choices = [
+    ...drives.map((d) => ({ ...d, newLibrary: false })),
+    ...others.map((d) => ({ ...d, newLibrary: true })),
+  ].filter((d) => d.letter && !seen.has(d.letter) && seen.add(d.letter));
   return choices.length >= 2 ? choices : [];
 }
 
@@ -1424,9 +1435,10 @@ export function rowState(list, game, m) {
  * image, drives, driveLabel }. request is the dialog's request: { action: 'uninstall' | 'install',
  * appid, name, size } of the row tapped, or { action: 'pc_<action>' }. The image is the game's
  * header picture when images are on (the resolved one from m.images when there is one). A game's
- * text says when the PC is switched on for it. drives: for an install with at least two drives with
- * a library (driveChoices), the choice of the target drive: { letter, label, free (text), default,
- * checked }, Steam's default drive checked (the first one when none is marked); [] otherwise. */
+ * text says when the PC is switched on for it. drives: for an install with at least two drives to
+ * pick from (driveChoices), the choice of the target drive: { letter, label, free (text), note (the
+ * hint on a drive without a library, else ''), default, checked }, Steam's default drive checked (the
+ * first one when none is marked); [] otherwise. */
 export function confirmContent(lang, request, m, config, locale) {
   const cancel = t(lang, 'cancel');
   const pc = pcDialogAction(request.action);
@@ -1448,6 +1460,7 @@ export function confirmContent(lang, request, m, config, locale) {
     letter: d.letter,
     label: d.label,
     free: Number.isFinite(d.free_gb) ? t(lang, 'free_most', { free: formatGb(d.free_gb, locale) }) : '',
+    note: d.newLibrary ? t(lang, 'drive_new_library') : '',
     default: d.default,
     checked: d.letter === preselected,
   }));
@@ -2101,6 +2114,7 @@ dialog.fallback[open] { position: fixed; inset: 0; margin: auto; height: fit-con
 .dopt input { margin: 0; width: 18px; height: 18px; accent-color: var(--se-primary); flex: none; }
 .dopt .dl { flex: 1; min-width: 0; font-weight: 500; }
 .dopt .df { flex: none; color: var(--se-text2); font-size: 0.8125rem; }
+.dopt .dn { margin-left: 8px; font-weight: 400; color: var(--se-text2); font-size: 0.8125rem; }
 `;
 
 function bubble(tone, mdi, spin) {
@@ -2517,7 +2531,7 @@ const TILES = {
     const drives = c.drives && c.drives.length
       ? `<fieldset class="dchoice"><legend>${escapeHtml(c.driveLabel)}</legend>${c.drives.map((d) => `<label class="dopt">
           <input type="radio" name="drive" value="${escapeHtml(d.letter)}"${d.checked ? ' checked' : ''}>
-          <span class="dl">${escapeHtml(d.label)}${d.default ? defaultStar(view.lang) : ''}</span>
+          <span class="dl">${escapeHtml(d.label)}${d.default ? defaultStar(view.lang) : ''}${d.note ? `<span class="dn">${escapeHtml(d.note)}</span>` : ''}</span>
           <span class="df">${escapeHtml(d.free)}</span></label>`).join('')}</fieldset>`
       : '';
     return `${image}<div class="dbody">

@@ -12,7 +12,8 @@
 - The setting `InstallLibrary` is gone, also the setup's `-InstallLibrary` and its question for the
   library; a value left in `settings.psd1` is ignored. Reason codes: `settings_unreadable` is no
   longer sent, `library_unreadable` now also stops a first install when `libraryfolders.vdf` cannot
-  be read, `not_a_library` means the folder of the default library is gone (its text changed).
+  be read, `not_a_library` means the folder of the default library (or of the library on the target
+  drive) is gone (its text changed).
 - The agent sends `drives` in `steam/agent/state`, also as an attribute of
   `sensor.steam_pc_library_free`: one entry per drive with its free space, its Steam library (or none
   for an NTFS drive with at least 10 GB free, looked for every 5 minutes) and which one is the
@@ -29,6 +30,22 @@
   and stays where it is.
 - The attribute `libraries` of `sensor.steam_pc_library_free` and the field `libraries` of
   `steam/agent/state` are gone; `drives` has the same values for every drive with a library.
+- New Steam library: a first install to a drive without a library (fixed, NTFS, as in `drives`)
+  creates `<drive>:\SteamLibrary` while the Steam client is closed for the job (shared function
+  `New-SteamLibrary`), instead of failing with `not_a_library`. Both copies of
+  `libraryfolders.vdf` are saved as `.bak_<time>` (older ones removed only after Steam took the
+  new library), the new list is checked before and after it is
+  written, and everything is put back on a failure. After the client starts the job waits until
+  Steam has loaded the new library and checks that every old library is still listed; otherwise the
+  old list is put back and the manifest removed (the new folder stays after
+  `library_config_lost`). A list that cannot be put back leaves
+  `config\libraryfolders.vdf.restore_pending`, and no new library is made while it exists. New
+  reason codes `drive_not_suitable` (not a fixed NTFS drive, or `<drive>:\SteamLibrary` is not empty
+  or holds an old library), `library_not_created` and `library_config_lost`. The `drives` list leaves
+  out a drive whose `SteamLibrary` folder is not empty. A library once created
+  stays, also when its download fails; further games of the job to that drive find it.
+- Installed games: the previous owner of a game's manifest is looked for in all libraries, not only
+  in the target one.
 
 ### Changes (integration)
 
@@ -45,6 +62,11 @@
   The drive picked is always sent, also the default, so a star moved before the job runs does not
   change it. The tab *Space* lists the drives with a Steam library from the attribute `drives`, with
   the same star after the default drive.
+- Dashboard card: the install dialog also offers the drives without a Steam library (after those
+  with one), with the hint *new Steam library*; the choice shows from two drives on, so one library
+  and one empty drive are a choice. The tab *Space* still lists only drives with a library.
+- Texts (en, de) for the reason codes `drive_not_suitable`, `library_not_created` and
+  `library_config_lost`.
 
 ## 0.8.0 – 2026-11-10
 

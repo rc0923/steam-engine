@@ -1,6 +1,8 @@
 # Installs or updates Steam games with the Steam client. Started by the Steam agent for the command
 # install:<appid>[@<letter>],<appid>[@<letter>],... (see PROTOCOL.md) and reports its progress on
 # steam/job. The letter is the target drive of a first install; without it Steam's default library.
+# A suitable drive without a library gets a new one (<letter>:\SteamLibrary, New-SteamLibrary) while
+# the client is closed for the first install; the job checks that Steam took it after the start.
 # A first install writes a minimal appmanifest and restarts the client, an update is started with
 # steam://validate/<appid>. Install folder, name and size come from api.steamcmd.net (a public web API,
 # not SteamCMD); an update of an installed game also works without it.
@@ -40,6 +42,8 @@ $clientStartTimeout = 300
 $clientIdleTimeout  = 3600
 # An error Steam does not get past within this time ends the job (Steam retries by itself every ~30 s)
 $clientRetryTimeout = 600
+# A new library: Steam must load it within this time after its start (content_log)
+$libraryAcceptSec = 90
 # Less than this written (or read while checking) since the last progress is no progress:
 # idle Steam writes a few KB now and then
 $clientProgressBytes = 32MB
@@ -513,10 +517,105 @@ function Clear-PendingManifests {
     }
 }
 
+# --- new library ----------------------------------------------------------------------------------
+
+# The Steam account of the installed games (LastOwner of a manifest) for a hand-made manifest: looked
+# for in $steamapps first, then in every other library ('' when none has one)
+function Get-ManifestOwner([string]$steamapps) {
+    $dirs = @($steamapps)
+    try {
+        foreach ($li in @(Get-SteamLibraryInfo $seCfg.SteamRoot)) {
+            if ($li.Ready) { $dirs += [System.IO.Path]::Combine($li.Path, 'steamapps') }
+        }
+    } catch { }
+    foreach ($d in $dirs) {
+        foreach ($m in @(Get-ChildItem -LiteralPath $d -Filter 'appmanifest_*.acf' -ErrorAction SilentlyContinue)) {
+            $o = Get-AcfValue $m.FullName 'LastOwner'
+            if ($o -match '^[1-9]\d+$') { return $o }
+        }
+    }
+    return ''
+}
+
+# After the client start: did Steam take the library New-SteamLibrary added ($Library)? Reads
+# content_log from $Offset (taken before the start; a copy, the caller keeps its own) for
+#   Loaded <n> apps from install folder "<library>\steamapps\..."  (also for 0 apps)
+#   Triggered async write of Steam library folders configuration   (Steam writes the vdf back)
+# then reads config\libraryfolders.vdf. Returns 'ok', 'refused' (no such line within
+# $libraryAcceptSec) or 'lost' (Steam reset its libraries, or a library from before is missing).
+function Wait-NewLibraryAccepted($Library, [int64]$Offset) {
+    $loadedRe = '(?i)Loaded \d+ apps from install folder "' + [regex]::Escape($Library.Path + '\steamapps')
+    $loaded = $false; $written = $false; $reset = $false
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($sw.Elapsed.TotalSeconds -lt $libraryAcceptSec -and -not $reset -and -not ($loaded -and $written)) {
+        Start-Sleep -Seconds 2
+        foreach ($line in (Read-NewLogLines $steamContentLog ([ref]$Offset))) {
+            if ($line -match $loadedRe) { $loaded = $true }
+            elseif ($line -match 'Triggered async write of Steam library folders configuration') { if ($loaded) { $written = $true } }
+            elseif ($line -match 'library folders configuration will be reset|Load failed: .*libraryfolders\.vdf') { $reset = $true }
+        }
+    }
+    if ($reset) { Write-Log "Steam could not load libraryfolders.vdf and reset its libraries."; return 'lost' }
+    # the async write lands a moment after its log line
+    Start-Sleep -Seconds 3
+    $file = [System.IO.Path]::Combine($seCfg.SteamRoot, 'config', 'libraryfolders.vdf')
+    $blocks = $null
+    for ($try = 1; $try -le 5 -and $null -eq $blocks; $try++) {
+        $blocks = Get-SteamLibraryBlocks (Read-SharedTextFile $file)
+        if ($null -eq $blocks) { Start-Sleep -Seconds 1 }
+    }
+    if ($null -eq $blocks) { Write-Log "libraryfolders.vdf not readable after the start of the Steam client."; return 'lost' }
+    $now = @($blocks | ForEach-Object { "$($_.Path)".TrimEnd('\') })
+    $missing = @($Library.OldPaths | Where-Object { $p = $_; -not ($now | Where-Object { $_ -ieq $p }) })
+    if ($missing.Count -gt 0) { Write-Log "Steam dropped libraries from libraryfolders.vdf: $($missing -join ', ')."; return 'lost' }
+    if (-not $loaded) { return 'refused' }
+    if (-not $written) { Write-Log "Note: Steam loaded the new library $($Library.Path), no write of libraryfolders.vdf seen." }
+    return 'ok'
+}
+
+# Takes back a new library Steam did not take ($State 'refused') or after which Steam lost libraries
+# ($State 'lost'): closes the client, puts back the libraryfolders.vdf backups and starts the client
+# again. Both remove the manifest; 'refused' also removes what New-SteamLibrary created, 'lost' leaves
+# the new folder (it is no library any more after the restore). A restore that cannot be done leaves
+# the pending marker (Set-SteamLibraryRestorePending). Returns the result of Invoke-ClientInstall.
+function Undo-NewLibrary($Library, [string]$State, $manifestPath, $appId) {
+    $code = if ($State -eq 'lost') { 'library_config_lost' } else { 'library_not_created' }
+    $backups = @($Library.Files | Where-Object { $_.Backup } | ForEach-Object { $_.Backup }) -join ', '
+    $reason = if ($State -eq 'lost') { 'Steam dropped libraries from before after the new library was added' } else { "Steam did not load the new library $($Library.Path)" }
+    if (-not (Stop-SteamClientForJob)) {
+        # Steam writes its libraries back when it exits: nothing is restored under a running client
+        $reason += "; the Steam client did not exit, nothing restored (backups: $backups)"
+        Set-SteamLibraryRestorePending $Library 'the Steam client did not exit'
+        Add-PendingCleanup $appId $manifestPath
+        return @{ Result = 'error'; Reason = $reason; Code = $code }
+    }
+    if (Restore-SteamLibraryConfig $Library) {
+        Write-Log "libraryfolders.vdf restored from the backups ($backups)."
+        $reason += '; libraryfolders.vdf restored'
+    } else {
+        $reason += "; libraryfolders.vdf NOT restored, put back by hand from $backups"
+        Set-SteamLibraryRestorePending $Library 'the backups could not be copied back'
+    }
+    if ($State -ne 'lost') {
+        [void](Remove-ClientManifest $manifestPath $appId)
+        if (Remove-SteamLibraryFolder $Library) { Write-Log "New library folder $($Library.Path) removed." }
+        else { $reason += "; $($Library.Path) not fully removed" }
+    } else {
+        # Steam is closed: the manifest goes, the folder with its libraryfolder.vdf stays
+        Remove-ManifestFiles $manifestPath $appId
+        Write-Log "The new library folder $($Library.Path) stays (not registered after the restore), manifest removed."
+    }
+    Start-Sleep -Seconds 2
+    Start-SteamClientForJob
+    return @{ Result = 'error'; Reason = $reason; Code = $code }
+}
+
 # --- one game -------------------------------------------------------------------------------------
 
-function Invoke-ClientInstall($appId, $appName, $installDir, $manifestPath, [bool]$wasInstalled, $position, $count) {
+function Invoke-ClientInstall($appId, $appName, $installDir, $manifestPath, [bool]$wasInstalled, $position, $count, [string]$newLibraryDrive = '') {
     # Returns @{ Result = 'ok' | 'error' | 'game_running'; Reason = '...'; Code = '...' }
+    # $newLibraryDrive: a first install to a drive without a library; New-SteamLibrary adds it while
+    # the client is closed, and $manifestPath lies in it.
     # Elapsed times use UTC (a local clock jumps at daylight saving); log times stay local.
     # Checked again here: a game may have started during the app info call
     $why = Get-GameRunningReason $appId $wasInstalled
@@ -534,11 +633,20 @@ function Invoke-ClientInstall($appId, $appName, $installDir, $manifestPath, [boo
         if (-not (Stop-SteamClientForJob)) {
             return @{ Result = 'error'; Reason = 'the Steam client did not exit'; Code = 'steam_did_not_exit' }
         }
-        $owner = ''
-        foreach ($m in @(Get-ChildItem -LiteralPath $steamapps -Filter 'appmanifest_*.acf' -ErrorAction SilentlyContinue)) {
-            $o = Get-AcfValue $m.FullName 'LastOwner'
-            if ($o -match '^[1-9]\d+$') { $owner = $o; break }
+        $newLibrary = $null
+        if ($newLibraryDrive) {
+            # Only now: Steam is closed (a running game was ruled out above)
+            try {
+                $newLibrary = New-SteamLibrary $seCfg.SteamRoot $newLibraryDrive
+            } catch {
+                $why = $_.Exception.Message
+                $code = if ($_.Exception.Data['Code']) { [string]$_.Exception.Data['Code'] } else { 'library_not_created' }
+                Start-SteamClientForJob
+                return @{ Result = 'error'; Reason = "no new Steam library on ${newLibraryDrive}: $why"; Code = $code }
+            }
+            Write-Log "New Steam library $($newLibrary.Path) added (block $($newLibrary.Index), libraryfolders.vdf backed up)."
         }
+        $owner = Get-ManifestOwner $steamapps
         $lines = @('"AppState"', '{',
             ("`t`"appid`"`t`t`"{0}`"" -f $appId),
             "`t`"Universe`"`t`t`"1`"")
@@ -552,16 +660,32 @@ function Invoke-ClientInstall($appId, $appName, $installDir, $manifestPath, [boo
         try {
             [System.IO.File]::WriteAllText($manifestPath, (($lines -join "`n") + "`n"), (New-Object System.Text.UTF8Encoding $false))
         } catch {
-            $why = $_.Exception.Message
+            $why = "manifest not written: $($_.Exception.Message)"
+            if ($newLibrary) {
+                # Steam is still closed: the new library is taken back at once
+                $restored = Restore-SteamLibraryConfig $newLibrary
+                $removed = Remove-SteamLibraryFolder $newLibrary
+                if ($restored -and $removed) { $why += "; new library $($newLibrary.Path) taken back" }
+                else { $why += "; new library $($newLibrary.Path) not fully taken back" }
+                if (-not $restored) { Set-SteamLibraryRestorePending $newLibrary 'the backups could not be copied back' }
+            }
             Start-SteamClientForJob
-            return @{ Result = 'error'; Reason = "manifest not written: $why"; Code = 'manifest_not_written' }
+            return @{ Result = 'error'; Reason = $why; Code = 'manifest_not_written' }
         }
         $createdManifest = $true
         Write-Log "Manifest written: $manifestPath (installdir='$installDir'), starting the Steam client."
         $logOffset = if (Test-Path -LiteralPath $steamContentLog) { (Get-Item -LiteralPath $steamContentLog).Length } else { [int64]0 }
         Start-Sleep -Seconds 2
         Start-SteamClientForJob
-        # the start timeout counts from the client start, not from before the shutdown
+        if ($newLibrary) {
+            # A copy of the offset: the game's own log lines since the start are read again below
+            $accepted = Wait-NewLibraryAccepted $newLibrary $logOffset
+            if ($accepted -ne 'ok') { return (Undo-NewLibrary $newLibrary $accepted $manifestPath $appId) }
+            # From here the library stays, also when the download fails
+            Write-Log "Steam loaded the new library $($newLibrary.Path)."
+            Remove-OldSteamLibraryBackups $newLibrary
+        }
+        # the start timeout counts from the client start (and the library check), not from before the shutdown
         $triggerUtc = [DateTime]::UtcNow
     } else {
         # Update: steam://validate starts a pending update at once ("Priority First"), without a restart
@@ -769,6 +893,8 @@ function Resolve-NewGameLibrary {
 function Install-Game([string]$appId) {
     # The cheap local checks first, then the one web call (app info), then the space check
     $script:gameIsNew = $false
+    # A drive letter when the game's target drive gets a new library
+    $newLibraryDrive = ''
     $libInfos = @(Get-SteamLibraryInfo $seCfg.SteamRoot)
     $where = Find-SteamGameLibrary $libInfos $appId
     if ($where.OfflineLibrary) {
@@ -784,19 +910,40 @@ function Install-Game([string]$appId) {
         if ($script:targets.ContainsKey($appId)) { Write-Log "appid=$appId is installed in $gameLibrary, the target drive $($script:targets[$appId]) is ignored." }
     } elseif ($script:targets.ContainsKey($appId)) {
         # A first install to the drive chosen in HA: the library there by the rule of the drives list
-        # (Get-SteamDriveLibrary), never another drive. A drive without a Steam library is refused.
+        # (Get-SteamDriveLibrary), never another drive. A suitable drive without any library gets a
+        # new one, <letter>\SteamLibrary (Invoke-ClientInstall). The libraries are read again for
+        # every game, so the next game of the job to that drive finds the library the first one added.
         $letter = $script:targets[$appId]
         if (-not (Test-DriveReady ($letter + '\'))) {
             Complete-Game $appId 'failed' "the target drive $letter is not available" 'drive_unavailable'
             return
         }
         $lib = Get-SteamDriveLibrary $libInfos $letter $(if ($script:newGameLibrary) { $script:newGameLibrary } else { '' })
-        if (-not $lib) {
-            Complete-Game $appId 'failed' "the target drive $letter has no Steam library" 'not_a_library'
-            return
+        if ($lib) {
+            $gameLibrary = $lib.Path
+            Write-Log "Library for appid=${appId}: $gameLibrary (target drive $letter)."
+        } else {
+            $dead = @($libInfos | Where-Object { (Get-SteamDriveLetter $_.Path) -eq $letter }) | Select-Object -First 1
+            if ($dead) {
+                # Steam lists a library there whose folder is gone: not replaced by a second one
+                Complete-Game $appId 'failed' "the library $($dead.Path) on the target drive $letter has no steamapps folder (see libraryfolders.vdf)" 'not_a_library'
+                return
+            }
+            # The folder first (the more precise reason), then the rule of the drives list without its
+            # minimum free space (the space check decides)
+            $gameLibrary = $letter + '\SteamLibrary'
+            $problem = Get-SteamLibraryFolderProblem $gameLibrary
+            if ($problem) {
+                Complete-Game $appId 'failed' "the target drive $letter cannot take a Steam library" 'drive_not_suitable' -detail $problem
+                return
+            }
+            if (-not (@(Get-SteamCandidateDrives 0) | Where-Object { $_.Drive -eq $letter })) {
+                Complete-Game $appId 'failed' "the target drive $letter cannot take a Steam library" 'drive_not_suitable' -detail 'it must be a fixed, ready NTFS drive'
+                return
+            }
+            $newLibraryDrive = $letter
+            Write-Log "Library for appid=${appId}: new library $gameLibrary (target drive $letter has none yet)."
         }
-        $gameLibrary = $lib.Path
-        Write-Log "Library for appid=${appId}: $gameLibrary (target drive $letter)."
         $manifestPath = [System.IO.Path]::Combine($gameLibrary, 'steamapps', ("appmanifest_{0}.acf" -f $appId))
         $script:gameIsNew = $true
     } else {
@@ -886,7 +1033,7 @@ function Install-Game([string]$appId) {
 
     Write-Log "Installing appid=$appId (installdir='$installDir') with the Steam client ($($script:position) of $($appIds.Count)) ..."
     [void](Send-JobState 'downloading' ([ordered]@{ appid = $appId; position = $script:position; count = $appIds.Count; percent = 0; phase = 'prepare'; phase_percent = 0 }))
-    $r = Invoke-ClientInstall $appId $appName $installDir $manifestPath $wasInstalled $script:position $appIds.Count
+    $r = Invoke-ClientInstall $appId $appName $installDir $manifestPath $wasInstalled $script:position $appIds.Count $newLibraryDrive
     if ($r.Result -eq 'ok') {
         Complete-Game $appId 'ok'
     } elseif ($r.Result -eq 'game_running') {

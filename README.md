@@ -127,7 +127,25 @@ drive of the default library is not there (a USB disk unplugged), a first instal
 going to another drive. Games that are installed stay where they are. A single game can go to another
 drive with a Steam library: pick it in the install dialog of the dashboard card, or give the action
 `steam_engine.install` the field `drive` (its letter, e.g. `E`). A drive that is not there fails with
-`drive_unavailable`, a drive without a Steam library with `not_a_library`.
+`drive_unavailable`.
+
+A drive without a Steam library can be picked too, if it is a fixed NTFS drive (the card offers those
+with at least 10 GB free). The first install there creates the library: while the Steam client is
+closed for the job, Steam Engine makes the folder `<drive>:\SteamLibrary` and adds it to Steam's
+list of libraries (`libraryfolders.vdf`), as Steam's *Add drive* does. A drive that has a folder
+`SteamLibrary` with something in it is never used for that (`drive_not_suitable`). The safety net:
+both copies of `libraryfolders.vdf` are saved first (`.bak_<time>` next to them), the new list is
+checked before and after it is written, and after the client starts Steam Engine waits until Steam
+has loaded the new library and checks that every old library is still in Steam's list. If Steam does
+not take the new library, the old list is put back and the game fails with `library_not_created`;
+if Steam lost one of the old libraries, the old list is put back too (`library_config_lost`). In
+that case `<drive>:\SteamLibrary` stays on the drive, and the drive is not offered again until you
+delete that folder or add it in Steam's storage settings. If the old list cannot be put back (the
+Steam client did not close), Steam Engine writes `libraryfolders.vdf.restore_pending` in Steam's
+`config` folder with the backups to copy back by hand, and creates no new library until that file is
+deleted. A library once created stays, also when the download fails later; further games to that drive go to
+it. While a game runs the Steam client cannot restart, so the install waits for the game to close,
+as every first install does.
 
 Games are installed and updated by the Steam client itself: a first install writes a small
 `appmanifest_<appid>.acf` into Steam's default library and restarts the client, an update is
@@ -518,9 +536,10 @@ the game's sheet, which keeps the app ID of the game tapped in the same way.
 
 - **Uninstall** always asks first, in a dialog with the game's name, its size and picture. The
   dialog keeps the game that was tapped, whatever the list does meanwhile. **Install** asks too
-  (a first install can be many GB). With two or more drives with a Steam library the install dialog
+  (a first install can be many GB). With two or more drives to pick from the install dialog
   offers the drive, each with its free space and a star after Steam's default, which is picked at
-  first; the drive picked is always sent with the install, also the default. *Update*, *Install all*, *Start* and the auto-update switch do
+  first: the drives with a Steam library, then the drives without one with the hint *new Steam
+  library* (the install creates it there, see above); the drive picked is always sent with the install, also the default. *Update*, *Install all*, *Start* and the auto-update switch do
   not ask.
 - The card says what happened, with the game's name: started or queued, rejected with the reason
   (e.g. a game is running, the agent cannot be reached, already in the job or the queue), and done
@@ -701,7 +720,7 @@ views:
 
 | Service | Purpose |
 |---|---|
-| `steam_engine.install` | Install or update games (`appid`, several allowed); queued if a job runs, a game the job or the queue has already is not added again. Optional `drive`: the letter of the drive with a Steam library for a first install (without or empty: Steam's default library); a queued game takes a new drive until the PC has started its job, an installed game stays where it is |
+| `steam_engine.install` | Install or update games (`appid`, several allowed); queued if a job runs, a game the job or the queue has already is not added again. Optional `drive`: the letter of the drive for a first install, with a Steam library or without (the install creates one there; without or empty: Steam's default library); a queued game takes a new drive until the PC has started its job, an installed game stays where it is |
 | `steam_engine.uninstall` | Uninstall a game (`appid`, one) |
 | `steam_engine.check_updates` | Check for updates now |
 | `steam_engine.check_owned` | Check for new purchases now |

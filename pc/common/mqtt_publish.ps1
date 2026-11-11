@@ -327,8 +327,9 @@ function Get-SteamDriveLetter([string]$Path) {
 # Drives that could take a new library: fixed (a USB disk that reports itself as fixed too), ready,
 # NTFS (exFAT and ReFS not yet tested with Steam), with a letter and at least $MinFreeGb free. Each as
 # Drive ('D:'), FreeGb, TotalGb. Only reads; may wake a sleeping hard disk, so the agent calls it
-# seldom. A drive with <letter>:\SteamLibrary\libraryfolder.vdf is left out: a library Steam does not
-# list (any more) is not handled yet. Libraries are not taken out here (Get-SteamDriveList does that).
+# seldom. A drive whose <letter>:\SteamLibrary cannot become a new library is left out
+# (Get-SteamLibraryFolderProblem: an old libraryfolder.vdf, a folder that is not empty), so HA only
+# offers drives an install accepts. Libraries are not taken out here (Get-SteamDriveList does that).
 function Get-SteamCandidateDrives([int]$MinFreeGb = 10) {
     $out = New-Object System.Collections.ArrayList
     $all = @()
@@ -341,7 +342,7 @@ function Get-SteamCandidateDrives([int]$MinFreeGb = 10) {
             if (-not $letter) { continue }
             $free = [int][math]::Floor($d.AvailableFreeSpace / 1GB)
             if ($free -lt $MinFreeGb) { continue }
-            if (Test-Path -LiteralPath ($letter + '\SteamLibrary\libraryfolder.vdf')) { continue }
+            if (Get-SteamLibraryFolderProblem ($letter + '\SteamLibrary')) { continue }
             [void]$out.Add([pscustomobject]@{ Drive = $letter; FreeGb = $free; TotalGb = [int][math]::Round($d.TotalSize / 1GB) })
         } catch { }
     }
@@ -404,6 +405,346 @@ function Get-SteamDriveList($LibInfos, $Default, $CandidateDrives, [hashtable]$D
     }
     # The default first, the rest in its order
     return @(@($list | Where-Object { $_['default'] }) + @($list | Where-Object { -not $_['default'] }))
+}
+
+# --- new Steam library ---------------------------------------------------------------------------
+# Steam has no interface to add a library. With the client closed, New-SteamLibrary adds one the way
+# Steam's own storage manager stores it: <X>:\SteamLibrary\steamapps, a libraryfolder.vdf in the folder
+# and a new block in libraryfolders.vdf (config\ and the copy in steamapps\, which Steam reads at its
+# start). Steam resets ALL libraries to its main folder when it cannot parse libraryfolders.vdf, so
+# every step is checked, the old file is kept as a backup and put back on any failure.
+
+# The library blocks of a libraryfolders.vdf text as a list of Index, Path (unescaped) and ContentId,
+# or $null when the text is not a complete, well-formed libraryfolders.vdf (braces, quotes, nothing
+# after the last brace but white space).
+function Get-SteamLibraryBlocks([string]$Text) {
+    if (-not $Text) { return $null }
+    $tokens = [regex]::Matches($Text, '"((?:[^"\\]|\\.)*)"|\{|\}|(\S)')
+    $blocks = New-Object System.Collections.ArrayList
+    $depth = 0; $done = $false; $key = $null; $blockKey = $null; $cur = $null; $first = $true
+    foreach ($t in $tokens) {
+        if ($t.Groups[2].Success -or $done) { return $null }
+        if ($first) {
+            if ($t.Value -ne '"libraryfolders"') { return $null }
+            $first = $false
+            continue
+        }
+        if ($t.Value -eq '{') {
+            if ($null -eq $key -and $depth -gt 0) { return $null }
+            $depth++
+            if ($depth -eq 2) { $blockKey = $key; $cur = @{ Path = $null; ContentId = $null } }
+            $key = $null
+        } elseif ($t.Value -eq '}') {
+            if ($null -ne $key -or $depth -le 0) { return $null }
+            if ($depth -eq 2 -and $blockKey -match '^\d+$') {
+                [void]$blocks.Add([pscustomobject]@{ Index = [int]$blockKey; Path = $cur.Path; ContentId = $cur.ContentId })
+            }
+            $depth--
+            if ($depth -eq 0) { $done = $true }
+        } elseif ($null -eq $key) {
+            if ($depth -eq 0) { return $null }
+            $key = $t.Groups[1].Value
+        } else {
+            if ($depth -eq 2) {
+                $v = [regex]::Replace($t.Groups[1].Value, '\\(.)', '$1')
+                if ($key -ieq 'path') { $cur.Path = $v } elseif ($key -ieq 'contentid') { $cur.ContentId = $v }
+            }
+            $key = $null
+        }
+    }
+    if (-not $done) { return $null }
+    return , @($blocks.ToArray())
+}
+
+# Why $LibraryPath cannot become a new library, or '' when it can: it must not exist or be an empty
+# folder. An old library (libraryfolder.vdf) is never taken over or overwritten. Only reads.
+function Get-SteamLibraryFolderProblem([string]$LibraryPath) {
+    try {
+        if ([System.IO.File]::Exists($LibraryPath)) { return "$LibraryPath is a file" }
+        if (-not [System.IO.Directory]::Exists($LibraryPath)) { return '' }
+        if ([System.IO.File]::Exists([System.IO.Path]::Combine($LibraryPath, 'libraryfolder.vdf'))) { return "$LibraryPath holds an old Steam library (libraryfolder.vdf)" }
+        if (@([System.IO.Directory]::EnumerateFileSystemEntries($LibraryPath)).Count -gt 0) { return "$LibraryPath is not empty" }
+        return ''
+    } catch {
+        return "$LibraryPath cannot be read: $($_.Exception.Message)"
+    }
+}
+
+# $true when a Steam client of $SteamRoot runs (a process whose path cannot be read counts as one)
+function Test-SteamClientRunningFrom([string]$SteamRoot) {
+    foreach ($p in @(Get-Process -Name steam -ErrorAction SilentlyContinue)) {
+        $exe = $null
+        try { $exe = $p.Path } catch { }
+        if (-not $exe) { return $true }
+        if ([System.IO.Path]::GetDirectoryName($exe).TrimEnd('\') -ieq $SteamRoot.TrimEnd('\')) { return $true }
+    }
+    return $false
+}
+
+# Writes $Bytes to $Path through a temporary file and File.Replace, so a reader never sees half a file
+function Write-SteamFileAtomic([string]$Path, [byte[]]$Bytes) {
+    $tmp = $Path + '.steamengine_new'
+    try {
+        [System.IO.File]::WriteAllBytes($tmp, $Bytes)
+        if ([System.IO.File]::Exists($Path)) {
+            # [NullString]::Value: a plain $null would arrive as '' (no backup file wanted here)
+            [System.IO.File]::Replace($tmp, $Path, [NullString]::Value)
+        } else {
+            [System.IO.File]::Move($tmp, $Path)
+        }
+    } finally {
+        if ([System.IO.File]::Exists($tmp)) { try { [System.IO.File]::Delete($tmp) } catch { } }
+    }
+}
+
+# Puts back the libraryfolders.vdf files New-SteamLibrary changed (its result $Library): the backup,
+# or no file where none was. $true when every file is back byte for byte. Only while Steam is closed.
+function Restore-SteamLibraryConfig($Library) {
+    $ok = $true
+    foreach ($f in @($Library.Files)) {
+        try {
+            if ($f.Backup) {
+                $a = [System.BitConverter]::ToString([System.IO.File]::ReadAllBytes($f.Backup))
+                # a file that was never changed (its write failed) is left as it is
+                if ([System.IO.File]::Exists($f.File) -and [System.BitConverter]::ToString([System.IO.File]::ReadAllBytes($f.File)) -eq $a) { continue }
+                [System.IO.File]::Copy($f.Backup, $f.File, $true)
+                if ([System.BitConverter]::ToString([System.IO.File]::ReadAllBytes($f.File)) -ne $a) { $ok = $false }
+            } elseif ([System.IO.File]::Exists($f.File)) {
+                [System.IO.File]::Delete($f.File)
+            }
+        } catch {
+            $ok = $false
+        }
+    }
+    return $ok
+}
+
+# The marker of a libraryfolders.vdf that could not be put back after a failed new library: it names
+# the backups to restore by hand. While it exists New-SteamLibrary refuses and no backup is removed,
+# so the only good copy is never lost. The user deletes it after the restore.
+function Get-SteamLibraryRestorePendingFile([string]$SteamRoot) {
+    return [System.IO.Path]::Combine($SteamRoot.TrimEnd('\'), 'config', 'libraryfolders.vdf.restore_pending')
+}
+
+# Writes that marker for $Library (the result of New-SteamLibrary) with its backups; $Why one line
+function Set-SteamLibraryRestorePending($Library, [string]$Why) {
+    $lines = @('libraryfolders.vdf was not put back after a new Steam library failed: ' + $Why,
+        'Close Steam, copy each backup over its file, then delete this file:')
+    foreach ($f in @($Library.Files)) {
+        if ($f.Backup) { $lines += ('{0} -> {1}' -f $f.Backup, $f.File) } else { $lines += ('(no backup, delete) {0}' -f $f.File) }
+    }
+    try {
+        [System.IO.File]::AppendAllText((Get-SteamLibraryRestorePendingFile $Library.SteamRoot), (($lines -join "`r`n") + "`r`n"), (New-Object System.Text.UTF8Encoding $false))
+    } catch { }
+}
+
+# Removes older libraryfolders.vdf.bak_<yyyyMMdd_HHmmss> next to the backups of $Library, once Steam
+# took the new library and kept every library from before (never while a restore is pending).
+function Remove-OldSteamLibraryBackups($Library) {
+    if ([System.IO.File]::Exists((Get-SteamLibraryRestorePendingFile $Library.SteamRoot))) { return }
+    foreach ($f in @($Library.Files)) {
+        if (-not $f.Backup) { continue }
+        try {
+            $dir = [System.IO.Path]::GetDirectoryName($f.File)
+            foreach ($o in @([System.IO.Directory]::GetFiles($dir, 'libraryfolders.vdf.bak_*'))) {
+                if ($o -ine $f.Backup -and [System.IO.Path]::GetFileName($o) -match '^libraryfolders\.vdf\.bak_\d{8}_\d{6}$') { [System.IO.File]::Delete($o) }
+            }
+        } catch { }
+    }
+}
+
+# Removes what New-SteamLibrary created in the library folder (its result $Library): its
+# libraryfolder.vdf, then folders that are empty (Steam may have added some), the library folder only
+# when New-SteamLibrary made it. Files Steam put there stay. $true when nothing of it is left.
+function Remove-SteamLibraryFolder($Library) {
+    $path = $Library.Path
+    try {
+        if ($Library.CreatedMarker) {
+            $marker = [System.IO.Path]::Combine($path, 'libraryfolder.vdf')
+            if ([System.IO.File]::Exists($marker)) { [System.IO.File]::Delete($marker) }
+        }
+        if ($Library.CreatedSteamapps -and [System.IO.Directory]::Exists($path)) {
+            # deepest first; a folder with a file in it stays, and so do its parents
+            $dirs = @([System.IO.Directory]::GetDirectories([System.IO.Path]::Combine($path, 'steamapps'), '*', 'AllDirectories') | Sort-Object Length -Descending)
+            foreach ($d in ($dirs + @([System.IO.Path]::Combine($path, 'steamapps')))) {
+                if ([System.IO.Directory]::Exists($d) -and @([System.IO.Directory]::EnumerateFileSystemEntries($d)).Count -eq 0) { [System.IO.Directory]::Delete($d) }
+            }
+        }
+        if ($Library.CreatedRoot -and [System.IO.Directory]::Exists($path) -and @([System.IO.Directory]::EnumerateFileSystemEntries($path)).Count -eq 0) {
+            [System.IO.Directory]::Delete($path)
+        }
+    } catch {
+        return $false
+    }
+    if ($Library.CreatedRoot) { return -not [System.IO.Directory]::Exists($path) }
+    return -not [System.IO.Directory]::Exists([System.IO.Path]::Combine($path, 'steamapps'))
+}
+
+# Adds the Steam library <Drive>\SteamLibrary (Drive like 'E:'). Only while the Steam client of
+# $SteamRoot is closed (refused otherwise). -LibraryPath gives another folder instead (tests).
+# Refused (nothing changed, exception Data['Code'] = 'drive_not_suitable'): Steam runs, a library is
+# registered on that drive or at that path, or the folder exists and is not empty or holds an old
+# library (libraryfolder.vdf). Refused with 'library_not_created': an earlier failure left a restore
+# pending (Get-SteamLibraryRestorePendingFile). Steps: the new libraryfolders.vdf text is built and checked first (it
+# must parse, keep every old block with its index, path and contentid, and add exactly the new one);
+# then both libraryfolders.vdf are backed up as <file>.bak_<yyyyMMdd_HHmmss> (older ones are removed
+# only after Steam took the library, Remove-OldSteamLibraryBackups), the folders and libraryfolder.vdf are created, both libraryfolders.vdf written
+# atomically and read back. Any failure after the first change puts the backups back, removes what
+# was created and throws (Data['Code'] = 'library_not_created'); a restore that fails leaves the
+# pending marker. Returns SteamRoot, Path, ContentId, Index, OldPaths (the library paths in libraryfolders.vdf before), Files (File, Backup per
+# libraryfolders.vdf, Backup $null when there was none), CreatedRoot, CreatedSteamapps, CreatedMarker:
+# what Restore-SteamLibraryConfig and Remove-SteamLibraryFolder need to take it back.
+function New-SteamLibrary([string]$SteamRoot, [string]$Drive, [string]$LibraryPath = '') {
+    $fail = {
+        param([string]$Message, [string]$Code)
+        $ex = New-Object System.InvalidOperationException($Message)
+        $ex.Data['Code'] = $Code
+        throw $ex
+    }
+    $SteamRoot = $SteamRoot.TrimEnd('\')
+    $letter = Get-SteamDriveLetter ($Drive.TrimEnd(':', '\') + ':\')
+    if (-not $letter) { & $fail "no drive letter in '$Drive'" 'drive_not_suitable' }
+    if (-not $LibraryPath) { $LibraryPath = $letter + '\SteamLibrary' }
+    $LibraryPath = $LibraryPath.TrimEnd('\')
+    if (Test-SteamClientRunningFrom $SteamRoot) { & $fail 'the Steam client is running' 'drive_not_suitable' }
+    $pending = Get-SteamLibraryRestorePendingFile $SteamRoot
+    if ([System.IO.File]::Exists($pending)) { & $fail "an earlier new library left libraryfolders.vdf unrestored, see $pending" 'library_not_created' }
+
+    # The current state: both files, read once (Steam is closed, nobody writes them)
+    $files = @(
+        [System.IO.Path]::Combine($SteamRoot, 'config', 'libraryfolders.vdf'),
+        [System.IO.Path]::Combine($SteamRoot, 'steamapps', 'libraryfolders.vdf'))
+    $old = @{}
+    $source = $null
+    foreach ($f in $files) {
+        if (-not [System.IO.File]::Exists($f)) { continue }
+        $bytes = [System.IO.File]::ReadAllBytes($f)
+        $bom = $bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF
+        $text = if ($bom) { [System.Text.Encoding]::UTF8.GetString($bytes, 3, $bytes.Length - 3) } else { [System.Text.Encoding]::UTF8.GetString($bytes) }
+        $blocks = Get-SteamLibraryBlocks $text
+        if ($null -eq $blocks) { & $fail "$f cannot be parsed" 'library_not_created' }
+        foreach ($b in $blocks) { $old[('{0}|{1}|{2}' -f $b.Index, "$($b.Path)".ToLowerInvariant(), $b.ContentId)] = $b }
+        # config\ counts (Steam keeps both the same); the steamapps copy when it is the only one
+        if (-not $source) { $source = [pscustomobject]@{ Text = $text; Bom = $bom; Blocks = $blocks } }
+    }
+    if (-not $source) { & $fail 'no libraryfolders.vdf found' 'library_not_created' }
+    $oldBlocks = @($old.Values)
+    $libs = @(Get-SteamLibraryInfo $SteamRoot)
+    foreach ($l in $libs) {
+        if ((Get-SteamDriveLetter $l.Path) -eq $letter) { & $fail "a Steam library is registered on $letter already ($($l.Path))" 'drive_not_suitable' }
+        if ($l.Path -ieq $LibraryPath) { & $fail "$LibraryPath is registered as a Steam library already" 'drive_not_suitable' }
+    }
+    foreach ($b in $oldBlocks) {
+        if ("$($b.Path)".TrimEnd('\') -ieq $LibraryPath) { & $fail "$LibraryPath is registered as a Steam library already" 'drive_not_suitable' }
+    }
+    $problem = Get-SteamLibraryFolderProblem $LibraryPath
+    if ($problem) { & $fail $problem 'drive_not_suitable' }
+    $root = [System.IO.Path]::GetPathRoot($LibraryPath)
+    if (-not [System.IO.Directory]::Exists($root)) { & $fail "the drive $root is not there" 'drive_not_suitable' }
+
+    # A new contentid: 1..2^63-1, none of the others
+    $ids = @($oldBlocks | ForEach-Object { $_.ContentId })
+    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    $buf = New-Object byte[] 8
+    do {
+        $rng.GetBytes($buf)
+        $cid = [System.BitConverter]::ToInt64($buf, 0) -band [int64]::MaxValue
+    } while ($cid -eq 0 -or $ids -contains "$cid")
+    $rng.Dispose()
+    $contentId = "$cid"
+    $index = 1
+    foreach ($b in $oldBlocks) { if ($b.Index -ge $index) { $index = $b.Index + 1 } }
+
+    # The new text: one block more before the last brace, in Steam's layout (tabs, its line ending)
+    $text = $source.Text
+    $nl = if ($text.Contains("`r`n")) { "`r`n" } else { "`n" }
+    $esc = $LibraryPath.Replace('\', '\\')
+    $block = (@(
+        "`t`"$index`"", "`t{",
+        "`t`t`"path`"`t`t`"$esc`"",
+        "`t`t`"label`"`t`t`"`"",
+        "`t`t`"contentid`"`t`t`"$contentId`"",
+        "`t`t`"totalsize`"`t`t`"0`"",
+        "`t`t`"update_clean_bytes_tally`"`t`t`"0`"",
+        "`t`t`"time_last_update_verified`"`t`t`"0`"",
+        "`t`t`"apps`"", "`t`t{", "`t`t}", "`t}") -join $nl) + $nl
+    $last = $text.LastIndexOf('}')
+    $lineStart = $text.LastIndexOf("`n", [Math]::Max(0, $last - 1)) + 1
+    if ($lineStart -le 0 -or $text.Substring($lineStart, $last - $lineStart).Trim()) {
+        $newText = $text.Substring(0, $last) + $nl + $block + $text.Substring($last)
+    } else {
+        $newText = $text.Substring(0, $lineStart) + $block + $text.Substring($lineStart)
+    }
+    $want = [pscustomobject]@{ Index = $index; Path = $LibraryPath; ContentId = $contentId }
+    if (-not (Test-SteamLibraryConfig $newText $oldBlocks $want)) { & $fail 'the new libraryfolders.vdf did not pass the check, nothing changed' 'library_not_created' }
+    $newBytes = [System.Text.Encoding]::UTF8.GetBytes($newText)
+    if ($source.Bom) { $newBytes = [byte[]](@(0xEF, 0xBB, 0xBF) + $newBytes) }
+
+    $result = [pscustomobject]@{
+        SteamRoot = $SteamRoot; Path = $LibraryPath; ContentId = $contentId; Index = $index
+        OldPaths = @($oldBlocks | ForEach-Object { "$($_.Path)".TrimEnd('\') } | Sort-Object -Unique)
+        Files = @(); CreatedRoot = $false; CreatedSteamapps = $false; CreatedMarker = $false
+    }
+    $stamp = [DateTime]::Now.ToString('yyyyMMdd_HHmmss', [System.Globalization.CultureInfo]::InvariantCulture)
+    try {
+        foreach ($f in $files) {
+            $bak = $null
+            if ([System.IO.File]::Exists($f)) {
+                $bak = $f + '.bak_' + $stamp
+                [System.IO.File]::Copy($f, $bak, $true)
+            }
+            $result.Files += [pscustomobject]@{ File = $f; Backup = $bak }
+        }
+        if (-not [System.IO.Directory]::Exists($LibraryPath)) {
+            [void][System.IO.Directory]::CreateDirectory($LibraryPath)
+            $result.CreatedRoot = $true
+        }
+        $steamapps = [System.IO.Path]::Combine($LibraryPath, 'steamapps')
+        [void][System.IO.Directory]::CreateDirectory($steamapps)
+        $result.CreatedSteamapps = $true
+        $marker = (@('"libraryfolder"', '{',
+            "`t`"contentid`"`t`t`"$contentId`"",
+            "`t`"label`"`t`t`"`"",
+            ("`t`"launcher`"`t`t`"{0}`"" -f [System.IO.Path]::Combine($SteamRoot, 'steam.exe').Replace('\', '\\')),
+            '}') -join $nl) + $nl
+        [System.IO.File]::WriteAllText([System.IO.Path]::Combine($LibraryPath, 'libraryfolder.vdf'), $marker, (New-Object System.Text.UTF8Encoding $false))
+        $result.CreatedMarker = $true
+        foreach ($f in $files) {
+            if (-not [System.IO.Directory]::Exists([System.IO.Path]::GetDirectoryName($f))) { continue }
+            Write-SteamFileAtomic $f $newBytes
+            # read back: what Steam will read
+            $back = [System.IO.File]::ReadAllBytes($f)
+            if ([System.BitConverter]::ToString($back) -ne [System.BitConverter]::ToString($newBytes)) { throw "$f differs after writing" }
+            $t = if ($source.Bom) { [System.Text.Encoding]::UTF8.GetString($back, 3, $back.Length - 3) } else { [System.Text.Encoding]::UTF8.GetString($back) }
+            if (-not (Test-SteamLibraryConfig $t $oldBlocks $want)) { throw "$f did not pass the check after writing" }
+        }
+    } catch {
+        $why = $_.Exception.Message
+        $restored = Restore-SteamLibraryConfig $result
+        $removed = Remove-SteamLibraryFolder $result
+        $msg = "new library $LibraryPath not created: $why"
+        if (-not $restored) {
+            $msg += '; libraryfolders.vdf NOT restored, backups: ' + (@($result.Files | Where-Object { $_.Backup } | ForEach-Object { $_.Backup }) -join ', ')
+            Set-SteamLibraryRestorePending $result $why
+        }
+        if (-not $removed) { $msg += "; $LibraryPath not fully removed" }
+        & $fail $msg 'library_not_created'
+    }
+    return $result
+}
+
+# $true when $Text is a well-formed libraryfolders.vdf that keeps every block of $OldBlocks (same
+# index, path and contentid) and has $New (Index, Path, ContentId) as the only other block
+function Test-SteamLibraryConfig([string]$Text, $OldBlocks, $New) {
+    $blocks = Get-SteamLibraryBlocks $Text
+    if ($null -eq $blocks) { return $false }
+    if ($blocks.Count -ne @($OldBlocks).Count + 1) { return $false }
+    $have = @{}
+    foreach ($b in $blocks) { $have[('{0}|{1}|{2}' -f $b.Index, "$($b.Path)".ToLowerInvariant(), $b.ContentId)] = $true }
+    foreach ($b in @($OldBlocks)) {
+        if (-not $have.ContainsKey(('{0}|{1}|{2}' -f $b.Index, "$($b.Path)".ToLowerInvariant(), $b.ContentId))) { return $false }
+    }
+    return $have.ContainsKey(('{0}|{1}|{2}' -f $New.Index, $New.Path.ToLowerInvariant(), $New.ContentId))
 }
 
 # --- Steam client --------------------------------------------------------------------------------

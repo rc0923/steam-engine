@@ -272,9 +272,12 @@ test('the model reads the entity IDs given by steam_engine/entities', () => {
   assert.equal(model.purchasesEntity, 'switch.buy');
   assert.equal(model.purchasesOn, false);
   assert.equal(model.free.free, 120.5);
-  // Drives without a library are left out (they come with libraries created by the PC)
+  // Drives without a library are kept apart (the install dialog offers them, the tab Space does not)
   assert.deepEqual(model.free.drives, [
     { label: 'F:', letter: 'f', path: 'F:\\SteamLibrary', free_gb: 120.5, total_gb: 931, default: true },
+  ]);
+  assert.deepEqual(model.free.noLibrary, [
+    { label: 'D:', letter: 'd', path: '', free_gb: 1595, total_gb: 1863, default: false },
   ]);
   assert.equal(card.gameName('en', model.names, '1'), 'One');
   assert.equal(card.gameName('de', model.names, '77'), 'Spiel 77');
@@ -1199,35 +1202,53 @@ const F = { drive: 'F:', free_gb: 1179, total_gb: 1863, library: 'F:\\SteamLibra
 const C = { drive: 'C:', free_gb: 360, total_gb: 476, library: 'C:\\Program Files (x86)\\Steam', default: false };
 const D = { drive: 'D:', free_gb: 1595, total_gb: 1863, library: null, default: false };
 
-test('the install dialog offers the drives with a library only when there are two or more', () => {
+test('the install dialog offers the drives with a library, then those without, from two on', () => {
   const config = card.normalizeConfig({ show_images: false });
   const request = { action: 'install', appid: '440', name: 'TF2' };
-  // One drive with a library (and one without): no choice, nothing to send
-  const one = { pcOn: true, free: card.freeSpace(freeState([F, D])) };
+  // One drive with a library and nothing else: no choice, nothing to send
+  const one = { pcOn: true, free: card.freeSpace(freeState([F])) };
   assert.deepEqual(card.driveChoices(one), []);
   const plain = card.confirmContent('en', request, one, config, 'en');
   assert.deepEqual([plain.drives, plain.driveLabel], [[], '']);
-  // No data, an old agent without drives, a model without free space
+  // No data, an old agent without drives, a model without free space or without noLibrary
   assert.deepEqual(card.driveChoices({ free: card.freeSpace(state('5', {})) }), []);
   assert.deepEqual(card.driveChoices({ free: null }), []);
   assert.deepEqual(card.driveChoices(undefined), []);
+  assert.deepEqual(card.driveChoices({ free: { free: 5, drives: [{ ...F, letter: 'f' }] } }), []);
   assert.deepEqual(card.confirmContent('en', request, { pcOn: true }, config, 'en').drives, []);
 
-  // Two drives with a library: Steam's default is checked and starred
+  // One library and one drive without: a choice, the empty drive with its hint
+  const withEmpty = { pcOn: true, free: card.freeSpace(freeState([F, D])) };
+  assert.deepEqual(card.driveChoices(withEmpty).map((d) => [d.letter, d.newLibrary]), [['f', false], ['d', true]]);
+  const e = card.confirmContent('en', request, withEmpty, config, 'en');
+  assert.equal(e.driveLabel, 'Install to');
+  assert.deepEqual(e.drives, [
+    { letter: 'f', label: 'F:', free: '1,179\ GB free', note: '', default: true, checked: true },
+    { letter: 'd', label: 'D:', free: '1,595\ GB free', note: 'new Steam library', default: false, checked: false },
+  ]);
+  assert.deepEqual(card.confirmContent('de', request, withEmpty, config, 'de').drives.map((d) => d.note), ['', 'neue Steam-Bibliothek']);
+  // Only drives without a library (Steam's folder holds the only library, but on no letter): a choice too
+  const empties = { pcOn: true, free: card.freeSpace(freeState([D, { ...D, drive: 'E:', free_gb: 50 }])) };
+  assert.deepEqual(card.confirmContent('en', request, empties, config, 'en').drives.map((d) => [d.letter, d.checked]), [['d', true], ['e', false]]);
+
+  // Two drives with a library and one without: libraries first, Steam's default checked and starred
   const two = { pcOn: true, free: card.freeSpace(freeState([C, F, D])) };
   const c = card.confirmContent('en', request, two, config, 'en');
   assert.equal(c.driveLabel, 'Install to');
   assert.deepEqual(c.drives, [
-    { letter: 'c', label: 'C:', free: '360 GB free', default: false, checked: false },
-    { letter: 'f', label: 'F:', free: '1,179 GB free', default: true, checked: true },
+    { letter: 'c', label: 'C:', free: '360\ GB free', note: '', default: false, checked: false },
+    { letter: 'f', label: 'F:', free: '1,179\ GB free', note: '', default: true, checked: true },
+    { letter: 'd', label: 'D:', free: '1,595\ GB free', note: 'new Steam library', default: false, checked: false },
   ]);
   assert.equal(card.confirmContent('de', request, two, config, 'de').driveLabel, 'Installieren auf');
   // Without a marked default the first drive is checked
   const unmarked = { pcOn: true, free: card.freeSpace(freeState([C, { ...F, default: false }])) };
   assert.deepEqual(card.confirmContent('en', request, unmarked, config, 'en').drives.map((d) => d.checked), [true, false]);
-  // An entry without a drive letter cannot be sent, a letter is offered once
-  const odd = { pcOn: true, free: card.freeSpace(freeState([F, { ...C, drive: '' }, { ...F, default: false, library: 'F:\\Other' }])) };
+  // An entry without a drive letter cannot be sent, a letter is offered once (a library wins over
+  // a drive without one), a default mark on a drive without a library counts for nothing
+  const odd = { pcOn: true, free: card.freeSpace(freeState([F, { ...C, drive: '' }, { ...F, default: false, library: 'F:\\Other' }, { ...D, drive: 'F:' }, { ...D, drive: '' }])) };
   assert.deepEqual(card.driveChoices(odd), []);
+  assert.deepEqual(card.freeSpace(freeState([{ ...D, default: true }])).noLibrary.map((d) => d.default), [false]);
   // Uninstall and the PC dialogs never offer drives
   assert.deepEqual(card.confirmContent('en', { action: 'uninstall', appid: '440', name: 'TF2' }, two, config, 'en').drives, []);
   assert.deepEqual(card.confirmContent('en', { action: 'pc_restart' }, two, config, 'en').drives, []);
@@ -1245,5 +1266,8 @@ test('the tab Space lists the drives with a library and stars the default', () =
     { label: 'C:', path: 'C:\\Program Files (x86)\\Steam', text: '360 GB free of 476 GB', hasTotal: true, used: 24, default: false },
   ]);
   assert.deepEqual(card.driveRows('en', 'en', null), []);
+  // Drives without a library stay out of the tab, also when they are the only ones
+  const onlyEmpty = card.freeSpace(freeState([D]));
+  assert.deepEqual([onlyEmpty.drives, card.driveRows('en', 'en', onlyEmpty)], [[], []]);
   assert.equal(card.t('de', 'drive_default'), 'Steam-Standard für neue Spiele');
 });

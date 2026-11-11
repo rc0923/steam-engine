@@ -25,7 +25,7 @@ Retained topics keep their last message, so Home Assistant has the state again a
 
 | Command | Effect |
 |---|---|
-| `install:<appid>[@<letter>],<appid>[@<letter>]` | install or update these games with the Steam client (an app ID given twice counts once: its first part counts). `@<letter>` is the target drive of a first install, a lower-case letter like `install:440@e,570` (never a path): the game goes to the Steam library on that drive (several there: the same one `drives` names), never to another drive; without it to Steam's default library. An installed game stays where it is and ignores the target. One job at a time: games the running job has, or a job that ended since the command came, are left out (so the same command sent again runs once); the others wait for a running install job, and up to 10 minutes for anything else (an uninstall). Nothing is sent on `steam/job` while they wait |
+| `install:<appid>[@<letter>],<appid>[@<letter>]` | install or update these games with the Steam client (an app ID given twice counts once: its first part counts). `@<letter>` is the target drive of a first install, a lower-case letter like `install:440@e,570` (never a path): the game goes to the Steam library on that drive (several there: the same one `drives` names), never to another drive; a drive without a library gets a new one, `<letter>:\SteamLibrary` (see *New library* below); without `@<letter>` to Steam's default library. An installed game stays where it is and ignores the target. One job at a time: games the running job has, or a job that ended since the command came, are left out (so the same command sent again runs once); the others wait for a running install job, and up to 10 minutes for anything else (an uninstall). Nothing is sent on `steam/job` while they wait |
 | `library` | send the library again |
 | `uninstall:<appid>` | uninstall a game |
 | `launch:<appid>` | start a game with `steam://rungameid/<appid>`; Steam starts first if it does not run |
@@ -64,7 +64,8 @@ alone does not count, so it does not block the shutdown for good.
   the default one wins, else the one with the lowest number in `libraryfolders.vdf`. An install
   with a target drive uses the same library.
 - Drives without a library: fixed drives (a USB disk that reports itself as fixed too) that are
-  ready, NTFS, have a letter and at least 10 GB free. They are looked for at most every 5 minutes (it
+  ready, NTFS, have a letter and at least 10 GB free. A first install there creates the library
+  (see *New library* below). They are looked for at most every 5 minutes (it
   may wake sleeping hard disks; nothing is written), their space is from that time. Left out: drives
   that hold a library Steam lists but whose folder is gone, and drives with a
   `<letter>:\SteamLibrary\libraryfolder.vdf` that Steam does not list (not handled yet).
@@ -75,6 +76,41 @@ alone does not count, so it does not block the shutdown for good.
 - Order: the default, then the libraries by letter, then the drives without a library by letter.
 
 The sensor `library_free` has `drives` as its attribute (an empty list when a state has none).
+
+### New library
+
+A first install to a drive without a Steam library (`install:<appid>@<letter>`) adds the library
+`<letter>:\SteamLibrary` while the job has the Steam client closed for the install (so not while a
+game runs: the game is reported as `game_running` and keeps its target in HA). Steam has no
+interface for this, so the job writes what Steam's storage manager writes:
+
+1. Checked again first: the drive is fixed, ready, NTFS and has no library Steam lists;
+   `<letter>:\SteamLibrary` does not exist or is empty (an old library there, with its
+   `libraryfolder.vdf`, is never taken over or overwritten). Otherwise `drive_not_suitable`.
+2. The new `libraryfolders.vdf` (one block more, a new random `contentid`) is built and checked
+   before anything is written: it must parse and keep every library block with its number, path
+   and `contentid`.
+3. Both `libraryfolders.vdf` (`config\` and the copy in `steamapps\`, which Steam reads at its
+   start) are backed up as `libraryfolders.vdf.bak_<yyyyMMdd_HHmmss>` next to them (older backups
+   of this kind are removed only after Steam has taken the new library), `<letter>:\SteamLibrary\steamapps`
+   and `libraryfolder.vdf` are created, and both files are written atomically and read back. A
+   failure puts the backups back and removes what was created (`library_not_created`).
+4. After the client start the job waits up to 90 s for Steam's line `Loaded <n> apps from install
+   folder "<letter>:\SteamLibrary\steamapps\..."` in `content_log.txt`, then checks that every
+   library from before is still in `config\libraryfolders.vdf` (Steam resets all libraries to its
+   main folder when it cannot read the file).
+   - A library from before is missing: the client is closed, the backups are put back, the manifest
+     is removed, the client is started again; `library_config_lost`. The new folder stays with its
+     `libraryfolder.vdf` (it is no library after the restore), so the drive is no longer offered in
+     `drives` until the folder is removed or added in Steam's storage settings.
+   - Steam did not load the new library: the same, and the manifest and the new folder are removed;
+     `library_not_created`.
+   - When the backups cannot be put back (the client did not exit, a copy failed), the job writes
+     `config\libraryfolders.vdf.restore_pending` next to them, naming each backup and its file.
+     While that file exists no new library is created (`library_not_created`) and no backup is
+     removed; it is deleted by hand after the backups are put back.
+5. Then the download goes on as for any first install. A library Steam loaded stays, also when the
+   download fails later. The next game of the same job to that drive uses it.
 
 ## Telemetry (`steam/agent/telemetry`)
 
@@ -136,7 +172,10 @@ Attributes:
 |---|---|
 | `drive_unavailable` | the drive of the game's library is not there (for a first install: the target drive, else the drive of Steam's default library; the game never goes to another drive instead) |
 | `library_unreadable` | `libraryfolders.vdf` cannot be read: no library for a first install (also for an uninstall, see there) |
-| `not_a_library` | a first install: the target drive has no Steam library (whose folder is there), or the folder of Steam's default library is gone (Steam still lists it) |
+| `not_a_library` | a first install: the folder of the library Steam lists on the target drive is gone, or the folder of Steam's default library is gone (Steam still lists it) |
+| `drive_not_suitable` | a first install to a drive without a library: the drive cannot take a new one (not a fixed NTFS drive, or `<letter>:\SteamLibrary` is not empty or holds an old library) |
+| `library_not_created` | a first install to a drive without a library: the new library could not be added, or Steam did not load it; `libraryfolders.vdf` was put back |
+| `library_config_lost` | a first install to a drive without a library: after the start Steam no longer listed a library from before; `libraryfolders.vdf` was put back from the backup (when the client did not exit, `reason` names the backups to put back by hand) |
 | `steam_busy` | `skipped`: the Steam client works on the game right now |
 | `game_running` | `skipped`: a game is running |
 | `install_folder_unknown` | a first install without app info from api.steamcmd.net |
