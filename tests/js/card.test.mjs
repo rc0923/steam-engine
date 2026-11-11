@@ -1218,8 +1218,8 @@ test('the install dialog offers the drives with a library only when there are tw
   const c = card.confirmContent('en', request, two, config, 'en');
   assert.equal(c.driveLabel, 'Install to');
   assert.deepEqual(c.drives, [
-    { letter: 'c', label: 'C:', free: '360 GB free', default: false, checked: false },
-    { letter: 'f', label: 'F:', free: '1,179 GB free', default: true, checked: true },
+    { letter: 'c', label: 'C:', free: '360 GB free', default: false, checked: false },
+    { letter: 'f', label: 'F:', free: '1,179 GB free', default: true, checked: true },
   ]);
   assert.equal(card.confirmContent('de', request, two, config, 'de').driveLabel, 'Installieren auf');
   // Without a marked default the first drive is checked
@@ -1241,8 +1241,8 @@ test('the install from the dialog sends the drive picked, nothing without a choi
 test('the tab Space lists the drives with a library and stars the default', () => {
   const free = card.freeSpace(freeState([F, C, D]));
   assert.deepEqual(card.driveRows('en', 'en', free), [
-    { label: 'F:', path: 'F:\\SteamLibrary', text: '1,179 GB free of 1,863 GB', hasTotal: true, used: 37, default: true },
-    { label: 'C:', path: 'C:\\Program Files (x86)\\Steam', text: '360 GB free of 476 GB', hasTotal: true, used: 24, default: false },
+    { label: 'F:', path: 'F:\\SteamLibrary', text: '1,179 GB free of 1,863 GB', hasTotal: true, used: 37, default: true },
+    { label: 'C:', path: 'C:\\Program Files (x86)\\Steam', text: '360 GB free of 476 GB', hasTotal: true, used: 24, default: false },
   ]);
   assert.deepEqual(card.driveRows('en', 'en', null), []);
   assert.equal(card.t('de', 'drive_default'), 'Steam-Standard für neue Spiele');
