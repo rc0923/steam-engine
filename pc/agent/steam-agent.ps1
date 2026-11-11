@@ -294,11 +294,10 @@ function Get-ManifestInfo($file) {
     return $info
 }
 
-# The libraries with their free space, the games Steam works on, and the manifests per library that
+# The drives with their free space, the games Steam works on, and the manifests per library that
 # could be read (for noticing uninstalls). A library that is not there (USB disk unplugged) is left
 # out: DriveInfo would only give empty values, and Get-ChildItem throws for a missing drive.
 function Get-LibraryScan([string]$steamRoot) {
-    $libraries = New-Object System.Collections.ArrayList
     $downloading = New-Object System.Collections.ArrayList
     $idsByLib = @{}
     $seen = @{}
@@ -321,29 +320,22 @@ function Get-LibraryScan([string]$steamRoot) {
         $script:candidateDrives = @(Get-SteamCandidateDrives)
         $script:candidateDrivesUtc = $nowUtc
     }
-    # Free space per drive letter, measured once per round and used by libraries and drives alike
+    # Free space per drive letter of a library, measured once per round (for the drives list)
     $space = @{}
     foreach ($libInfo in $libInfos) {
         if (-not $libInfo.Ready) { continue }
         $lib = $libInfo.Path
         try {
-            # Free space per library in whole GB, so a download does not report every round
+            # Free space in whole GB, so a download does not report every round
             try {
                 $letter = Get-SteamDriveLetter $lib
-                $key = if ($letter) { $letter } else { $lib }
-                if (-not $space.ContainsKey($key)) {
+                if ($letter -and -not $space.ContainsKey($letter)) {
                     $drive = [System.IO.DriveInfo]::new([System.IO.Path]::GetPathRoot($lib))
-                    $space[$key] = @{
+                    $space[$letter] = @{
                         FreeGb  = [int][math]::Floor($drive.AvailableFreeSpace / 1GB)
                         TotalGb = [int][math]::Round($drive.TotalSize / 1GB)
                     }
                 }
-                [void]$libraries.Add([ordered]@{
-                    path     = $lib
-                    drive    = $letter
-                    free_gb  = $space[$key].FreeGb
-                    total_gb = $space[$key].TotalGb
-                })
             } catch { }
             # -LiteralPath: a library path with [ ] is no wildcard
             $apps = [System.IO.Path]::Combine($lib, 'steamapps')
@@ -379,7 +371,7 @@ function Get-LibraryScan([string]$steamRoot) {
     $drives = @(Get-SteamDriveList $libInfos $default $script:candidateDrives $space)
     # Forget manifests that are gone
     foreach ($k in @($script:manifestCache.Keys)) { if (-not $seen.ContainsKey($k)) { $script:manifestCache.Remove($k) } }
-    return [pscustomobject]@{ Libraries = @($libraries.ToArray()); Drives = $drives; Downloading = @($downloading.ToArray()); IdsByLib = $idsByLib }
+    return [pscustomobject]@{ Drives = $drives; Downloading = @($downloading.ToArray()); IdsByLib = $idsByLib }
 }
 
 # The message for steam/agent/state (field order as before: the JSON is compared with the last one).
@@ -388,16 +380,15 @@ function Get-SteamState($scan, $reg) {
     $runningAppId = [int64]0
     if ($reg -and -not [int64]::TryParse("$($reg.RunningAppID)", [ref]$runningAppId)) { $runningAppId = [int64]0 }
     $running = Test-SteamClientRunning
-    $libraries = @($scan.Libraries)
+    $libDrives = @($scan.Drives | Where-Object { $_['library'] })
     return [ordered]@{
         steam_running      = if ($running) { 'ON' } else { 'OFF' }
         steam_downloading  = if ($scan.Downloading.Count -gt 0) { 'ON' } else { 'OFF' }
         downloading_appids = @($scan.Downloading)
         game_running       = if ($runningAppId -ne 0) { 'ON' } else { 'OFF' }
         game_appid         = $runningAppId
-        # Most free space of all libraries, the single values in libraries
-        free_gb            = if ($libraries.Count -gt 0) { ($libraries | ForEach-Object { $_.free_gb } | Measure-Object -Maximum).Maximum } else { $null }
-        libraries          = $libraries
+        # Most free space of all drives with a library
+        free_gb            = if ($libDrives.Count -gt 0) { ($libDrives | ForEach-Object { $_['free_gb'] } | Measure-Object -Maximum).Maximum } else { $null }
         # Per drive letter: free space, the library there (or none), the default for first installs
         drives             = @($scan.Drives)
         busy               = Get-Busy
@@ -717,9 +708,11 @@ function Invoke-AgentCommand([string]$command) {
         Start-Script $scriptPath $extra | Out-Null
         return
     }
-    if ($command -match '^install:([0-9,]+)$') {
-        # install.ps1 runs one job at a time by itself (job lock) and ignores games its running job has
-        $ids = $matches[1].Trim(',')
+    if ($command -match '^install:([0-9]+(?:@[a-z])?(?:,[0-9]+(?:@[a-z])?)*),?$') {
+        # install.ps1 runs one job at a time by itself (job lock) and ignores games its running job has.
+        # Each game may name a target drive (<appid>@<letter>, only for a first install), never a path.
+        # No nested quantifiers in this pattern: it stays linear for any text from MQTT.
+        $ids = $matches[1]
         Write-Log "Command install: install.ps1 started for $ids."
         Start-Script $installScript (' -JobAppIds ' + $ids) | Out-Null
         return

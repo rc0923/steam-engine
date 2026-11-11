@@ -70,6 +70,12 @@ install:
       example: "440"
       selector:
         text:
+    drive:
+      required: false
+      example: "E"
+      selector:
+        text:
+          multiline: false
 uninstall:
   fields:
     pc:

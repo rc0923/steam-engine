@@ -1,5 +1,6 @@
 # Installs or updates Steam games with the Steam client. Started by the Steam agent for the command
-# install:<appid>,<appid>,... (see PROTOCOL.md) and reports its progress on steam/job.
+# install:<appid>[@<letter>],<appid>[@<letter>],... (see PROTOCOL.md) and reports its progress on
+# steam/job. The letter is the target drive of a first install; without it Steam's default library.
 # A first install writes a minimal appmanifest and restarts the client, an update is started with
 # steam://validate/<appid>. Install folder, name and size come from api.steamcmd.net (a public web API,
 # not SteamCMD); an update of an installed game also works without it.
@@ -777,9 +778,27 @@ function Install-Game([string]$appId) {
     }
     $wasInstalled = [bool]$where.Manifest
     if ($wasInstalled) {
-        # An installed game stays in its library
+        # An installed game stays in its library (a target drive is ignored)
         $gameLibrary = $where.Library
         $manifestPath = $where.Manifest
+        if ($script:targets.ContainsKey($appId)) { Write-Log "appid=$appId is installed in $gameLibrary, the target drive $($script:targets[$appId]) is ignored." }
+    } elseif ($script:targets.ContainsKey($appId)) {
+        # A first install to the drive chosen in HA: the library there by the rule of the drives list
+        # (Get-SteamDriveLibrary), never another drive. A drive without a Steam library is refused.
+        $letter = $script:targets[$appId]
+        if (-not (Test-DriveReady ($letter + '\'))) {
+            Complete-Game $appId 'failed' "the target drive $letter is not available" 'drive_unavailable'
+            return
+        }
+        $lib = Get-SteamDriveLibrary $libInfos $letter $(if ($script:newGameLibrary) { $script:newGameLibrary } else { '' })
+        if (-not $lib) {
+            Complete-Game $appId 'failed' "the target drive $letter has no Steam library" 'not_a_library'
+            return
+        }
+        $gameLibrary = $lib.Path
+        Write-Log "Library for appid=${appId}: $gameLibrary (target drive $letter)."
+        $manifestPath = [System.IO.Path]::Combine($gameLibrary, 'steamapps', ("appmanifest_{0}.acf" -f $appId))
+        $script:gameIsNew = $true
     } else {
         # A first install goes to Steam's default library (the star), found at the start of the job.
         # Its drive not there: no first install, never silently to another drive.
@@ -921,9 +940,29 @@ function Save-LastJob($ids) {
     try { Write-SteamInstallMarker $lastJobFile $ids } catch { Write-Log "Warning: install_last.txt not written: $($_.Exception.Message)" }
 }
 
+# The games of the command text '<appid>[@<letter>],...': AppIds (in order, each once) and Targets
+# (appid -> drive letter as 'E:', only games with a target). Parts that do not fit are left out; a
+# game named twice keeps its first part. Split first, then one anchored pattern per part: no
+# backtracking on long or broken text.
+function ConvertFrom-JobAppIds([string]$Text) {
+    $ids = New-Object System.Collections.ArrayList
+    $targets = @{}
+    foreach ($part in ($Text -split ',')) {
+        $m = [regex]::Match($part.Trim(), '^([0-9]+)(?:@([A-Za-z]))?$')
+        if (-not $m.Success -or $ids.Contains($m.Groups[1].Value)) { continue }
+        $id = $m.Groups[1].Value
+        [void]$ids.Add($id)
+        if ($m.Groups[2].Success) { $targets[$id] = $m.Groups[2].Value.ToUpperInvariant() + ':' }
+    }
+    return [pscustomobject]@{ AppIds = @($ids.ToArray()); Targets = $targets }
+}
+
 # --- main -----------------------------------------------------------------------------------------
 
-$appIds = @($JobAppIds -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^\d+$' } | Select-Object -Unique)
+$job = ConvertFrom-JobAppIds $JobAppIds
+$appIds = @($job.AppIds)
+# Target drive per game (first installs only), see Install-Game
+$script:targets = $job.Targets
 if ($appIds.Count -eq 0) {
     Write-Log "No job: no app IDs given ('$JobAppIds')."
     exit 0
@@ -995,7 +1034,7 @@ try {
         Send-PendingEnd
     }
     Write-SteamInstallMarker $lockFile $appIds
-    Write-Log "Accepted: $($appIds.Count) game(s) ($($appIds -join ', '))."
+    Write-Log "Accepted: $($appIds.Count) game(s) ($(@($appIds | ForEach-Object { if ($script:targets.ContainsKey($_)) { "$_ to $($script:targets[$_])" } else { $_ } }) -join ', '))."
     [void](Send-JobState 'started' ([ordered]@{ appids = $appIds; count = $appIds.Count }))
     Resolve-NewGameLibrary
     try {

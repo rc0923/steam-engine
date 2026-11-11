@@ -9,7 +9,7 @@ Retained topics keep their last message, so Home Assistant has the state again a
 
 | Topic | Retained | Sender | Content |
 |---|---|---|---|
-| `steam/agent/state` | yes | agent | Steam and game state, libraries, plugin busy flags |
+| `steam/agent/state` | yes | agent | Steam and game state, drives and libraries, plugin busy flags |
 | `steam/agent/status` | yes (last will) | agent | `online` / `offline` |
 | `steam/agent/telemetry` | no | agent | last input, network rate |
 | `steam/agent/info` | yes | agent | who runs as this PC: `{"computer": "<computer name>", "pc_id": "", "pc_name": ""}`, sent on each connect; cleared by the uninstall. Home Assistant shows a PC that is not set up yet as found (MQTT discovery) |
@@ -25,7 +25,7 @@ Retained topics keep their last message, so Home Assistant has the state again a
 
 | Command | Effect |
 |---|---|
-| `install:<appid>,<appid>` | install or update these games with the Steam client (an app ID given twice counts once). One job at a time: games the running job has, or a job that ended since the command came, are left out (so the same command sent again runs once); the others wait for a running install job, and up to 10 minutes for anything else (an uninstall). Nothing is sent on `steam/job` while they wait |
+| `install:<appid>[@<letter>],<appid>[@<letter>]` | install or update these games with the Steam client (an app ID given twice counts once: its first part counts). `@<letter>` is the target drive of a first install, a lower-case letter like `install:440@e,570` (never a path): the game goes to the Steam library on that drive (several there: the same one `drives` names), never to another drive; without it to Steam's default library. An installed game stays where it is and ignores the target. One job at a time: games the running job has, or a job that ended since the command came, are left out (so the same command sent again runs once); the others wait for a running install job, and up to 10 minutes for anything else (an uninstall). Nothing is sent on `steam/job` while they wait |
 | `library` | send the library again |
 | `uninstall:<appid>` | uninstall a game |
 | `launch:<appid>` | start a game with `steam://rungameid/<appid>`; Steam starts first if it does not run |
@@ -45,8 +45,7 @@ Retained topics keep their last message, so Home Assistant has the state again a
 | `downloading_appids` | list of app IDs |
 | `game_running` | `ON` / `OFF` |
 | `game_appid` | app ID or 0 |
-| `free_gb` | most free space of all libraries |
-| `libraries` | list of `{path, drive, free_gb, total_gb}` |
+| `free_gb` | most free space of all drives with a library |
 | `drives` | the drives to install to, see below |
 | `busy` | `{<plugin>: ON/OFF}` |
 
@@ -58,11 +57,12 @@ alone does not count, so it does not block the shutdown for good.
 
 `drives` has one entry per drive letter: `{drive, free_gb, total_gb, library, default}`.
 
-- `drive`: the letter in upper case (`"F:"`, also in `libraries`); `free_gb` rounded down,
+- `drive`: the letter in upper case (`"F:"`); `free_gb` rounded down,
   `total_gb` rounded.
 - `library`: the path of the Steam library on that drive, or `null` for a drive without one. Every
   Steam library whose folder is there is listed (read every round). Several libraries on one drive:
-  the default one wins, else the one with the lowest number in `libraryfolders.vdf`.
+  the default one wins, else the one with the lowest number in `libraryfolders.vdf`. An install
+  with a target drive uses the same library.
 - Drives without a library: fixed drives (a USB disk that reports itself as fixed too) that are
   ready, NTFS, have a letter and at least 10 GB free. They are looked for at most every 5 minutes (it
   may wake sleeping hard disks; nothing is written), their space is from that time. Left out: drives
@@ -74,8 +74,7 @@ alone does not count, so it does not block the shutdown for good.
   is the default (a first install then fails, see `drive_unavailable`).
 - Order: the default, then the libraries by letter, then the drives without a library by letter.
 
-The sensor `library_free` has `drives` as an attribute next to `libraries` (an empty list when a
-state has none).
+The sensor `library_free` has `drives` as its attribute (an empty list when a state has none).
 
 ## Telemetry (`steam/agent/telemetry`)
 
@@ -135,9 +134,9 @@ Attributes:
 
 | Code | Meaning |
 |---|---|
-| `drive_unavailable` | the drive of the game's library is not there (for a first install: of Steam's default library; the game never goes to another drive instead) |
+| `drive_unavailable` | the drive of the game's library is not there (for a first install: the target drive, else the drive of Steam's default library; the game never goes to another drive instead) |
 | `library_unreadable` | `libraryfolders.vdf` cannot be read: no library for a first install (also for an uninstall, see there) |
-| `not_a_library` | the folder of Steam's default library is gone (Steam still lists it) |
+| `not_a_library` | a first install: the target drive has no Steam library (whose folder is there), or the folder of Steam's default library is gone (Steam still lists it) |
 | `steam_busy` | `skipped`: the Steam client works on the game right now |
 | `game_running` | `skipped`: a game is running |
 | `install_folder_unknown` | a first install without app info from api.steamcmd.net |

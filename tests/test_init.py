@@ -7,6 +7,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 import pytest
+import voluptuous as vol
 
 from homeassistant.const import ATTR_ENTITY_ID
 from homeassistant.core import HomeAssistant, State
@@ -21,7 +22,7 @@ from pytest_homeassistant_custom_component.common import (
 )
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
 
-from custom_components.steam_engine import const
+from custom_components.steam_engine import INSTALL_SCHEMA, const
 from custom_components.steam_engine.steam_api import OWNED_URL
 from custom_components.steam_engine.const import (
     DOMAIN,
@@ -284,6 +285,14 @@ async def test_two_pcs(hass: HomeAssistant, entry: MockConfigEntry) -> None:
     assert kids.runtime_data.jobs.auto_update == ["20"]
     assert entry.runtime_data.jobs.auto_update == ["10"]
 
+    # A target drive belongs to the PC the game goes to (no agent online: the job waits for it)
+    await hass.services.async_call(
+        DOMAIN, "install", {"appid": "30", "drive": "E:", "pc": "Kinder-PC"}, blocking=True, return_response=True
+    )
+    assert kids.runtime_data.jobs.job == ["30"]
+    assert kids.runtime_data.jobs.targets == {"30": "e"}
+    assert entry.runtime_data.jobs.targets == {}
+
     assert await hass.config_entries.async_unload(kids.entry_id)
     await hass.async_block_till_done()
 
@@ -345,3 +354,31 @@ async def test_one_steam_account_on_two_pcs(hass: HomeAssistant, aioclient_mock:
         assert await hass.config_entries.async_unload(item.entry_id)
     await hass.async_block_till_done()
 
+
+def test_install_schema_drive() -> None:
+    """The field "drive": a drive letter with or without the colon, in any case, sent as one lower-case
+    letter; empty is no drive; anything else (a path, two letters, a digit) is refused."""
+    assert INSTALL_SCHEMA({"appid": "440"}) == {"appid": "440"}
+    for value, letter in (("E", "e"), ("e", "e"), ("F:", "f"), (" f: ", "f"), ("", None), ("  ", None)):
+        assert INSTALL_SCHEMA({"appid": "440", "drive": value})["drive"] == letter
+    for value in ("EF", "1", "E:\\", "E:\\SteamLibrary", "Ä", ":"):
+        with pytest.raises(vol.Invalid):
+            INSTALL_SCHEMA({"appid": "440", "drive": value})
+
+
+async def test_install_passes_the_drive(hass: HomeAssistant, entry: MockConfigEntry) -> None:
+    """The action hands the normalized letter to the jobs; without the field a stored target stays."""
+    jobs = entry.runtime_data.jobs
+    await hass.services.async_call(
+        DOMAIN, "install", {"appid": "20", "drive": "D"}, blocking=True, return_response=True
+    )
+    assert jobs.targets == {"20": "d"}
+    await hass.services.async_call(DOMAIN, "install", {"appid": "20"}, blocking=True, return_response=True)
+    assert jobs.targets == {"20": "d"}
+    # An empty field (a template with default('')) is no drive either
+    await hass.services.async_call(
+        DOMAIN, "install", {"appid": "20", "drive": ""}, blocking=True, return_response=True
+    )
+    assert jobs.targets == {"20": "d"}
+    with pytest.raises(vol.Invalid):
+        await hass.services.async_call(DOMAIN, "install", {"appid": "20", "drive": "D:\\Games"}, blocking=True)

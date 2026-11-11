@@ -90,8 +90,18 @@ PC_WAKE_SCHEMA = vol.Schema(
     }
 )
 NO_FIELDS_SCHEMA = vol.Schema(PC_FIELD)
+# The drive for a first install: its letter, with or without the colon ("E", "e:"), sent in lower case;
+# empty means none (Steam's default library)
+DRIVE = vol.All(
+    cv.string,
+    str.strip,
+    vol.Match(r"^(?:[A-Za-z]:?)?$", msg="drive must be a drive letter"),
+    lambda v: v[:1].lower() or None,
+)
 # install takes several games (a comma separated text or a list), the others exactly one
-INSTALL_SCHEMA = vol.Schema({**PC_FIELD, vol.Required("appid"): vol.Any(cv.string, [vol.Coerce(str)])})
+INSTALL_SCHEMA = vol.Schema(
+    {**PC_FIELD, vol.Required("appid"): vol.Any(cv.string, [vol.Coerce(str)]), vol.Optional("drive"): DRIVE}
+)
 ONE_APPID = vol.All(cv.string, vol.Match(r"^\s*\d+\s*$", msg="appid must be one app ID"))
 ONE_APPID_SCHEMA = vol.Schema({**PC_FIELD, vol.Required("appid"): ONE_APPID})
 AUTO_UPDATE_SCHEMA = vol.Schema({**PC_FIELD, vol.Required("appid"): ONE_APPID, vol.Optional("enabled"): cv.boolean})
@@ -294,7 +304,7 @@ async def _refresh(hass: HomeAssistant, entry: SteamEngineConfigEntry, call: Ser
 
 
 async def _install(hass: HomeAssistant, entry: SteamEngineConfigEntry, call: ServiceCall) -> ServiceResponse:
-    target = entry.runtime_data.jobs.async_install(parse_appids(call.data["appid"]))
+    target = entry.runtime_data.jobs.async_install(parse_appids(call.data["appid"]), drive=call.data.get("drive"))
     return await _respond_or_start(hass, entry, call, target, SERVICE_INSTALL)
 
 

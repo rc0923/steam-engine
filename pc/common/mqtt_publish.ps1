@@ -348,10 +348,27 @@ function Get-SteamCandidateDrives([int]$MinFreeGb = 10) {
     return @($out.ToArray())
 }
 
+# The Steam library a game goes to on drive $Letter ('F:' or 'f'), or $null when no Ready library of
+# $LibInfos is there. Several libraries on one drive: $DefaultPath (Steam's default library) wins,
+# else the lowest Index (a library without Index last, then the first in the list). The same rule for
+# the drives list sent to HA and for the target drive of an install, so both name the same library.
+function Get-SteamDriveLibrary($LibInfos, [string]$Letter, [string]$DefaultPath = '') {
+    $want = Get-SteamDriveLetter ($Letter.TrimEnd(':') + ':\')
+    if (-not $want) { return $null }
+    $best = $null
+    $bestRank = 0
+    foreach ($li in @($LibInfos)) {
+        if (-not $li.Ready -or (Get-SteamDriveLetter $li.Path) -ne $want) { continue }
+        if ($DefaultPath -and $li.Path -ieq $DefaultPath) { return $li }
+        $rank = if ($null -eq $li.Index) { [int]::MaxValue } else { [int]$li.Index }
+        if (-not $best -or $rank -lt $bestRank) { $best = $li; $bestRank = $rank }
+    }
+    return $best
+}
+
 # The drives to install to (field "drives" of steam/agent/state), one entry per drive letter:
 #   drive ('F:'), free_gb, total_gb, library (path, or $null for a drive without one), default
-# - every Ready library of $LibInfos; several on one drive: the default library wins, else the
-#   lowest Index
+# - every drive with a Ready library of $LibInfos; its library by Get-SteamDriveLibrary
 # - the drives of $CandidateDrives (Get-SteamCandidateDrives) without any library of $LibInfos
 #   (also none that is not Ready: its folder is gone, but Steam still lists it)
 # default: the library a first install without a choice uses ($Default of Get-SteamDefaultLibrary).
@@ -360,31 +377,25 @@ function Get-SteamCandidateDrives([int]$MinFreeGb = 10) {
 # libraries this round (each drive is read once per round); a library drive without it is left out.
 function Get-SteamDriveList($LibInfos, $Default, $CandidateDrives, [hashtable]$DriveSpace) {
     $defaultPath = if ($Default -and $Default.Library) { $Default.Library.Path } else { '' }
-    $chosen = @{}
-    foreach ($li in @($LibInfos)) {
-        if (-not $li.Ready) { continue }
-        $letter = Get-SteamDriveLetter $li.Path
-        if (-not $letter) { continue }
-        $cur = $chosen[$letter]
-        $isDefault = $defaultPath -and $li.Path -ieq $defaultPath
-        $rank = if ($null -eq $li.Index) { [int]::MaxValue } else { [int]$li.Index }
-        if (-not $cur -or ($isDefault -and -not $cur.IsDefault) -or (-not $cur.IsDefault -and $rank -lt $cur.Rank)) {
-            $chosen[$letter] = @{ Lib = $li; IsDefault = [bool]$isDefault; Rank = $rank }
-        }
-    }
     $withLib = @{}
-    foreach ($li in @($LibInfos)) { $l = Get-SteamDriveLetter $li.Path; if ($l) { $withLib[$l] = $true } }
+    $ready = @{}
+    foreach ($li in @($LibInfos)) {
+        $l = Get-SteamDriveLetter $li.Path
+        if (-not $l) { continue }
+        $withLib[$l] = $true
+        if ($li.Ready) { $ready[$l] = $true }
+    }
     $list = New-Object System.Collections.ArrayList
-    foreach ($letter in @($chosen.Keys | Sort-Object)) {
-        $c = $chosen[$letter]
+    foreach ($letter in @($ready.Keys | Sort-Object)) {
+        $lib = Get-SteamDriveLibrary $LibInfos $letter $defaultPath
         $s = if ($DriveSpace) { $DriveSpace[$letter] } else { $null }
-        if (-not $s) { continue }
+        if (-not $lib -or -not $s) { continue }
         [void]$list.Add([ordered]@{
             drive    = $letter
             free_gb  = $s.FreeGb
             total_gb = $s.TotalGb
-            library  = $c.Lib.Path
-            default  = $c.IsDefault
+            library  = $lib.Path
+            default  = [bool]($defaultPath -and $lib.Path -ieq $defaultPath)
         })
     }
     foreach ($cd in @($CandidateDrives | Sort-Object Drive)) {
@@ -982,9 +993,9 @@ function Get-SteamEngineDiscovery($Names = $SteamEngineNames) {
         }
         & $add 'binary_sensor' $s.key $cfg
     }
-    # Free space: the state is the largest value, the list per library and the drives to install to
-    # (default([]): a state sent by an older agent has no drives) are attributes. It does not expire:
-    # while the PC is off it keeps the last known values (agent/state is retained)
+    # Free space: the state is the largest value of the drives with a library, the drives to install
+    # to are an attribute (default([]): a state sent by an older agent has no drives). It does not
+    # expire: while the PC is off it keeps the last known values (agent/state is retained)
     & $add 'sensor' 'library_free' ([ordered]@{
         name                     = 'Steam library free space'
         state_topic              = $t.AgentState
@@ -994,7 +1005,7 @@ function Get-SteamEngineDiscovery($Names = $SteamEngineNames) {
         state_class              = 'measurement'
         icon                     = 'mdi:harddisk'
         json_attributes_topic    = $t.AgentState
-        json_attributes_template = '{{ {"libraries": value_json.libraries, "drives": value_json.drives | default([])} | tojson }}'
+        json_attributes_template = '{{ {"drives": value_json.drives | default([])} | tojson }}'
         device                   = $device
     })
     & $add 'sensor' 'last_input' ([ordered]@{

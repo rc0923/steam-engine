@@ -16,10 +16,35 @@
 - The agent sends `drives` in `steam/agent/state`, also as an attribute of
   `sensor.steam_pc_library_free`: one entry per drive with its free space, its Steam library (or none
   for an NTFS drive with at least 10 GB free, looked for every 5 minutes) and which one is the
-  default for new games (see PROTOCOL.md). Drive letters are sent in upper case (`C:`, also in
-  `libraries`).
+  default for new games (see PROTOCOL.md). Drive letters are sent in upper case (`C:`).
 - Shared functions `Get-SteamDefaultLibrary`, `Get-SteamDriveList` and `Get-SteamCandidateDrives`;
   `Get-SteamLibraryInfo` gives each library its block number in `libraryfolders.vdf` (`Index`).
+- Target drive: the install command takes a drive letter per game,
+  `install:<appid>[@<letter>],...` (e.g. `install:440@e,570,`, see PROTOCOL.md); without one the
+  game goes to Steam's default library as before. The agent accepts the new form and hands it on.
+  For a first install `install.ps1` uses the Steam library on that drive, by the same rule as the
+  `drives` list (on a drive with several libraries the default one, else the lowest `Index`); a drive
+  that is not there fails with `drive_unavailable`, a drive without a Steam library with
+  `not_a_library`. The space check looks at the drive picked. An installed game ignores the drive
+  and stays where it is.
+- The attribute `libraries` of `sensor.steam_pc_library_free` and the field `libraries` of
+  `steam/agent/state` are gone; `drives` has the same values for every drive with a library.
+
+### Changes (integration)
+
+- The action `steam_engine.install` has an optional field `drive`: the letter of the drive with a
+  Steam library for a first install (`E`, `e` or `E:`, sent in lower case; empty is the same as none). The drive is stored per
+  game and PC with the job lists, so it holds when the job goes out again (an interrupted job, a
+  restart of Home Assistant) and while a game waits for a running game to close; it goes once the
+  game has left the job, the queue and the games waiting for a game. Installs without a drive (the
+  buttons, the pushes, automatic updates, new purchases) never change a stored drive. A new drive
+  for a game that is only queued (or whose job waits for the PC) replaces the old one; once the PC
+  has started its job, the answer is `already_queued` as before.
+- Dashboard card: with two or more drives with a Steam library the install dialog offers the drive,
+  each with its free space and a star (`mdi:star`) after Steam's default, which is picked at first.
+  The drive picked is always sent, also the default, so a star moved before the job runs does not
+  change it. The tab *Space* lists the drives with a Steam library from the attribute `drives`, with
+  the same star after the default drive.
 
 ## 0.8.0 – 2026-11-10
 

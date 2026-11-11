@@ -406,6 +406,10 @@
           "name": "App-ID",
           "description": "Steam-App-ID, mehrere mit Komma getrennt."
         },
+        "drive": {
+          "name": "Laufwerk",
+          "description": "Nur für eine Erstinstallation: der Buchstabe des Laufwerks mit der Steam-Bibliothek, auf die installiert wird (z. B. E). Leer: die Standardbibliothek von Steam (der Stern in den Speicher-Einstellungen von Steam). Ein installiertes Spiel bleibt, wo es ist."
+        },
         "pc": {
           "name": "PC",
           "description": "Nur bei mehreren PCs an einem Home Assistant: der Name des PCs (wie am PC eingerichtet). Leer: der einzige PC oder der PC ohne Namen."

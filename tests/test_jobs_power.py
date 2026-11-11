@@ -16,6 +16,7 @@ unloaded at the end, which stops its timers and jobs.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from datetime import timedelta
 from typing import Any
@@ -976,3 +977,184 @@ async def test_quiet_automatic_update_without_space_is_pushed(
     hass.states.async_set(STATUS, "done_with_errors", _done(no_space=no_space))
     await _settle(hass)
     assert len(_job_pushes(pushes)) == 1
+
+
+async def test_target_drive(hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup) -> None:
+    """A game asked for with a drive is sent as <appid>@<letter>, also when the job goes out again.
+    Without a drive a stored target stays; a new drive wins until the PC accepted the game. The
+    target goes once the game left the job, the queue and after_game."""
+    _pc_on(hass)
+    entry = await setup_entry()
+    jobs = entry.runtime_data.jobs
+    publishes = async_mock_service(hass, "mqtt", "publish")
+
+    await hass.services.async_call(DOMAIN, "install", {"appid": "10", "drive": "E:"}, blocking=True)
+    await _settle(hass)
+    assert _installs(publishes) == ["install:10@e,"]
+    assert hass_storage[STORAGE_KEY]["data"]["targets"] == {"10": "e"}
+    hass.states.async_set(STATUS, "started", {"appids": ["10"], "count": 1})
+    await _settle(hass, 3)
+
+    # Queued behind the running job with a drive of its own
+    assert await jobs.async_install(["20"], drive="c") == {"queued": True, "sent": False}
+    assert jobs.targets == {"10": "e", "20": "c"}
+    # The PC has 10 already: a new drive does not change it
+    assert (await jobs.async_install(["10"], drive="f"))["reason"] == "already_queued"
+    # 20 is only queued: the new drive wins
+    assert await jobs.async_install(["20"], drive="f") == {"queued": True, "sent": False}
+    # Without a drive (a button, a push, automatic work) nothing changes
+    assert (await jobs.async_install(["20"]))["reason"] == "already_queued"
+    assert (await jobs.async_install(["20"], drive="f"))["reason"] == "already_queued"
+    assert jobs.targets == {"10": "e", "20": "f"}
+    assert hass_storage[STORAGE_KEY]["data"]["targets"] == {"10": "e", "20": "f"}
+
+    # Interrupted: the job goes out again with the queue, each game with its drive
+    hass.states.async_set(STATUS, "aborted", {"reason": "The job was interrupted"})
+    await _settle(hass)
+    await _settle(hass, QUEUE_DELAY + 1)
+    assert _installs(publishes) == ["install:10@e,", "install:10@e,20@f,"]
+
+    # Done: no game is open any more, the targets go
+    hass.states.async_set(STATUS, "started", {"appids": ["10", "20"], "count": 2})
+    await _settle(hass, 3)
+    hass.states.async_set(STATUS, "done", _done(ok=["10", "20"]))
+    await _settle(hass, 3)
+    assert jobs.job == []
+    assert jobs.targets == {}
+    assert hass_storage[STORAGE_KEY]["data"]["targets"] == {}
+
+
+async def test_target_drive_while_the_pc_waits(hass: HomeAssistant, setup_entry: Setup) -> None:
+    """A game in the job list that the PC has not accepted (the agent is offline, the job waits for
+    it) takes a new drive, and the job goes out with it once the agent is back."""
+    _pc_on(hass)
+    entry = await setup_entry()
+    jobs = entry.runtime_data.jobs
+    publishes = async_mock_service(hass, "mqtt", "publish")
+    hass.states.async_set(AGENT_ONLINE, "off")
+    hass.states.async_set(NETWORK, "unavailable")
+    await _settle(hass)
+    # No wake entity: the job waits for the agent
+    assert (await jobs.async_install(["10"], drive="e"))["sent"] is False
+    assert (await jobs.async_install(["10"], drive="d"))["sent"] is False
+    assert jobs.job == ["10"]
+    assert jobs.targets == {"10": "d"}
+    assert _installs(publishes) == []
+
+    _pc_on(hass)
+    await _settle(hass)
+    await _settle(hass, QUEUE_DELAY + 1)
+    assert _installs(publishes) == ["install:10@d,"]
+
+
+async def test_target_drive_after_a_restart(
+    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup
+) -> None:
+    """Stored targets come back for the games still open; others and invalid ones are dropped."""
+    _store(hass_storage, job=["10"], queue=["20", "30"], targets={"10": "e", "20": "E:", "40": "d"})
+    _pc_on(hass)
+    entry = await setup_entry()
+    jobs = entry.runtime_data.jobs
+    publishes = async_mock_service(hass, "mqtt", "publish")
+    assert jobs.targets == {"10": "e"}
+    await _settle(hass, QUEUE_DELAY + 1)
+    assert _installs(publishes) == ["install:10@e,20,30,"]
+
+
+async def test_target_drive_waits_for_the_game(hass: HomeAssistant, setup_entry: Setup) -> None:
+    """A game not started because a game runs keeps its drive while it waits for the game to close,
+    and goes out with it then."""
+    _pc_on(hass)
+    hass.states.async_set(GAME_RUNNING, "on", {"appid": "99"})
+    entry = await setup_entry()
+    jobs = entry.runtime_data.jobs
+    publishes = async_mock_service(hass, "mqtt", "publish")
+
+    await hass.services.async_call(DOMAIN, "install", {"appid": "10", "drive": "e"}, blocking=True)
+    await _settle(hass)
+    hass.states.async_set(STATUS, "started", {"appids": ["10"], "count": 1})
+    await _settle(hass, 3)
+    hass.states.async_set(STATUS, "done", _done(game_running=["10"]))
+    await _settle(hass, 3)
+    assert jobs.job == []
+    assert jobs.waiting == ["10"]
+    assert jobs.targets == {"10": "e"}
+
+    # The game is closed: what waited goes out, with its drive
+    hass.states.async_set(GAME_RUNNING, "off", {"appid": 0})
+    await _settle(hass)
+    assert _installs(publishes) == ["install:10@e,", "install:10@e,"]
+    assert jobs.waiting == []
+    assert jobs.job == ["10"]
+    assert jobs.targets == {"10": "e"}
+    hass.states.async_set(STATUS, "started", {"appids": ["10"], "count": 1})
+    await _settle(hass, 3)
+    hass.states.async_set(STATUS, "done", _done(ok=["10"]))
+    await _settle(hass, 3)
+    assert jobs.targets == {}
+
+
+async def test_target_drive_when_the_game_closed_meanwhile(hass: HomeAssistant, setup_entry: Setup) -> None:
+    """A game not started because a game ran, with that game closed before the end arrives: it
+    leaves the job for the queue in one step, keeps its drive and goes out with the queue."""
+    _pc_on(hass)
+    entry = await setup_entry()
+    jobs = entry.runtime_data.jobs
+    publishes = async_mock_service(hass, "mqtt", "publish")
+
+    await hass.services.async_call(DOMAIN, "install", {"appid": "10", "drive": "e"}, blocking=True)
+    await _settle(hass)
+    hass.states.async_set(STATUS, "started", {"appids": ["10"], "count": 1})
+    await _settle(hass, 3)
+    hass.states.async_set(STATUS, "done", _done(game_running=["10"]))
+    await _settle(hass, 3)
+    assert jobs.job == []
+    assert jobs.queue == ["10"]
+    assert jobs.targets == {"10": "e"}
+    await _settle(hass, QUEUE_DELAY + 1)
+    assert _installs(publishes) == ["install:10@e,", "install:10@e,"]
+
+
+async def test_game_waiting_during_a_drain_goes_too(hass: HomeAssistant, setup_entry: Setup) -> None:
+    """A game that joins after_game while the waiting games are being sent (and whose game is closed
+    again meanwhile) is installed once that run ends, not only at the next game or agent change."""
+    _pc_on(hass)
+    hass.states.async_set(GAME_RUNNING, "on", {"appid": "99"})
+    entry = await setup_entry()
+    jobs = entry.runtime_data.jobs
+    publishes = async_mock_service(hass, "mqtt", "publish")
+    await jobs.async_wait_for_game(["10"])
+
+    release = asyncio.Event()
+    install = jobs.async_install
+
+    async def held_install(appids: list[str], *args: Any, **kwargs: Any) -> dict[str, Any]:
+        await release.wait()
+        return await install(appids, *args, **kwargs)
+
+    with patch.object(jobs, "async_install", held_install):
+        hass.states.async_set(GAME_RUNNING, "off", {"appid": 0})
+        await _settle(hass)
+        # While 10 is on its way a game runs, 20 is to wait for it, and the game is closed again
+        hass.states.async_set(GAME_RUNNING, "on", {"appid": "99"})
+        await jobs.async_wait_for_game(["20"])
+        hass.states.async_set(GAME_RUNNING, "off", {"appid": 0})
+        await _settle(hass)
+        assert _installs(publishes) == []
+
+        release.set()
+        await _settle(hass)
+        assert _installs(publishes) == ["install:10,"]
+        assert jobs.waiting == ["20"]
+        hass.states.async_set(STATUS, "started", {"appids": ["10"], "count": 1})
+        await _settle(hass, 3)
+        # The first run ended: 20 follows the running job
+        assert jobs.waiting == []
+        assert jobs.queue == ["20"]
+
+
+def test_install_command() -> None:
+    assert protocol.install_command(["440", "570"], {}) == "install:440,570,"
+    assert protocol.install_command(["440", "570"], {"440": "e", "999": "d"}) == "install:440@e,570,"
+    # Only a single lower-case letter is ever sent
+    assert protocol.install_command(["440"], {"440": "E:"}) == "install:440,"

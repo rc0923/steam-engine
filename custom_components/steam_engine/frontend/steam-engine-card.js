@@ -187,6 +187,8 @@ export const TEXTS = {
     confirm_uninstall_text_nosize: 'The game files will be deleted from the PC.',
     confirm_install_title: 'Install {name}?',
     confirm_install_text: 'The game will be downloaded to the PC. A first install can take many GB.',
+    install_to: 'Install to',
+    drive_default: "Steam's default for new games",
     confirm_pc_off: 'The PC is switched on for it.',
     msg_waking: 'Switching the PC on for {name} …',
     msg_install_sent: 'Installation of {name} started',
@@ -386,6 +388,8 @@ export const TEXTS = {
     confirm_uninstall_text_nosize: 'Die Spieldateien werden vom PC gelöscht.',
     confirm_install_title: '{name} installieren?',
     confirm_install_text: 'Das Spiel wird auf den PC geladen. Eine Erstinstallation kann viele GB groß sein.',
+    install_to: 'Installieren auf',
+    drive_default: 'Steam-Standard für neue Spiele',
     confirm_pc_off: 'Der PC wird dafür eingeschaltet.',
     msg_waking: 'PC wird für {name} eingeschaltet …',
     msg_install_sent: 'Installation von {name} gestartet',
@@ -995,21 +999,57 @@ export function deferredWork(state) {
   return { until, appids: new Set(asIds(a.deferred).map((id) => id.trim()).filter(validAppid)) };
 }
 
-/** Free space: the most free space of all libraries and each library. null without data. */
+/** Free space: the most free space of the drives with a Steam library, and each of those drives
+ * from the attribute drives: { label ("F:"), letter ("f", '' when the entry has no drive letter),
+ * path (its library), free_gb, total_gb, default (Steam's default library for new games, the star
+ * in Steam) }. Drives without a library are left out. null without data. */
 export function freeSpace(state) {
   if (!hasState(state)) return null;
-  const libraries = Array.isArray(attrs(state).libraries) ? attrs(state).libraries : [];
+  const drives = Array.isArray(attrs(state).drives) ? attrs(state).drives : [];
   return {
     free: Number(state.state),
-    libraries: libraries
-      .filter((l) => l && typeof l === 'object')
-      .map((l) => ({
-        label: String(l.drive || l.path || ''),
-        path: String(l.path || ''),
-        free_gb: Number(l.free_gb),
-        total_gb: Number(l.total_gb),
-      })),
+    drives: drives
+      .filter((d) => d && typeof d === 'object' && d.library)
+      .map((d) => {
+        const drive = String(d.drive || '').trim();
+        return {
+          label: drive || String(d.library),
+          letter: /^[A-Za-z]:?$/.test(drive) ? drive[0].toLowerCase() : '',
+          path: String(d.library),
+          free_gb: Number(d.free_gb),
+          total_gb: Number(d.total_gb),
+          default: d.default === true,
+        };
+      }),
   };
+}
+
+/** The rows of the tab Space, one per drive with a library: { label, path, text (free, of total),
+ * hasTotal, used (percent), default (shown with a star) }. */
+export function driveRows(lang, locale, free) {
+  const drives = free && Array.isArray(free.drives) ? free.drives : [];
+  return drives.map((d) => {
+    const hasTotal = Number.isFinite(d.total_gb) && d.total_gb > 0 && Number.isFinite(d.free_gb);
+    const used = hasTotal ? Math.max(0, Math.min(100, Math.round(100 - (d.free_gb / d.total_gb) * 100))) : 0;
+    const text = hasTotal
+      ? t(lang, 'free_of', { free: formatGb(d.free_gb, locale), total: formatGb(d.total_gb, locale) })
+      : t(lang, 'free_most', { free: formatGb(d.free_gb, locale) });
+    return { label: d.label, path: d.path, text, hasTotal, used, default: d.default };
+  });
+}
+
+/** The service data of an install from the dialog: the drive picked when it offered a choice. */
+export function installData(appid, drive) {
+  return drive ? { appid, drive } : { appid };
+}
+
+/** The drives a first install may go to: those with a library and a drive letter, one per letter.
+ * Only with at least two (one drive is no choice); [] otherwise. */
+export function driveChoices(m) {
+  const drives = m && m.free && Array.isArray(m.free.drives) ? m.free.drives : [];
+  const seen = new Set();
+  const choices = drives.filter((d) => d.letter && !seen.has(d.letter) && seen.add(d.letter));
+  return choices.length >= 2 ? choices : [];
 }
 
 function timeOf(iso) {
@@ -1381,15 +1421,20 @@ export function rowState(list, game, m) {
 }
 
 /** The content of a confirmation: { title, text, warnings, ok, cancel, tone, icon, okTone, okIcon,
- * image }. request is the dialog's request: { action: 'uninstall' | 'install', appid, name, size }
- * of the row tapped, or { action: 'pc_<action>' }. The image is the game's header picture when
- * images are on (the resolved one from m.images when there is one). A game's text says when the PC is switched on for it. */
+ * image, drives, driveLabel }. request is the dialog's request: { action: 'uninstall' | 'install',
+ * appid, name, size } of the row tapped, or { action: 'pc_<action>' }. The image is the game's
+ * header picture when images are on (the resolved one from m.images when there is one). A game's
+ * text says when the PC is switched on for it. drives: for an install with at least two drives with
+ * a library (driveChoices), the choice of the target drive: { letter, label, free (text), default,
+ * checked }, Steam's default drive checked (the first one when none is marked); [] otherwise. */
 export function confirmContent(lang, request, m, config, locale) {
   const cancel = t(lang, 'cancel');
   const pc = pcDialogAction(request.action);
   if (pc) {
     const texts = pcConfirm(lang, pc, m || {});
-    return { ...texts, cancel, tone: 'red', icon: PC_ICONS[pc], okTone: 'danger', okIcon: PC_ICONS[pc], image: '' };
+    return {
+      ...texts, cancel, tone: 'red', icon: PC_ICONS[pc], okTone: 'danger', okIcon: PC_ICONS[pc], image: '', drives: [], driveLabel: '',
+    };
   }
   const uninstall = request.action === 'uninstall';
   const size = formatSize(request.size, locale);
@@ -1397,6 +1442,15 @@ export function confirmContent(lang, request, m, config, locale) {
     ? (size ? t(lang, 'confirm_uninstall_text', { size }) : t(lang, 'confirm_uninstall_text_nosize'))
     : t(lang, 'confirm_install_text');
   if (m && !m.pcOn) text += ` ${t(lang, 'confirm_pc_off')}`;
+  const choices = uninstall ? [] : driveChoices(m);
+  const preselected = (choices.find((d) => d.default) || choices[0] || {}).letter;
+  const drives = choices.map((d) => ({
+    letter: d.letter,
+    label: d.label,
+    free: Number.isFinite(d.free_gb) ? t(lang, 'free_most', { free: formatGb(d.free_gb, locale) }) : '',
+    default: d.default,
+    checked: d.letter === preselected,
+  }));
   return {
     title: t(lang, uninstall ? 'confirm_uninstall_title' : 'confirm_install_title', { name: request.name }),
     text,
@@ -1408,6 +1462,8 @@ export function confirmContent(lang, request, m, config, locale) {
     okTone: uninstall ? 'danger' : 'fill',
     okIcon: uninstall ? 'mdi:delete-outline' : 'mdi:download',
     image: config && config.show_images && request.appid ? steamImageUrl(m && m.images, request.appid, 'header') : '',
+    drives,
+    driveLabel: drives.length ? t(lang, 'install_to') : '',
   };
 }
 
@@ -2034,6 +2090,17 @@ dialog.fallback[open] { position: fixed; inset: 0; margin: auto; height: fit-con
 }
 .dwarn > span { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .dacts { display: flex; flex-wrap: wrap; gap: 8px; }
+.star { display: inline-flex; vertical-align: -2px; margin-inline-start: 4px; color: var(--se-primary); --mdc-icon-size: 16px; }
+.dchoice { margin: 0 0 16px; padding: 0; border: 0; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.dchoice legend { padding: 0; margin-bottom: 6px; font-size: 0.8125rem; font-weight: 500; color: var(--se-text2); }
+.dopt {
+  display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 12px; border-radius: var(--se-r-lg);
+  background: var(--se-surface); cursor: pointer; font-size: 0.875rem;
+}
+.dopt:has(input:checked) { background: color-mix(in srgb, var(--se-primary) 14%, var(--se-surface)); }
+.dopt input { margin: 0; width: 18px; height: 18px; accent-color: var(--se-primary); flex: none; }
+.dopt .dl { flex: 1; min-width: 0; font-weight: 500; }
+.dopt .df { flex: none; color: var(--se-text2); font-size: 0.8125rem; }
 `;
 
 function bubble(tone, mdi, spin) {
@@ -2073,6 +2140,12 @@ function metaLine(tagHtml, parts) {
 
 function hint(text) {
   return `<p class="hint">${escapeHtml(text)}</p>`;
+}
+
+/** The star after the drive that is Steam's default for new games (as in Steam's storage settings). */
+function defaultStar(lang) {
+  const label = escapeHtml(t(lang, 'drive_default'));
+  return `<span class="star" role="img" aria-label="${label}" title="${label}">${icon('mdi:star')}</span>`;
 }
 
 // No leading icon: it could not be tapped and only repeated the state, which the tags show
@@ -2420,21 +2493,16 @@ const TILES = {
     // the agent's first message)
     if (!m.free) return hint(t(lang, m.pcOn ? 'free_unknown' : 'free_pc_off'));
     const note = m.pcOn ? '' : hint(t(lang, 'free_last_known'));
-    if (!m.free.libraries.length) {
+    if (!m.free.drives.length) {
       return `${note}<div class="tile drive"><div class="trow">${bubble('neutral', 'mdi:harddisk')}
         <div class="info"><div class="p">${escapeHtml(t(lang, 'free_most', { free: formatGb(m.free.free, locale) }))}</div></div></div></div>`;
     }
-    return note + m.free.libraries.map((lib) => {
-      const hasTotal = Number.isFinite(lib.total_gb) && lib.total_gb > 0 && Number.isFinite(lib.free_gb);
-      const used = hasTotal ? Math.max(0, Math.min(100, Math.round(100 - (lib.free_gb / lib.total_gb) * 100))) : 0;
-      const text = hasTotal
-        ? t(lang, 'free_of', { free: formatGb(lib.free_gb, locale), total: formatGb(lib.total_gb, locale) })
-        : t(lang, 'free_most', { free: formatGb(lib.free_gb, locale) });
-      const title = lib.path && lib.path !== lib.label ? ` title="${escapeHtml(lib.path)}"` : '';
-      return `<div class="tile drive"${title}><div class="trow">${bubble(used >= 90 ? 'amber' : 'neutral', 'mdi:harddisk')}
-        <div class="info"><div class="p">${escapeHtml(lib.label)}</div><div class="s">${escapeHtml(text)}</div></div>
-        ${hasTotal ? `<span class="used">${escapeHtml(t(lang, 'used_percent', { percent: used }))}</span>` : ''}</div>
-        ${hasTotal ? `<div class="bar thin" aria-hidden="true"><i style="width:${used}%"></i></div>` : ''}</div>`;
+    return note + driveRows(lang, locale, m.free).map((row) => {
+      const title = row.path && row.path !== row.label ? ` title="${escapeHtml(row.path)}"` : '';
+      return `<div class="tile drive"${title}><div class="trow">${bubble(row.used >= 90 ? 'amber' : 'neutral', 'mdi:harddisk')}
+        <div class="info"><div class="p">${escapeHtml(row.label)}${row.default ? defaultStar(lang) : ''}</div><div class="s">${escapeHtml(row.text)}</div></div>
+        ${row.hasTotal ? `<span class="used">${escapeHtml(t(lang, 'used_percent', { percent: row.used }))}</span>` : ''}</div>
+        ${row.hasTotal ? `<div class="bar thin" aria-hidden="true"><i style="width:${row.used}%"></i></div>` : ''}</div>`;
     }).join('');
   },
 
@@ -2445,11 +2513,18 @@ const TILES = {
     const warnings = c.warnings.length
       ? `<div id="dialog-warning" class="dwarn">${icon('mdi:alert-outline')}<span>${c.warnings.map((w) => `<span>${escapeHtml(w)}</span>`).join('')}</span></div>`
       : '';
+    // The target drive of an install: radio buttons (a native select cannot show the star)
+    const drives = c.drives && c.drives.length
+      ? `<fieldset class="dchoice"><legend>${escapeHtml(c.driveLabel)}</legend>${c.drives.map((d) => `<label class="dopt">
+          <input type="radio" name="drive" value="${escapeHtml(d.letter)}"${d.checked ? ' checked' : ''}>
+          <span class="dl">${escapeHtml(d.label)}${d.default ? defaultStar(view.lang) : ''}</span>
+          <span class="df">${escapeHtml(d.free)}</span></label>`).join('')}</fieldset>`
+      : '';
     return `${image}<div class="dbody">
         <div class="dicon" aria-hidden="true">${bubble(c.tone, c.icon)}</div>
         <h2 id="dialog-title">${escapeHtml(c.title)}</h2>
         <p id="dialog-text">${escapeHtml(c.text)}</p>
-        ${warnings}
+        ${warnings}${drives}
         <div class="dacts">
           <button type="button" class="pill neutral grow" data-dialog="cancel">${escapeHtml(c.cancel)}</button>
           <button type="button" class="pill ${c.okTone} grow" data-dialog="ok">${icon(c.okIcon)}<span>${escapeHtml(c.ok)}</span></button>
@@ -3720,6 +3795,9 @@ function defineElements() {
     _closeDialog(confirmed) {
       const request = this._confirm;
       const dialog = this._confirmDialog();
+      // The drive picked in an install dialog that offered a choice ('' without one)
+      const picked = dialog.querySelector('input[name="drive"]:checked');
+      const drive = picked ? picked.value : '';
       if (typeof dialog.close === 'function' && dialog.open) dialog.close();
       else dialog.removeAttribute('open');
       this._confirm = null;
@@ -3743,7 +3821,9 @@ function defineElements() {
       if (request.action === 'uninstall') {
         this._run(`uninstall:${request.appid}`, 'uninstall', 'uninstall', { appid: request.appid }, games);
       } else {
-        this._run(`install:${request.appid}`, 'install', 'install', { appid: request.appid }, games);
+        // With a choice the drive is always sent, also Steam's default: that one is then fixed even
+        // if the star moves before the job runs, and it replaces a drive picked before
+        this._run(`install:${request.appid}`, 'install', 'install', installData(request.appid, drive), games);
       }
     }
 

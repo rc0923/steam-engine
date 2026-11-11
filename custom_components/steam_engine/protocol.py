@@ -3,7 +3,7 @@ one definition of a running job."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 # Job states of the install status sensor
@@ -31,6 +31,21 @@ PROGRESS_KEYS = ("phase", "phase_percent", "percent", "updated")
 
 # reason_code of a game that failed because the Steam client did not sign in
 CODE_NOT_LOGGED_ON = "steam_not_logged_on"
+
+# Drive letters in commands: one lower-case letter (the agent lower-cases every command)
+DRIVE_LETTERS = frozenset("abcdefghijklmnopqrstuvwxyz")
+
+
+def valid_drive(value: Any) -> bool:
+    """A drive letter as stored and sent: exactly one lower-case letter a-z."""
+    return isinstance(value, str) and value in DRIVE_LETTERS
+
+
+def install_command(appids: Iterable[str], targets: Mapping[str, str]) -> str:
+    """The install command for the agent: "install:<appid>[@<letter>],...," with the target drive
+    of each game that has one (without, the PC uses Steam's default library)."""
+    parts = [f"{appid}@{targets[appid]}" if valid_drive(targets.get(appid)) else str(appid) for appid in appids]
+    return "install:" + ",".join(parts) + ","
 
 
 def job_active(state: str | None, attributes: Mapping[str, Any]) -> bool:

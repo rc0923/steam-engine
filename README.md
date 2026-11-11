@@ -124,7 +124,10 @@ New games go to Steam's default library: the one with the star in Steam under *S
 Move the star there to change it; Steam Engine reads it before every job. If it cannot be read (no
 Steam account found, for example), the main Steam folder is used, as Steam itself would. If the
 drive of the default library is not there (a USB disk unplugged), a first install fails instead of
-going to another drive. Games that are installed stay where they are.
+going to another drive. Games that are installed stay where they are. A single game can go to another
+drive with a Steam library: pick it in the install dialog of the dashboard card, or give the action
+`steam_engine.install` the field `drive` (its letter, e.g. `E`). A drive that is not there fails with
+`drive_unavailable`, a drive without a Steam library with `not_a_library`.
 
 Games are installed and updated by the Steam client itself: a first install writes a small
 `appmanifest_<appid>.acf` into Steam's default library and restarts the client, an update is
@@ -355,7 +358,7 @@ that already exist keep theirs):
 | `sensor.steam_pc_install_status` | Steam job: state and progress of a job |
 | `sensor.steam_pc_library` | Installed games |
 | `sensor.steam_pc_history` | Update history |
-| `sensor.steam_pc_library_free` | Most free space of all libraries (attributes `libraries` and `drives`: each drive with its free space, its Steam library or none, and which one new games go to, see [PROTOCOL.md](PROTOCOL.md)); keeps the last known value while the PC is off |
+| `sensor.steam_pc_library_free` | Most free space of all libraries (attribute `drives`: each drive with its free space, its Steam library or none, and which one new games go to, see [PROTOCOL.md](PROTOCOL.md)); keeps the last known value while the PC is off |
 | `binary_sensor.steam_pc_steam_running` | Steam client running |
 | `binary_sensor.steam_pc_steam_downloading` | Steam downloading (attribute `appids`) |
 | `binary_sensor.steam_pc_game_running` | A game runs (attribute `appid`) |
@@ -398,8 +401,9 @@ danger). From top to bottom:
 - **Tabs** for the lists below, *Space* first so the card does not open on the long list of
   installed games; the tab you pick is remembered in this browser. The rows have no icon: their
   state shows as small coloured tags.
-  - **Space** (`free_space`): free space and use of each Steam library on the PC; while the PC is off,
-    the last known state.
+  - **Space** (`free_space`): free space and use of each drive with a Steam library on the PC, with a
+    star after the drive new games go to (Steam's default library); while the PC is off, the last
+    known state.
   - **Updates** (only while there are any, with their number): each game with its size and an
     *Update* button, a mark for games with automatic updates, *Install all* and *Sync now*.
   - **Installed**: all installed games sorted by name, with size, last played, a switch for
@@ -514,7 +518,9 @@ the game's sheet, which keeps the app ID of the game tapped in the same way.
 
 - **Uninstall** always asks first, in a dialog with the game's name, its size and picture. The
   dialog keeps the game that was tapped, whatever the list does meanwhile. **Install** asks too
-  (a first install can be many GB). *Update*, *Install all*, *Start* and the auto-update switch do
+  (a first install can be many GB). With two or more drives with a Steam library the install dialog
+  offers the drive, each with its free space and a star after Steam's default, which is picked at
+  first; the drive picked is always sent with the install, also the default. *Update*, *Install all*, *Start* and the auto-update switch do
   not ask.
 - The card says what happened, with the game's name: started or queued, rejected with the reason
   (e.g. a game is running, the agent cannot be reached, already in the job or the queue), and done
@@ -695,7 +701,7 @@ views:
 
 | Service | Purpose |
 |---|---|
-| `steam_engine.install` | Install or update games (`appid`, several allowed); queued if a job runs, a game the job or the queue has already is not added again |
+| `steam_engine.install` | Install or update games (`appid`, several allowed); queued if a job runs, a game the job or the queue has already is not added again. Optional `drive`: the letter of the drive with a Steam library for a first install (without or empty: Steam's default library); a queued game takes a new drive until the PC has started its job, an installed game stays where it is |
 | `steam_engine.uninstall` | Uninstall a game (`appid`, one) |
 | `steam_engine.check_updates` | Check for updates now |
 | `steam_engine.check_owned` | Check for new purchases now |
