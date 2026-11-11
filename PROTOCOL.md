@@ -209,6 +209,7 @@ Attributes:
 | `count` | number of installed games |
 | `games[].appid`, `name`, `buildid`, `size_mb` | per game |
 | `games[].last_played` | `YYYY-MM-DD`, or an empty string when never played |
+| `games[].drive` | drive letter of the game's library in upper case with colon (`F:`), `null` when unknown (a library path without a drive letter); missing from older PCs |
 | `games[].unavailable` | `true` for a game on a library whose drive is not there (USB disk unplugged), listed with its last known data; the integration leaves it out of update checks and deletion suggestions |
 
 ## History (`steam/history`)

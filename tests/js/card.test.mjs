@@ -1348,9 +1348,9 @@ test('the install from the dialog sends the drive picked, nothing without a choi
 test('the tab Space lists all drives, the default starred, those without a library muted', () => {
   const free = card.freeSpace(freeState([F, C, D]));
   assert.deepEqual(card.driveRows('en', 'en', free), [
-    { label: 'F:', path: 'F:\\SteamLibrary', text: '1,179\u00a0GB free of 1,863\u00a0GB', hasTotal: true, used: 37, default: true, library: true, note: '', usb: false, icon: 'mdi:harddisk' },
-    { label: 'C:', path: 'C:\\Program Files (x86)\\Steam', text: '360\u00a0GB free of 476\u00a0GB', hasTotal: true, used: 24, default: false, library: true, note: '', usb: false, icon: 'mdi:harddisk' },
-    { label: 'D:', path: '', text: '1,595\u00a0GB free of 1,863\u00a0GB', hasTotal: true, used: 14, default: false, library: false, note: 'no Steam library', usb: false, icon: 'mdi:harddisk' },
+    { label: 'F:', path: 'F:\\SteamLibrary', text: '1,179\u00a0GB free of 1,863\u00a0GB', hasTotal: true, used: 37, default: true, library: true, note: '', usb: false, icon: 'mdi:harddisk', letter: 'f', games: null },
+    { label: 'C:', path: 'C:\\Program Files (x86)\\Steam', text: '360\u00a0GB free of 476\u00a0GB', hasTotal: true, used: 24, default: false, library: true, note: '', usb: false, icon: 'mdi:harddisk', letter: 'c', games: null },
+    { label: 'D:', path: '', text: '1,595\u00a0GB free of 1,863\u00a0GB', hasTotal: true, used: 14, default: false, library: false, note: 'no Steam library', usb: false, icon: 'mdi:harddisk', letter: 'd', games: null },
   ]);
   assert.deepEqual(card.driveRows('en', 'en', null), []);
   assert.deepEqual(card.driveRows('de', 'de', free).map((r) => r.note), ['', '', 'keine Steam-Bibliothek']);
@@ -1409,4 +1409,95 @@ test('the tab Space renders the drives without a library muted with their hint',
   const emptyHtml = card.RENDERERS.tiles.free({ lang: 'de', locale: 'de', m: empty, config });
   assert.equal(emptyHtml.split('<div class="tile drive').length - 1, 2);
   assert.match(emptyHtml, /keine Steam-Bibliothek/);
+});
+
+test('an installed game names its drive with its size, nothing more from an older PC', () => {
+  assert.equal(card.driveOf('F:'), 'F:');
+  assert.equal(card.driveOf(' e '), 'E:');
+  assert.equal(card.driveOf('F:\SteamLibrary'), '');
+  assert.equal(card.driveOf(null), '');
+  assert.equal(card.driveOf(5), '');
+  const games = card.libraryGames(state('2', { games: [
+    { appid: '1', name: 'A', size_mb: 31744, drive: 'f:' },
+    { appid: '2', name: 'B', size_mb: 512 },
+  ] }));
+  assert.deepEqual(games.map((g) => g.drive), ['F:', '']);
+  assert.equal(card.sizeOnDrive('en', 'en', games[0]), '31\u00a0GB on F:');
+  assert.equal(card.sizeOnDrive('de', 'de', games[0]), '31\u00a0GB auf F:');
+  assert.equal(card.sizeOnDrive('en', 'en', games[1]), card.formatSize(512, 'en'));
+  assert.equal(card.sizeOnDrive('de', 'de', { size_mb: 0, drive: 'C:' }), 'auf C:');
+  assert.equal(card.sizeOnDrive('en', 'en', null), '');
+  // The sheet and the rows of the tiles style say it, the capsule only in its accessible name
+  const m = libModel();
+  m.library[3] = { ...m.library[3], drive: 'F:' };
+  assert.deepEqual(card.sheetMeta('en', 'en', card.gameDetail('en', '4', m)),
+    ['4\u00a0GB on F:', `last played ${card.formatDate('2026-10-01', 'en')}`, 'update 2\u00a0GB']);
+  const tile = card.gridTile('en', 'en', 'installed', m.library[3], m);
+  assert.equal(tile.meta[0], '4\u00a0GB');
+  assert.match(tile.label, /, 4\u00a0GB on F:, last played /);
+  const config = card.normalizeConfig({});
+  const view = {
+    lang: 'de', locale: 'de', m: { ...m, playing: '', pcOn: true }, config,
+    busy: () => false, tab: 'installed',
+  };
+  const html = card.RENDERERS.tiles.installed(view);
+  assert.match(html, /4\u00a0GB auf F:/);
+  assert.doesNotMatch(html, /512\u00a0MB auf/);
+});
+
+test('the games per drive: largest first, null from an older PC', () => {
+  const library = [
+    { appid: '1', name: 'Small', size_mb: 100, drive: 'F:' },
+    { appid: '2', name: 'Big', size_mb: 90000, drive: 'F:' },
+    { appid: '3', name: 'Other', size_mb: 5000, drive: 'C:' },
+    { appid: '4', name: 'Same b', size_mb: 100, drive: 'F:' },
+    { appid: '5', name: 'Nowhere', size_mb: 700, drive: '' },
+  ];
+  const map = card.gamesByDrive(library);
+  assert.deepEqual([...map.keys()], ['f', 'c']);
+  assert.deepEqual(map.get('f').map((g) => g.appid), ['2', '4', '1']);
+  assert.equal(card.gamesByDrive(library.map((g) => ({ ...g, drive: '' }))), null);
+  assert.equal(card.gamesByDrive(null), null);
+  const free = card.freeSpace(freeState([F, C, { ...D, drive: 'E:', library: 'E:\\SteamLibrary' }, D]));
+  const rows = card.driveRows('en', 'en', free, card.libraryGames(state('5', { games: library })));
+  assert.deepEqual(rows.map((r) => [r.label, r.games && r.games.map((g) => g.appid)]),
+    [['F:', ['2', '4', '1']], ['C:', ['3']], ['E:', []], ['D:', null]]);
+  // An older PC (no drive per game) or an unknown library: no lists
+  assert.deepEqual(card.driveRows('en', 'en', free, card.libraryGames(state('1', { games: [{ appid: '1', name: 'A' }] }))).map((r) => r.games),
+    [null, null, null, null]);
+  assert.deepEqual(card.driveRows('en', 'en', free, null).map((r) => r.games), [null, null, null, null]);
+});
+
+test('the tab Space opens a drive to list its games, a button with aria-expanded', () => {
+  const config = card.normalizeConfig({});
+  const library = card.libraryGames(state('3', { games: [
+    { appid: '1', name: 'Small <b>', size_mb: 100, drive: 'F:' },
+    { appid: '2', name: 'Big', size_mb: 90000, drive: 'F:' },
+    { appid: '3', name: '', size_mb: 5000, drive: 'C:' },
+  ] }));
+  const m = { pcOn: true, library, names: new Map(), free: card.freeSpace(freeState([F, C, { ...D, drive: 'E:', library: 'E:\\SteamLibrary' }, D])) };
+  const render = (openDrive, lang = 'en') => card.RENDERERS.tiles.free({ lang, locale: lang, m, config, openDrive });
+  const closed = render('');
+  const tiles = closed.split('<div class="tile drive').slice(1);
+  assert.equal(tiles.length, 4);
+  assert.match(tiles[0], /^ exp"/);
+  assert.match(tiles[0], /<button type="button" class="dhead" data-action="drive" data-drive="f" data-key="drive:f"\s+aria-expanded="false" aria-controls="drive-games-f">/);
+  assert.match(tiles[0], /1,179\u00a0GB free of 1,863\u00a0GB · 2 games/);
+  assert.match(tiles[1], /· 1 game</);
+  assert.match(tiles[2], /· 0 games/);
+  assert.doesNotMatch(tiles[3], /dhead/);
+  assert.doesNotMatch(closed, /class="dgames"/);
+  const open = render('f').split('<div class="tile drive').slice(1);
+  assert.match(open[0], /^ exp open"/);
+  assert.match(open[0], /aria-expanded="true"/);
+  assert.match(open[0], /<ul class="dgames" id="drive-games-f"><li><span class="gn" title="Big">Big<\/span>\s*<span class="gs">87[.,]9\u00a0GB<\/span><\/li><li><span class="gn" title="Small &lt;b&gt;">/);
+  assert.doesNotMatch(open[1], /dgames/);
+  // A game without a name gets the fallback, a library without games says so
+  assert.ok(render('c').includes(`title="${card.t('en', 'game_fallback', { appid: '3' })}"`));
+  assert.match(render('e', 'de'), /<div class="dgames" id="drive-games-e"><p class="hint">Keine Spiele auf diesem Laufwerk\.<\/p><\/div>/);
+  assert.match(render('', 'de'), /· 2 Spiele/);
+  // An older PC: the drives stay plain tiles
+  const old = { ...m, library: card.libraryGames(state('1', { games: [{ appid: '1', name: 'A', size_mb: 1 }] })) };
+  const oldHtml = card.RENDERERS.tiles.free({ lang: 'en', locale: 'en', m: old, config, openDrive: 'f' });
+  assert.doesNotMatch(oldHtml, /dhead|dgames|\d games/);
 });

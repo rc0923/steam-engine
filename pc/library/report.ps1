@@ -160,6 +160,8 @@ try {
     # data from this cache and not reported as removed, so they do not look uninstalled in HA
     $cacheFile = Join-Path $PSScriptRoot 'library_cache.json'
     $unavailableIds = New-Object System.Collections.ArrayList
+    # Drive of each unavailable game's library (its cache entry may predate the drive field)
+    $unavailableDrive = @{}
     $depotsByApp = [ordered]@{}
 
     $games = @()
@@ -182,6 +184,9 @@ try {
         }
     }
     foreach ($lib in $libraries) {
+        # Drive letter of the library ('F:'), $null for a path without one (a network share)
+        $libDrive = Get-SteamDriveLetter $lib.Path
+        if (-not $libDrive) { $libDrive = $null }
         $acfFiles = $null
         if ($lib.Ready) {
             # -File throws for a drive that went away just now: then like an unplugged one
@@ -192,7 +197,12 @@ try {
         if ($null -eq $acfFiles) {
             if ($lib.Ready -or -not $lib.DriveReady) {
                 # Drive not there (USB disk unplugged): the games stay with their last known state
-                foreach ($id in $lib.AppIds) { if (-not $unavailableIds.Contains([string]$id)) { [void]$unavailableIds.Add([string]$id) } }
+                foreach ($id in $lib.AppIds) {
+                    if (-not $unavailableIds.Contains([string]$id)) {
+                        [void]$unavailableIds.Add([string]$id)
+                        $unavailableDrive[[string]$id] = $libDrive
+                    }
+                }
                 Write-Log "Library not available right now: $($lib.Path) ($($lib.AppIds.Count) games keep their last known state)."
             } else {
                 # Drive there, library folder gone (deleted): its games are gone too
@@ -231,6 +241,7 @@ try {
                 name        = $name
                 buildid     = [string]$buildid
                 size_mb     = [math]::Round($sizeOnDisk / 1MB)
+                drive       = $libDrive
                 last_played = if ($lp -gt 0) { [DateTimeOffset]::FromUnixTimeSeconds($lp).LocalDateTime.ToString('yyyy-MM-dd', $inv) } else { '' }
             }
         }
@@ -247,7 +258,7 @@ try {
             foreach ($g in @($raw)) {
                 $cache[[string]$g.appid] = [ordered]@{
                     appid = [string]$g.appid; name = [string]$g.name; buildid = [string]$g.buildid
-                    size_mb = $g.size_mb; last_played = [string]$g.last_played
+                    size_mb = $g.size_mb; drive = $null; last_played = [string]$g.last_played
                 }
             }
         } catch {
@@ -260,6 +271,7 @@ try {
         if (-not $present.ContainsKey($id) -and $cache.ContainsKey($id) -and $excludedAppIds -notcontains $id) {
             # marked, so HA leaves it out of update checks and deletion suggestions until the drive is back
             $entry = $cache[$id]
+            $entry['drive'] = $unavailableDrive[$id]
             $entry['unavailable'] = $true
             $games += $entry
             $present[$id] = $true

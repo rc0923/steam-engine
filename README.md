@@ -387,7 +387,7 @@ that already exist keep theirs):
 | Entity | Meaning |
 |---|---|
 | `sensor.steam_pc_install_status` | Steam job: state and progress of a job |
-| `sensor.steam_pc_library` | Installed games |
+| `sensor.steam_pc_library` | Installed games (attribute `games`: each with its size, last played and drive, see [PROTOCOL.md](PROTOCOL.md)) |
 | `sensor.steam_pc_history` | Update history |
 | `sensor.steam_pc_library_free` | Most free space of all libraries (attribute `drives`: each drive with its free space, its Steam library or none, which one new games go to, how the disk is attached (`bus`, e.g. `usb`) and whether it is an SSD or an HDD (`media`), see [PROTOCOL.md](PROTOCOL.md)); keeps the last known value while the PC is off |
 | `binary_sensor.steam_pc_steam_running` | Steam client running |
@@ -435,11 +435,13 @@ danger). From top to bottom:
   - **Space** (`free_space`): free space and use of each drive with a Steam library on the PC, with a
     star after the drive new games go to (Steam's default library), then muted the drives a new
     library could go to, with the hint *no Steam library*. A USB drive has a *USB* badge, the icon
-    shows an SSD (a chip) or an HDD (a hard disk, also when the kind is unknown). While the PC is
-    off, the last known state.
+    shows an SSD (a chip) or an HDD (a hard disk, also when the kind is unknown). A drive with a
+    library also shows how many games are on it; tap it to open the list of its games below it,
+    each with its size, the largest first (tap again to close; a PC agent older than 0.9.0 does not
+    send where its games are, then there is no list). While the PC is off, the last known state.
   - **Updates** (only while there are any, with their number): each game with its size and an
     *Update* button, a mark for games with automatic updates, *Install all* and *Sync now*.
-  - **Installed**: all installed games sorted by name, with size, last played, a switch for
+  - **Installed**: all installed games sorted by name, with size and drive (*31 GB on F:*), last played, a switch for
     automatic updates, *Start* and *Uninstall*. Tags show the state: running, downloading in the
     job, waiting for the active hours, queued, update available. The running game has no *Start* and *Uninstall*; a game on
     a drive that is not there is greyed out without buttons.
@@ -475,7 +477,7 @@ With `style: library` (the default) the card looks like a game library:
   and *Sync now* above the grid, *Owned* the switch for new purchases. *History* and
   *Space* are simple lists as in the tiles style.
 - A tap on a game opens its **sheet** from the bottom (a centred dialog on a wide screen): the
-  header image, the state and size, last played and the size of a pending update, and every action
+  header image, the state, size and drive (*31 GB on F:*), last played and the size of a pending update, and every action
   the game has right now: *Start*, *Update*, the switch for automatic updates and *Uninstall*, or
   *Install* for an owned game. For an owned game that is not installed the install size (what a
   first install without DLC writes to disk, see [Entities](#entities), `steam_engine/game_size`)

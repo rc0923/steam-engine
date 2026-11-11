@@ -52,6 +52,9 @@
   for dynamic volumes; a volume over several disks that do not agree gets `null`. They are read
   together with the list of drives without a library (at most every 5 minutes, never in the way of
   the agent's round); a failed query gives `null` (see PROTOCOL.md).
+- Each game of the library report (`steam/library`, attribute `games` of
+  `sensor.steam_pc_library`) has the field `drive`: the drive letter of its library in upper case
+  (`F:`), `null` when unknown (see PROTOCOL.md).
 
 ### Changes (integration)
 
@@ -91,6 +94,13 @@
   the name (`…` while it is asked, nothing when unknown); installed games are unchanged. The install
   dialog says "About 2.7 GB will be installed on the PC." when the size is known, the general hint
   otherwise.
+- Dashboard card: an installed game shows the drive it is on with its size, "31 GB on F:", in its
+  sheet (style library) and in the list *Installed* (style tiles); the capsules of the grid keep the
+  size alone and say the drive in their accessible name. In the tab *Space* a drive with a Steam
+  library shows the number of its games and is a button: a tap opens the list of its games below it,
+  each with its size, the largest first (one drive at a time, a tap again closes it; a library
+  without games says so). Drives without a library are not buttons. From an older PC without
+  `drive` per game the card shows neither the drive nor the lists.
 
 ## 0.8.0 – 2026-11-10
 

@@ -197,6 +197,11 @@ export const TEXTS = {
     drive_no_library: 'no Steam library',
     drive_usb: 'USB',
     drive_usb_title: 'USB drive',
+    size_on_drive: '{size} on {drive}',
+    on_drive: 'on {drive}',
+    drive_games_one: '{count} game',
+    drive_games_other: '{count} games',
+    drive_games_none: 'No games on this drive.',
     confirm_pc_off: 'The PC is switched on for it.',
     msg_waking: 'Switching the PC on for {name} …',
     msg_install_sent: 'Installation of {name} started',
@@ -404,6 +409,11 @@ export const TEXTS = {
     drive_no_library: 'keine Steam-Bibliothek',
     drive_usb: 'USB',
     drive_usb_title: 'USB-Laufwerk',
+    size_on_drive: '{size} auf {drive}',
+    on_drive: 'auf {drive}',
+    drive_games_one: '{count} Spiel',
+    drive_games_other: '{count} Spiele',
+    drive_games_none: 'Keine Spiele auf diesem Laufwerk.',
     confirm_pc_off: 'Der PC wird dafür eingeschaltet.',
     msg_waking: 'PC wird für {name} eingeschaltet …',
     msg_install_sent: 'Installation von {name} gestartet',
@@ -917,6 +927,13 @@ function hasState(state) {
   return !!state && !NOT_A_STATE.includes(String(state.state));
 }
 
+/** A drive letter as the PC sends it ("F:", "f"), written "F:"; '' when there is none (an older
+ * PC sends no drive per game). */
+export function driveOf(value) {
+  const text = typeof value === 'string' ? value.trim() : '';
+  return /^[A-Za-z]:?$/.test(text) ? `${text[0].toUpperCase()}:` : '';
+}
+
 /** Installed games from the agent's library sensor, sorted by name; null while the PC never reported. */
 export function libraryGames(state) {
   const games = attrs(state).games;
@@ -929,6 +946,7 @@ export function libraryGames(state) {
       size_mb: Number(g.size_mb) || 0,
       last_played: typeof g.last_played === 'string' ? g.last_played : '',
       unavailable: g.unavailable === true,
+      drive: driveOf(g.drive),
     }))
     .sort(byName);
 }
@@ -1101,13 +1119,42 @@ export function freeSpace(state) {
   };
 }
 
+/** The used space of an installed game with its drive, e.g. "31 GB on F:"; the size alone while
+ * the drive is unknown (an older PC), the drive alone without a size. */
+export function sizeOnDrive(lang, locale, game) {
+  const size = formatSize(game && game.size_mb, locale);
+  const drive = game ? driveOf(game.drive) : '';
+  if (!drive) return size;
+  return size ? t(lang, 'size_on_drive', { size, drive }) : t(lang, 'on_drive', { drive });
+}
+
+/** The installed games per drive letter (lower case, as freeSpace's letter), each list sorted by
+ * size, the largest first. null while the library is unknown or no game names its drive (an older
+ * PC): then the tab Space lists no games. */
+export function gamesByDrive(library) {
+  if (!Array.isArray(library) || !library.some((g) => g && driveOf(g.drive))) return null;
+  const map = new Map();
+  for (const game of library) {
+    const drive = driveOf(game.drive);
+    if (!drive) continue;
+    const letter = drive[0].toLowerCase();
+    if (!map.has(letter)) map.set(letter, []);
+    map.get(letter).push(game);
+  }
+  for (const games of map.values()) games.sort((a, b) => (Number(b.size_mb) || 0) - (Number(a.size_mb) || 0) || byName(a, b));
+  return map;
+}
+
 /** The rows of the tab Space, one per drive in the order the PC sends them: the drives with a
  * library, then those without (muted, with the hint note): { label, path, text (free, of total),
  * hasTotal, used (percent), default (shown with a star), library (false: no Steam library on it),
- * note, usb (a USB drive, shown with a badge), icon (by its media) }. */
-export function driveRows(lang, locale, free) {
+ * note, usb (a USB drive, shown with a badge), icon (by its media), letter (lower case, '' without
+ * one), games (the installed games on a drive with a library, largest first; null when the PC does
+ * not say where its games are, and on a drive without a library) }. */
+export function driveRows(lang, locale, free, installed) {
   const drives = free && Array.isArray(free.drives) ? free.drives : [];
   const others = free && Array.isArray(free.noLibrary) ? free.noLibrary : [];
+  const perDrive = gamesByDrive(installed);
   const row = (d, library) => {
     const hasTotal = Number.isFinite(d.total_gb) && d.total_gb > 0 && Number.isFinite(d.free_gb);
     const used = hasTotal ? Math.max(0, Math.min(100, Math.round(100 - (d.free_gb / d.total_gb) * 100))) : 0;
@@ -1125,6 +1172,8 @@ export function driveRows(lang, locale, free) {
       note: library ? '' : t(lang, 'drive_no_library'),
       usb: d.bus === 'usb',
       icon: driveIcon(d.media),
+      letter: d.letter,
+      games: library && perDrive && d.letter ? perDrive.get(d.letter) || [] : null,
     };
   };
   return [...drives.map((d) => row(d, true)), ...others.map((d) => row(d, false))];
@@ -1618,7 +1667,9 @@ export function gridTile(lang, locale, list, game, m) {
     if (size) meta.push(t(lang, 'update_size', { size }));
   }
   const shownMeta = meta.filter(Boolean);
-  const label = [name, ...flags.map((f) => f.text), ...shownMeta, ...(auto ? [t(lang, 'auto_update')] : [])].join(', ');
+  // The capsule's short line keeps the size alone (the sheet names the drive), its label says both
+  const spoken = list === 'installed' ? [sizeOnDrive(lang, locale, game), ...shownMeta.slice(1)].filter(Boolean) : shownMeta;
+  const label = [name, ...flags.map((f) => f.text), ...spoken, ...(auto ? [t(lang, 'auto_update')] : [])].join(', ');
   return { appid: game.appid, name, list, off, update, auto, flags, meta: shownMeta, label };
 }
 
@@ -1705,12 +1756,12 @@ export function wantsGameSize(detail) {
   return !!detail && !detail.installed && !detail.update && !!detail.owned;
 }
 
-/** The info line of a game's sheet: size, last played (or the missing drive) and the size of a
- * pending update, as texts. */
+/** The info line of a game's sheet: size with its drive, last played (or the missing drive) and
+ * the size of a pending update, as texts. */
 export function sheetMeta(lang, locale, detail) {
   const meta = [];
   if (detail.installed) {
-    meta.push(formatSize(detail.installed.size_mb, locale));
+    meta.push(sizeOnDrive(lang, locale, detail.installed));
     if (detail.unavailable) {
       meta.push(t(lang, 'drive_unavailable'));
     } else {
@@ -2168,6 +2219,24 @@ ul, ol { list-style: none; margin: 0; padding: 0; }
   border: 1px solid color-mix(in srgb, var(--se-neutral) 45%, transparent);
 }
 .drive .bar > i { background: linear-gradient(90deg, var(--se-primary), color-mix(in srgb, var(--se-primary) 70%, transparent)); }
+.drive.exp { padding: 0; transition: background var(--se-fast); }
+.drive.exp:hover, .drive.exp.open { background: var(--se-surface-2); }
+.dhead {
+  appearance: none; display: block; width: 100%; margin: 0; padding: 10px; border: 0; border-radius: inherit;
+  background: transparent; color: inherit; font: inherit; text-align: start; cursor: pointer;
+}
+.dhead:focus-visible { outline: 2px solid var(--se-primary); outline-offset: -2px; }
+.dhead .info, .dhead .p, .dhead .s, .dhead .bar { display: block; }
+.dhead .chev { flex: none; display: inline-flex; color: var(--se-text2); --mdc-icon-size: 20px; }
+.dgames { margin: 0; padding: 0 10px 10px; list-style: none; display: flex; flex-direction: column; }
+.dgames li {
+  display: flex; align-items: baseline; gap: 10px; padding: 6px 4px; font-size: 0.8125rem; line-height: 1.4;
+  border-top: 1px solid color-mix(in srgb, var(--se-neutral) 22%, transparent);
+}
+.dgames li.off { opacity: 0.55; }
+.dgames .gn { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dgames .gs { flex: none; color: var(--se-text2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.dgames .hint { padding: 6px 4px 0; }
 
 /* messages */
 .messages { padding: 0 12px; display: flex; flex-direction: column; gap: 6px; }
@@ -2272,6 +2341,31 @@ function usbBadge(lang) {
 function defaultStar(lang) {
   const label = escapeHtml(t(lang, 'drive_default'));
   return `<span class="star" role="img" aria-label="${label}" title="${label}">${icon('mdi:star')}</span>`;
+}
+
+// A drive with a library whose games are known: the tile is a button that opens the list of its
+// games below the use (an accordion, one drive at a time), the largest game first
+function driveTile(view, row, title, label) {
+  const { lang, locale } = view;
+  const open = view.openDrive === row.letter;
+  const id = `drive-games-${row.letter}`;
+  const count = tn(lang, 'drive_games', row.games.length);
+  const games = !open ? '' : row.games.length
+    ? `<ul class="dgames" id="${id}">${row.games.map((game) => {
+      const name = game.name || gameName(lang, view.m.names, game.appid);
+      return `<li${game.unavailable ? ' class="off"' : ''}><span class="gn" title="${escapeHtml(name)}">${escapeHtml(name)}</span>
+        <span class="gs">${escapeHtml(formatSize(game.size_mb, locale))}</span></li>`;
+    }).join('')}</ul>`
+    : `<div class="dgames" id="${id}">${hint(t(lang, 'drive_games_none'))}</div>`;
+  return `<div class="tile drive exp${open ? ' open' : ''}"${title}>
+    <button type="button" class="dhead" data-action="drive" data-drive="${escapeHtml(row.letter)}" data-key="drive:${escapeHtml(row.letter)}"
+      aria-expanded="${open ? 'true' : 'false'}" aria-controls="${id}">
+      <span class="trow">${bubble(row.used >= 90 ? 'amber' : 'neutral', row.icon)}
+        <span class="info"><span class="p">${label}</span><span class="s">${escapeHtml(`${row.text} · ${count}`)}</span></span>
+        ${row.hasTotal ? `<span class="used">${escapeHtml(t(lang, 'used_percent', { percent: row.used }))}</span>` : ''}
+        <span class="chev" aria-hidden="true">${icon(open ? 'mdi:chevron-up' : 'mdi:chevron-down')}</span></span>
+      ${row.hasTotal ? `<span class="bar thin" aria-hidden="true"><i style="width:${row.used}%"></i></span>` : ''}</button>
+    ${games}</div>`;
 }
 
 // No leading icon: it could not be tapped and only repeated the state, which the tags show
@@ -2547,7 +2641,7 @@ const TILES = {
     const rows = m.library.map((game) => {
       const name = game.name || gameName(lang, m.names, game.appid);
       const actions = rowActionsFor(view, 'installed', game);
-      const meta = [formatSize(game.size_mb, locale)];
+      const meta = [sizeOnDrive(lang, locale, game)];
       if (game.unavailable) {
         meta.push(t(lang, 'drive_unavailable'));
       } else {
@@ -2622,7 +2716,7 @@ const TILES = {
     // Without a drive with a library (an old agent): the most free space alone, then any other drives
     const total = m.free.drives.length ? '' : `<div class="tile drive"><div class="trow">${bubble('neutral', 'mdi:harddisk')}
         <div class="info"><div class="p">${escapeHtml(t(lang, 'free_most', { free: formatGb(m.free.free, locale) }))}</div></div></div></div>`;
-    return note + total + driveRows(lang, locale, m.free).map((row) => {
+    return note + total + driveRows(lang, locale, m.free, m.library).map((row) => {
       const title = row.path && row.path !== row.label ? ` title="${escapeHtml(row.path)}"` : '';
       const label = `${escapeHtml(row.label)}${row.usb ? usbBadge(lang) : ''}${row.default ? defaultStar(lang) : ''}`;
       // A drive without a library: muted, the hint instead of the use (it holds no games)
@@ -2630,6 +2724,7 @@ const TILES = {
         return `<div class="tile drive nolib"><div class="trow">${bubble('neutral', row.icon)}
         <div class="info"><div class="p">${label}</div><div class="s">${escapeHtml(`${row.text} · ${row.note}`)}</div></div></div></div>`;
       }
+      if (row.games) return driveTile(view, row, title, label);
       return `<div class="tile drive"${title}><div class="trow">${bubble(row.used >= 90 ? 'amber' : 'neutral', row.icon)}
         <div class="info"><div class="p">${label}</div><div class="s">${escapeHtml(row.text)}</div></div>
         ${row.hasTotal ? `<span class="used">${escapeHtml(t(lang, 'used_percent', { percent: row.used }))}</span>` : ''}</div>
@@ -3193,6 +3288,7 @@ function defineElements() {
       this._sending = new Set();
       this._confirm = null;
       this._sheet = null; // { appid, name, list } of the capsule tapped while its sheet is open
+      this._openDrive = ''; // letter of the drive whose games the tab Space lists ('' for none)
       this._lastSheet = '';
       this._sheetFocusKey = '';
       // Install sizes asked from steam_engine/game_size, app ID -> { loading: true } or gameSizeEntry
@@ -3511,6 +3607,7 @@ function defineElements() {
         m,
         tab: m ? selectedTab(cardTabs(this._config, m), this._tab) : '',
         details: this._details,
+        openDrive: this._openDrive,
         busy: (key) => this._busy.has(key),
         wakeBusy: !!m && wakeHeld(m, this._wakeUntil, Date.now()),
         failed: (url) => this._failedImages.has(url),
@@ -3857,6 +3954,10 @@ function defineElements() {
           break;
         case 'tab':
           this._selectTab(target.dataset.tab, false);
+          break;
+        case 'drive':
+          this._openDrive = this._openDrive === target.dataset.drive ? '' : target.dataset.drive || '';
+          this._renderBody();
           break;
         case 'details':
           this._details = !this._details;
