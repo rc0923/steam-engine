@@ -46,6 +46,12 @@
   stays, also when its download fails; further games of the job to that drive find it.
 - Installed games: the previous owner of a game's manifest is looked for in all libraries, not only
   in the target one.
+- Each entry of `drives` has two more fields: `bus`, how the disk is attached (`usb`, `nvme`,
+  `sata`, `sas`, `raid`, ... in lower case, `null` if unknown), and `media`, `ssd` or `hdd` (`null`
+  if unknown; NVMe counts as SSD). Both come from the physical disk(s) behind the drive letter, also
+  for dynamic volumes; a volume over several disks that do not agree gets `null`. They are read
+  together with the list of drives without a library (at most every 5 minutes, never in the way of
+  the agent's round); a failed query gives `null` (see PROTOCOL.md).
 
 ### Changes (integration)
 
@@ -64,7 +70,13 @@
   the same star after the default drive.
 - Dashboard card: the install dialog also offers the drives without a Steam library (after those
   with one), with the hint *new Steam library*; the choice shows from two drives on, so one library
-  and one empty drive are a choice. The tab *Space* still lists only drives with a library.
+  and one empty drive are a choice.
+- Dashboard card: the tab *Space* also lists the drives without a Steam library (after those with
+  one, in the order the PC sends them), muted, with free space and size and the hint *no Steam
+  library*, without the use bar. A USB drive has a small *USB* badge after its letter, in the tab
+  *Space* and in the install dialog. The icon of a drive shows its kind: `mdi:memory` for an SSD
+  (Material Design Icons has no SSD icon), `mdi:harddisk` as before for an HDD or an unknown kind
+  (an older agent without `bus`/`media`).
 - Texts (en, de) for the reason codes `drive_not_suitable`, `library_not_created` and
   `library_config_lost`.
 

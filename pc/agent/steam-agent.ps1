@@ -277,6 +277,9 @@ $script:manifestCache = @{}
 # Drives without a library (Get-SteamCandidateDrives) and when they were listed (UTC)
 $script:candidateDrives = @()
 $script:candidateDrivesUtc = $null
+# Bus and media per drive letter (Get-SteamDriveHardware) and the letters it was read for
+$script:driveHardware = @{}
+$script:driveHardwareLetters = $null
 
 function Get-ManifestInfo($file) {
     $stamp = '{0}/{1}' -f $file.LastWriteTimeUtc.Ticks, $file.Length
@@ -316,7 +319,8 @@ function Get-LibraryScan([string]$steamRoot) {
     # at most every $drivesEverySec (it may wake sleeping hard disks). The star is read every round.
     $default = Get-SteamDefaultLibrary $steamRoot $libInfos
     Write-LogProblem 'default_library' $(if ($default.Problem) { "$($default.Problem) - the main Steam folder counts as default library." } else { '' }) 'Steam default library readable again.'
-    if ($null -eq $script:candidateDrivesUtc -or ($nowUtc - $script:candidateDrivesUtc).TotalSeconds -ge $drivesEverySec) {
+    $relist = $null -eq $script:candidateDrivesUtc -or ($nowUtc - $script:candidateDrivesUtc).TotalSeconds -ge $drivesEverySec
+    if ($relist) {
         $script:candidateDrives = @(Get-SteamCandidateDrives)
         $script:candidateDrivesUtc = $nowUtc
     }
@@ -368,7 +372,13 @@ function Get-LibraryScan([string]$steamRoot) {
             [void]$idsByLib.Remove($lib)
         }
     }
-    $drives = @(Get-SteamDriveList $libInfos $default $script:candidateDrives $space)
+    # The kind of disk (bus, SSD/HDD) with the drives list, and as soon as a letter comes or goes
+    $letters = (@(@($space.Keys) + @($script:candidateDrives | ForEach-Object { $_.Drive })) | Sort-Object -Unique) -join ','
+    if ($relist -or $letters -ne $script:driveHardwareLetters) {
+        try { $script:driveHardware = Get-SteamDriveHardware } catch { $script:driveHardware = @{} }
+        $script:driveHardwareLetters = $letters
+    }
+    $drives = @(Get-SteamDriveList $libInfos $default $script:candidateDrives $space $script:driveHardware)
     # Forget manifests that are gone
     foreach ($k in @($script:manifestCache.Keys)) { if (-not $seen.ContainsKey($k)) { $script:manifestCache.Remove($k) } }
     return [pscustomobject]@{ Drives = $drives; Downloading = @($downloading.ToArray()); IdsByLib = $idsByLib }

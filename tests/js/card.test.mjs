@@ -259,8 +259,8 @@ test('the model reads the entity IDs given by steam_engine/entities', () => {
     'sensor.job': state('done', {}),
     'sensor.free': state('120.5', {
       drives: [
-        { drive: 'F:', free_gb: 120.5, total_gb: 931, library: 'F:\\SteamLibrary', default: true },
-        { drive: 'D:', free_gb: 1595, total_gb: 1863, library: null, default: false },
+        { drive: 'F:', free_gb: 120.5, total_gb: 931, library: 'F:\\SteamLibrary', default: true, bus: 'SATA', media: 'HDD' },
+        { drive: 'D:', free_gb: 1595, total_gb: 1863, library: null, default: false, bus: 'usb', media: 'tape' },
       ],
     }),
   };
@@ -272,12 +272,13 @@ test('the model reads the entity IDs given by steam_engine/entities', () => {
   assert.equal(model.purchasesEntity, 'switch.buy');
   assert.equal(model.purchasesOn, false);
   assert.equal(model.free.free, 120.5);
-  // Drives without a library are kept apart (the install dialog offers them, the tab Space does not)
+  // Drives without a library are kept apart (the install dialog offers them, the tab Space shows
+  // them muted); bus and media in lower case, an unknown media is ''
   assert.deepEqual(model.free.drives, [
-    { label: 'F:', letter: 'f', path: 'F:\\SteamLibrary', free_gb: 120.5, total_gb: 931, default: true },
+    { label: 'F:', letter: 'f', path: 'F:\\SteamLibrary', free_gb: 120.5, total_gb: 931, default: true, bus: 'sata', media: 'hdd' },
   ]);
   assert.deepEqual(model.free.noLibrary, [
-    { label: 'D:', letter: 'd', path: '', free_gb: 1595, total_gb: 1863, default: false },
+    { label: 'D:', letter: 'd', path: '', free_gb: 1595, total_gb: 1863, default: false, bus: 'usb', media: '' },
   ]);
   assert.equal(card.gameName('en', model.names, '1'), 'One');
   assert.equal(card.gameName('de', model.names, '77'), 'Spiel 77');
@@ -1223,8 +1224,8 @@ test('the install dialog offers the drives with a library, then those without, f
   const e = card.confirmContent('en', request, withEmpty, config, 'en');
   assert.equal(e.driveLabel, 'Install to');
   assert.deepEqual(e.drives, [
-    { letter: 'f', label: 'F:', free: '1,179\ GB free', note: '', default: true, checked: true },
-    { letter: 'd', label: 'D:', free: '1,595\ GB free', note: 'new Steam library', default: false, checked: false },
+    { letter: 'f', label: 'F:', free: '1,179\u00a0GB free', note: '', usb: false, default: true, checked: true },
+    { letter: 'd', label: 'D:', free: '1,595\u00a0GB free', note: 'new Steam library', usb: false, default: false, checked: false },
   ]);
   assert.deepEqual(card.confirmContent('de', request, withEmpty, config, 'de').drives.map((d) => d.note), ['', 'neue Steam-Bibliothek']);
   // Only drives without a library (Steam's folder holds the only library, but on no letter): a choice too
@@ -1236,9 +1237,9 @@ test('the install dialog offers the drives with a library, then those without, f
   const c = card.confirmContent('en', request, two, config, 'en');
   assert.equal(c.driveLabel, 'Install to');
   assert.deepEqual(c.drives, [
-    { letter: 'c', label: 'C:', free: '360\ GB free', note: '', default: false, checked: false },
-    { letter: 'f', label: 'F:', free: '1,179\ GB free', note: '', default: true, checked: true },
-    { letter: 'd', label: 'D:', free: '1,595\ GB free', note: 'new Steam library', default: false, checked: false },
+    { letter: 'c', label: 'C:', free: '360\u00a0GB free', note: '', usb: false, default: false, checked: false },
+    { letter: 'f', label: 'F:', free: '1,179\u00a0GB free', note: '', usb: false, default: true, checked: true },
+    { letter: 'd', label: 'D:', free: '1,595\u00a0GB free', note: 'new Steam library', usb: false, default: false, checked: false },
   ]);
   assert.equal(card.confirmContent('de', request, two, config, 'de').driveLabel, 'Installieren auf');
   // Without a marked default the first drive is checked
@@ -1249,6 +1250,14 @@ test('the install dialog offers the drives with a library, then those without, f
   const odd = { pcOn: true, free: card.freeSpace(freeState([F, { ...C, drive: '' }, { ...F, default: false, library: 'F:\\Other' }, { ...D, drive: 'F:' }, { ...D, drive: '' }])) };
   assert.deepEqual(card.driveChoices(odd), []);
   assert.deepEqual(card.freeSpace(freeState([{ ...D, default: true }])).noLibrary.map((d) => d.default), [false]);
+  // A USB drive is marked as one (library or not), the badge shows in the dialog
+  const usb = { pcOn: true, free: card.freeSpace(freeState([F, { ...D, drive: 'G:', bus: 'USB' }])) };
+  const u = card.confirmContent('en', request, usb, config, 'en');
+  assert.deepEqual(u.drives.map((d) => [d.letter, d.usb]), [['f', false], ['g', true]]);
+  const uHtml = card.RENDERERS.tiles.dialog({ lang: 'en' }, u);
+  assert.match(uHtml, /G:<span class="usb" title="USB drive">USB<\/span>/);
+  assert.doesNotMatch(uHtml, /F:<span class="usb"/);
+  assert.match(card.RENDERERS.tiles.dialog({ lang: 'de' }, card.confirmContent('de', request, usb, config, 'de')), /title="USB-Laufwerk"/);
   // Uninstall and the PC dialogs never offer drives
   assert.deepEqual(card.confirmContent('en', { action: 'uninstall', appid: '440', name: 'TF2' }, two, config, 'en').drives, []);
   assert.deepEqual(card.confirmContent('en', { action: 'pc_restart' }, two, config, 'en').drives, []);
@@ -1259,15 +1268,68 @@ test('the install from the dialog sends the drive picked, nothing without a choi
   assert.deepEqual(card.installData('440', ''), { appid: '440' });
 });
 
-test('the tab Space lists the drives with a library and stars the default', () => {
+test('the tab Space lists all drives, the default starred, those without a library muted', () => {
   const free = card.freeSpace(freeState([F, C, D]));
   assert.deepEqual(card.driveRows('en', 'en', free), [
-    { label: 'F:', path: 'F:\\SteamLibrary', text: '1,179 GB free of 1,863 GB', hasTotal: true, used: 37, default: true },
-    { label: 'C:', path: 'C:\\Program Files (x86)\\Steam', text: '360 GB free of 476 GB', hasTotal: true, used: 24, default: false },
+    { label: 'F:', path: 'F:\\SteamLibrary', text: '1,179\u00a0GB free of 1,863\u00a0GB', hasTotal: true, used: 37, default: true, library: true, note: '', usb: false, icon: 'mdi:harddisk' },
+    { label: 'C:', path: 'C:\\Program Files (x86)\\Steam', text: '360\u00a0GB free of 476\u00a0GB', hasTotal: true, used: 24, default: false, library: true, note: '', usb: false, icon: 'mdi:harddisk' },
+    { label: 'D:', path: '', text: '1,595\u00a0GB free of 1,863\u00a0GB', hasTotal: true, used: 14, default: false, library: false, note: 'no Steam library', usb: false, icon: 'mdi:harddisk' },
   ]);
   assert.deepEqual(card.driveRows('en', 'en', null), []);
-  // Drives without a library stay out of the tab, also when they are the only ones
+  assert.deepEqual(card.driveRows('de', 'de', free).map((r) => r.note), ['', '', 'keine Steam-Bibliothek']);
+  // Drives without a library are listed also when they are the only ones
   const onlyEmpty = card.freeSpace(freeState([D]));
-  assert.deepEqual([onlyEmpty.drives, card.driveRows('en', 'en', onlyEmpty)], [[], []]);
+  assert.deepEqual([onlyEmpty.drives, card.driveRows('en', 'en', onlyEmpty).map((r) => [r.label, r.library])], [[], [['D:', false]]]);
   assert.equal(card.t('de', 'drive_default'), 'Steam-Standard für neue Spiele');
+});
+
+test('the tab Space marks USB drives and picks the icon by the media', () => {
+  assert.equal(card.driveIcon('ssd'), 'mdi:memory');
+  assert.equal(card.driveIcon('hdd'), 'mdi:harddisk');
+  assert.equal(card.driveIcon(''), 'mdi:harddisk');
+  assert.equal(card.driveIcon(undefined), 'mdi:harddisk');
+  // As this PC: C: and E: SSD, F: and D: HDD, G: an empty USB disk; an old agent sends neither field
+  const free = card.freeSpace(freeState([
+    { ...F, bus: 'sata', media: 'hdd' },
+    { ...C, bus: 'nvme', media: 'ssd' },
+    { ...D, bus: 'sata', media: 'hdd' },
+    { ...D, drive: 'E:', bus: 'raid', media: 'SSD' },
+    { ...D, drive: 'G:', bus: 'usb', media: null },
+    { ...D, drive: 'H:', bus: 42, media: 'flash' },
+  ]));
+  const rows = card.driveRows('en', 'en', free);
+  assert.deepEqual(rows.map((r) => [r.label, r.library, r.usb, r.icon]), [
+    ['F:', true, false, 'mdi:harddisk'],
+    ['C:', true, false, 'mdi:memory'],
+    ['D:', false, false, 'mdi:harddisk'],
+    ['E:', false, false, 'mdi:memory'],
+    ['G:', false, true, 'mdi:harddisk'],
+    ['H:', false, false, 'mdi:harddisk'],
+  ]);
+  assert.deepEqual(free.noLibrary.map((d) => [d.bus, d.media]), [['sata', 'hdd'], ['raid', 'ssd'], ['usb', ''], ['', '']]);
+  assert.deepEqual(card.freeSpace(freeState([F])).drives.map((d) => [d.bus, d.media]), [['', '']]);
+});
+
+test('the tab Space renders the drives without a library muted with their hint', () => {
+  const config = card.normalizeConfig({});
+  const m = { pcOn: true, free: card.freeSpace(freeState([{ ...F, media: 'hdd' }, { ...D, drive: 'G:', bus: 'usb' }, { ...D, drive: 'E:', media: 'ssd' }])) };
+  const html = card.RENDERERS.tiles.free({ lang: 'en', locale: 'en', m, config });
+  const tiles = html.split('<div class="tile drive').slice(1);
+  assert.equal(tiles.length, 3);
+  assert.doesNotMatch(tiles[0], /nolib/);
+  assert.match(tiles[0], /mdi:harddisk/);
+  assert.match(tiles[0], /class="star"/);
+  assert.match(tiles[0], /% used/);
+  assert.match(tiles[1], /^ nolib"/);
+  assert.match(tiles[1], /G:<span class="usb" title="USB drive">USB<\/span>/);
+  assert.match(tiles[1], /1,595\u00a0GB free of 1,863\u00a0GB · no Steam library/);
+  assert.doesNotMatch(tiles[1], /% used|class="bar|class="star"/);
+  assert.match(tiles[2], /^ nolib"/);
+  assert.match(tiles[2], /mdi:memory/);
+  assert.doesNotMatch(tiles[2], /class="usb"/);
+  // Only drives without a library (an old agent's state): the most free space first, then those
+  const empty = { pcOn: true, free: card.freeSpace(freeState([D])) };
+  const emptyHtml = card.RENDERERS.tiles.free({ lang: 'de', locale: 'de', m: empty, config });
+  assert.equal(emptyHtml.split('<div class="tile drive').length - 1, 2);
+  assert.match(emptyHtml, /keine Steam-Bibliothek/);
 });

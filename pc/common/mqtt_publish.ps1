@@ -349,6 +349,65 @@ function Get-SteamCandidateDrives([int]$MinFreeGb = 10) {
     return @($out.ToArray())
 }
 
+# BusType and MediaType of MSFT_PhysicalDisk (root/Microsoft/Windows/Storage) as sent to HA
+$SteamDiskBus = @{
+    1 = 'scsi'; 2 = 'atapi'; 3 = 'ata'; 4 = '1394'; 5 = 'ssa'; 6 = 'fibre_channel'; 7 = 'usb'
+    8 = 'raid'; 9 = 'iscsi'; 10 = 'sas'; 11 = 'sata'; 12 = 'sd'; 13 = 'mmc'; 14 = 'virtual'
+    15 = 'file_backed_virtual'; 16 = 'spaces'; 17 = 'nvme'; 18 = 'scm'; 19 = 'ufs'
+}
+$SteamDiskMedia = @{ 3 = 'hdd'; 4 = 'ssd' }
+
+# The kind of disk behind each drive letter: a hashtable 'F:' -> @{ Bus; Media }, Bus as in
+# $SteamDiskBus ('usb', 'nvme', 'sata', ...) and Media 'ssd' / 'hdd', each $null when unknown.
+# Letter -> partitions (Win32_LogicalDiskToPartition, also for a dynamic volume over several disks)
+# -> disk number -> MSFT_PhysicalDisk (DeviceId = disk number). A volume over several disks gets a
+# value only when all its disks agree. NVMe without a media type counts as SSD; a disk that
+# MSFT_PhysicalDisk does not list (a Storage Spaces disk) still gets 'usb' from Win32_DiskDrive.
+# Only reads (CIM, a few 100 ms); every query on its own, a failing one only leaves values $null.
+function Get-SteamDriveHardware {
+    $out = @{}
+    $diskByLetter = @{}
+    try {
+        foreach ($a in @(Get-CimInstance -ClassName Win32_LogicalDiskToPartition -OperationTimeoutSec 15 -ErrorAction Stop)) {
+            $letter = Get-SteamDriveLetter ([string]$a.Dependent.DeviceID + '\')
+            # 'Disk #4, Partition #0' (not localized, unlike Name)
+            if (-not $letter -or [string]$a.Antecedent.DeviceID -notmatch '^Disk #(\d+),') { continue }
+            if (-not $diskByLetter.ContainsKey($letter)) { $diskByLetter[$letter] = New-Object System.Collections.ArrayList }
+            if (-not $diskByLetter[$letter].Contains([int]$matches[1])) { [void]$diskByLetter[$letter].Add([int]$matches[1]) }
+        }
+    } catch { return $out }
+    $physical = @{}
+    try {
+        foreach ($p in @(Get-CimInstance -Namespace 'root/Microsoft/Windows/Storage' -ClassName MSFT_PhysicalDisk -OperationTimeoutSec 15 -ErrorAction Stop)) {
+            if ([string]$p.DeviceId -match '^\d+$') { $physical[[int]$p.DeviceId] = $p }
+        }
+    } catch { }
+    $usb = @{}
+    try {
+        foreach ($d in @(Get-CimInstance -ClassName Win32_DiskDrive -Property Index, InterfaceType -OperationTimeoutSec 15 -ErrorAction Stop)) {
+            if ($d.InterfaceType -eq 'USB' -and $null -ne $d.Index) { $usb[[int]$d.Index] = $true }
+        }
+    } catch { }
+    foreach ($letter in $diskByLetter.Keys) {
+        $buses = @{}; $medias = @{}
+        foreach ($n in $diskByLetter[$letter]) {
+            $bus = $null; $media = $null
+            $p = $physical[$n]
+            if ($p) {
+                try { $bus = $SteamDiskBus[[int]$p.BusType] } catch { }
+                try { $media = $SteamDiskMedia[[int]$p.MediaType] } catch { }
+            }
+            if (-not $bus -and $usb.ContainsKey($n)) { $bus = 'usb' }
+            if (-not $media -and $bus -eq 'nvme') { $media = 'ssd' }
+            $buses[[string]$bus] = $true; $medias[[string]$media] = $true
+        }
+        # One value only when every disk has the same, known one
+        $one = { param($h) if ($h.Count -eq 1) { $k = @($h.Keys)[0]; if ($k) { return $k } }; return $null }
+        $out[$letter] = @{ Bus = (& $one $buses); Media = (& $one $medias) }
+    }
+    return $out
+}
+
 # The Steam library a game goes to on drive $Letter ('F:' or 'f'), or $null when no Ready library of
 # $LibInfos is there. Several libraries on one drive: $DefaultPath (Steam's default library) wins,
 # else the lowest Index (a library without Index last, then the first in the list). The same rule for
@@ -368,7 +427,8 @@ function Get-SteamDriveLibrary($LibInfos, [string]$Letter, [string]$DefaultPath 
 }
 
 # The drives to install to (field "drives" of steam/agent/state), one entry per drive letter:
-#   drive ('F:'), free_gb, total_gb, library (path, or $null for a drive without one), default
+#   drive ('F:'), free_gb, total_gb, library (path, or $null for a drive without one), default,
+#   bus and media (from $Hardware, Get-SteamDriveHardware; $null for a letter it does not have)
 # - every drive with a Ready library of $LibInfos; its library by Get-SteamDriveLibrary
 # - the drives of $CandidateDrives (Get-SteamCandidateDrives) without any library of $LibInfos
 #   (also none that is not Ready: its folder is gone, but Steam still lists it)
@@ -376,7 +436,7 @@ function Get-SteamDriveLibrary($LibInfos, [string]$Letter, [string]$DefaultPath 
 # None when its drive or folder is not there. Order: default, libraries, drives without library,
 # each by letter. $DriveSpace: FreeGb and TotalGb per drive letter, measured by the caller for its
 # libraries this round (each drive is read once per round); a library drive without it is left out.
-function Get-SteamDriveList($LibInfos, $Default, $CandidateDrives, [hashtable]$DriveSpace) {
+function Get-SteamDriveList($LibInfos, $Default, $CandidateDrives, [hashtable]$DriveSpace, [hashtable]$Hardware) {
     $defaultPath = if ($Default -and $Default.Library) { $Default.Library.Path } else { '' }
     $withLib = @{}
     $ready = @{}
@@ -397,11 +457,17 @@ function Get-SteamDriveList($LibInfos, $Default, $CandidateDrives, [hashtable]$D
             total_gb = $s.TotalGb
             library  = $lib.Path
             default  = [bool]($defaultPath -and $lib.Path -ieq $defaultPath)
+            bus      = $(if ($Hardware -and $Hardware[$letter]) { $Hardware[$letter].Bus } else { $null })
+            media    = $(if ($Hardware -and $Hardware[$letter]) { $Hardware[$letter].Media } else { $null })
         })
     }
     foreach ($cd in @($CandidateDrives | Sort-Object Drive)) {
         if ($withLib.ContainsKey($cd.Drive)) { continue }
-        [void]$list.Add([ordered]@{ drive = $cd.Drive; free_gb = $cd.FreeGb; total_gb = $cd.TotalGb; library = $null; default = $false })
+        $hw = if ($Hardware) { $Hardware[$cd.Drive] } else { $null }
+        [void]$list.Add([ordered]@{
+            drive = $cd.Drive; free_gb = $cd.FreeGb; total_gb = $cd.TotalGb; library = $null; default = $false
+            bus = $(if ($hw) { $hw.Bus } else { $null }); media = $(if ($hw) { $hw.Media } else { $null })
+        })
     }
     # The default first, the rest in its order
     return @(@($list | Where-Object { $_['default'] }) + @($list | Where-Object { -not $_['default'] }))

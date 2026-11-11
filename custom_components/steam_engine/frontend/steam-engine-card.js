@@ -190,6 +190,9 @@ export const TEXTS = {
     install_to: 'Install to',
     drive_default: "Steam's default for new games",
     drive_new_library: 'new Steam library',
+    drive_no_library: 'no Steam library',
+    drive_usb: 'USB',
+    drive_usb_title: 'USB drive',
     confirm_pc_off: 'The PC is switched on for it.',
     msg_waking: 'Switching the PC on for {name} …',
     msg_install_sent: 'Installation of {name} started',
@@ -392,6 +395,9 @@ export const TEXTS = {
     install_to: 'Installieren auf',
     drive_default: 'Steam-Standard für neue Spiele',
     drive_new_library: 'neue Steam-Bibliothek',
+    drive_no_library: 'keine Steam-Bibliothek',
+    drive_usb: 'USB',
+    drive_usb_title: 'USB-Laufwerk',
     confirm_pc_off: 'Der PC wird dafür eingeschaltet.',
     msg_waking: 'PC wird für {name} eingeschaltet …',
     msg_install_sent: 'Installation von {name} gestartet',
@@ -1001,12 +1007,22 @@ export function deferredWork(state) {
   return { until, appids: new Set(asIds(a.deferred).map((id) => id.trim()).filter(validAppid)) };
 }
 
+const DRIVE_MEDIA = new Set(['ssd', 'hdd']);
+
+/** The icon of a drive by its media: an SSD a chip (Material Design Icons has no SSD icon), an
+ * HDD or a drive of unknown kind the hard disk. */
+export function driveIcon(media) {
+  return media === 'ssd' ? 'mdi:memory' : 'mdi:harddisk';
+}
+
 /** Free space: the most free space of the drives with a Steam library, and each of those drives
  * from the attribute drives: { label ("F:"), letter ("f", '' when the entry has no drive letter),
  * path (its library), free_gb, total_gb, default (Steam's default library for new games, the star
- * in Steam) }. noLibrary: the drives without a library that the PC offers for a first install (it
- * creates a Steam library there), same shape with path '' and default false; only those with a
- * drive letter. null without data. */
+ * in Steam), bus (how the disk is attached, lower case: 'usb', 'nvme', 'sata', ...; '' unknown),
+ * media ('ssd' | 'hdd' | '' unknown) }. noLibrary: the drives without a library (the tab Space
+ * shows them muted, the install dialog offers them for a first install: the PC creates a Steam
+ * library there), same shape with path '' and default false; only those with a drive letter. null
+ * without data. */
 export function freeSpace(state) {
   if (!hasState(state)) return null;
   const raw = Array.isArray(attrs(state).drives) ? attrs(state).drives : [];
@@ -1019,6 +1035,8 @@ export function freeSpace(state) {
       free_gb: Number(d.free_gb),
       total_gb: Number(d.total_gb),
       default: !!d.library && d.default === true,
+      bus: typeof d.bus === 'string' ? d.bus.trim().toLowerCase() : '',
+      media: DRIVE_MEDIA.has(String(d.media || '').toLowerCase()) ? String(d.media).toLowerCase() : '',
     };
   };
   const drives = raw.filter((d) => d && typeof d === 'object');
@@ -1029,18 +1047,33 @@ export function freeSpace(state) {
   };
 }
 
-/** The rows of the tab Space, one per drive with a library: { label, path, text (free, of total),
- * hasTotal, used (percent), default (shown with a star) }. */
+/** The rows of the tab Space, one per drive in the order the PC sends them: the drives with a
+ * library, then those without (muted, with the hint note): { label, path, text (free, of total),
+ * hasTotal, used (percent), default (shown with a star), library (false: no Steam library on it),
+ * note, usb (a USB drive, shown with a badge), icon (by its media) }. */
 export function driveRows(lang, locale, free) {
   const drives = free && Array.isArray(free.drives) ? free.drives : [];
-  return drives.map((d) => {
+  const others = free && Array.isArray(free.noLibrary) ? free.noLibrary : [];
+  const row = (d, library) => {
     const hasTotal = Number.isFinite(d.total_gb) && d.total_gb > 0 && Number.isFinite(d.free_gb);
     const used = hasTotal ? Math.max(0, Math.min(100, Math.round(100 - (d.free_gb / d.total_gb) * 100))) : 0;
     const text = hasTotal
       ? t(lang, 'free_of', { free: formatGb(d.free_gb, locale), total: formatGb(d.total_gb, locale) })
       : t(lang, 'free_most', { free: formatGb(d.free_gb, locale) });
-    return { label: d.label, path: d.path, text, hasTotal, used, default: d.default };
-  });
+    return {
+      label: d.label,
+      path: d.path,
+      text,
+      hasTotal,
+      used,
+      default: library && d.default,
+      library,
+      note: library ? '' : t(lang, 'drive_no_library'),
+      usb: d.bus === 'usb',
+      icon: driveIcon(d.media),
+    };
+  };
+  return [...drives.map((d) => row(d, true)), ...others.map((d) => row(d, false))];
 }
 
 /** The service data of an install from the dialog: the drive picked when it offered a choice. */
@@ -1437,7 +1470,8 @@ export function rowState(list, game, m) {
  * header picture when images are on (the resolved one from m.images when there is one). A game's
  * text says when the PC is switched on for it. drives: for an install with at least two drives to
  * pick from (driveChoices), the choice of the target drive: { letter, label, free (text), note (the
- * hint on a drive without a library, else ''), default, checked }, Steam's default drive checked (the
+ * hint on a drive without a library, else ''), usb (a USB drive), default, checked }, Steam's default
+ * drive checked (the
  * first one when none is marked); [] otherwise. */
 export function confirmContent(lang, request, m, config, locale) {
   const cancel = t(lang, 'cancel');
@@ -1461,6 +1495,7 @@ export function confirmContent(lang, request, m, config, locale) {
     label: d.label,
     free: Number.isFinite(d.free_gb) ? t(lang, 'free_most', { free: formatGb(d.free_gb, locale) }) : '',
     note: d.newLibrary ? t(lang, 'drive_new_library') : '',
+    usb: d.bus === 'usb',
     default: d.default,
     checked: d.letter === preselected,
   }));
@@ -2060,6 +2095,12 @@ ul, ol { list-style: none; margin: 0; padding: 0; }
 
 /* free space */
 .used { font-size: 0.75rem; font-weight: 500; color: var(--se-text2); white-space: nowrap; }
+.drive.nolib { opacity: 0.6; }
+.usb {
+  display: inline-block; vertical-align: 1px; margin-inline-start: 6px; padding: 0 5px; border-radius: 4px;
+  font-size: 0.625rem; font-weight: 700; line-height: 1.5; letter-spacing: 0.03em; color: var(--se-text2);
+  border: 1px solid color-mix(in srgb, var(--se-neutral) 45%, transparent);
+}
 .drive .bar > i { background: linear-gradient(90deg, var(--se-primary), color-mix(in srgb, var(--se-primary) 70%, transparent)); }
 
 /* messages */
@@ -2154,6 +2195,11 @@ function metaLine(tagHtml, parts) {
 
 function hint(text) {
   return `<p class="hint">${escapeHtml(text)}</p>`;
+}
+
+/** The badge after a drive on USB (a disk that may be unplugged). */
+function usbBadge(lang) {
+  return `<span class="usb" title="${escapeHtml(t(lang, 'drive_usb_title'))}">${escapeHtml(t(lang, 'drive_usb'))}</span>`;
 }
 
 /** The star after the drive that is Steam's default for new games (as in Steam's storage settings). */
@@ -2507,14 +2553,19 @@ const TILES = {
     // the agent's first message)
     if (!m.free) return hint(t(lang, m.pcOn ? 'free_unknown' : 'free_pc_off'));
     const note = m.pcOn ? '' : hint(t(lang, 'free_last_known'));
-    if (!m.free.drives.length) {
-      return `${note}<div class="tile drive"><div class="trow">${bubble('neutral', 'mdi:harddisk')}
+    // Without a drive with a library (an old agent): the most free space alone, then any other drives
+    const total = m.free.drives.length ? '' : `<div class="tile drive"><div class="trow">${bubble('neutral', 'mdi:harddisk')}
         <div class="info"><div class="p">${escapeHtml(t(lang, 'free_most', { free: formatGb(m.free.free, locale) }))}</div></div></div></div>`;
-    }
-    return note + driveRows(lang, locale, m.free).map((row) => {
+    return note + total + driveRows(lang, locale, m.free).map((row) => {
       const title = row.path && row.path !== row.label ? ` title="${escapeHtml(row.path)}"` : '';
-      return `<div class="tile drive"${title}><div class="trow">${bubble(row.used >= 90 ? 'amber' : 'neutral', 'mdi:harddisk')}
-        <div class="info"><div class="p">${escapeHtml(row.label)}${row.default ? defaultStar(lang) : ''}</div><div class="s">${escapeHtml(row.text)}</div></div>
+      const label = `${escapeHtml(row.label)}${row.usb ? usbBadge(lang) : ''}${row.default ? defaultStar(lang) : ''}`;
+      // A drive without a library: muted, the hint instead of the use (it holds no games)
+      if (!row.library) {
+        return `<div class="tile drive nolib"><div class="trow">${bubble('neutral', row.icon)}
+        <div class="info"><div class="p">${label}</div><div class="s">${escapeHtml(`${row.text} · ${row.note}`)}</div></div></div></div>`;
+      }
+      return `<div class="tile drive"${title}><div class="trow">${bubble(row.used >= 90 ? 'amber' : 'neutral', row.icon)}
+        <div class="info"><div class="p">${label}</div><div class="s">${escapeHtml(row.text)}</div></div>
         ${row.hasTotal ? `<span class="used">${escapeHtml(t(lang, 'used_percent', { percent: row.used }))}</span>` : ''}</div>
         ${row.hasTotal ? `<div class="bar thin" aria-hidden="true"><i style="width:${row.used}%"></i></div>` : ''}</div>`;
     }).join('');
@@ -2531,7 +2582,7 @@ const TILES = {
     const drives = c.drives && c.drives.length
       ? `<fieldset class="dchoice"><legend>${escapeHtml(c.driveLabel)}</legend>${c.drives.map((d) => `<label class="dopt">
           <input type="radio" name="drive" value="${escapeHtml(d.letter)}"${d.checked ? ' checked' : ''}>
-          <span class="dl">${escapeHtml(d.label)}${d.default ? defaultStar(view.lang) : ''}${d.note ? `<span class="dn">${escapeHtml(d.note)}</span>` : ''}</span>
+          <span class="dl">${escapeHtml(d.label)}${d.usb ? usbBadge(view.lang) : ''}${d.default ? defaultStar(view.lang) : ''}${d.note ? `<span class="dn">${escapeHtml(d.note)}</span>` : ''}</span>
           <span class="df">${escapeHtml(d.free)}</span></label>`).join('')}</fieldset>`
       : '';
     return `${image}<div class="dbody">
@@ -2994,7 +3045,7 @@ const LIBRARY = {
 };
 
 /** The styles the card can render, chosen by the option style (normalizeStyle). */
-const RENDERERS = { tiles: TILES, library: LIBRARY };
+export const RENDERERS = { tiles: TILES, library: LIBRARY };
 
 function rendererFor(config) {
   return RENDERERS[config.style] || RENDERERS[STYLES[0]];

@@ -376,7 +376,7 @@ that already exist keep theirs):
 | `sensor.steam_pc_install_status` | Steam job: state and progress of a job |
 | `sensor.steam_pc_library` | Installed games |
 | `sensor.steam_pc_history` | Update history |
-| `sensor.steam_pc_library_free` | Most free space of all libraries (attribute `drives`: each drive with its free space, its Steam library or none, and which one new games go to, see [PROTOCOL.md](PROTOCOL.md)); keeps the last known value while the PC is off |
+| `sensor.steam_pc_library_free` | Most free space of all libraries (attribute `drives`: each drive with its free space, its Steam library or none, which one new games go to, how the disk is attached (`bus`, e.g. `usb`) and whether it is an SSD or an HDD (`media`), see [PROTOCOL.md](PROTOCOL.md)); keeps the last known value while the PC is off |
 | `binary_sensor.steam_pc_steam_running` | Steam client running |
 | `binary_sensor.steam_pc_steam_downloading` | Steam downloading (attribute `appids`) |
 | `binary_sensor.steam_pc_game_running` | A game runs (attribute `appid`) |
@@ -420,8 +420,10 @@ danger). From top to bottom:
   installed games; the tab you pick is remembered in this browser. The rows have no icon: their
   state shows as small coloured tags.
   - **Space** (`free_space`): free space and use of each drive with a Steam library on the PC, with a
-    star after the drive new games go to (Steam's default library); while the PC is off, the last
-    known state.
+    star after the drive new games go to (Steam's default library), then muted the drives a new
+    library could go to, with the hint *no Steam library*. A USB drive has a *USB* badge, the icon
+    shows an SSD (a chip) or an HDD (a hard disk, also when the kind is unknown). While the PC is
+    off, the last known state.
   - **Updates** (only while there are any, with their number): each game with its size and an
     *Update* button, a mark for games with automatic updates, *Install all* and *Sync now*.
   - **Installed**: all installed games sorted by name, with size, last played, a switch for
@@ -539,7 +541,7 @@ the game's sheet, which keeps the app ID of the game tapped in the same way.
   (a first install can be many GB). With two or more drives to pick from the install dialog
   offers the drive, each with its free space and a star after Steam's default, which is picked at
   first: the drives with a Steam library, then the drives without one with the hint *new Steam
-  library* (the install creates it there, see above); the drive picked is always sent with the install, also the default. *Update*, *Install all*, *Start* and the auto-update switch do
+  library* (the install creates it there, see above), a USB drive with a *USB* badge; the drive picked is always sent with the install, also the default. *Update*, *Install all*, *Start* and the auto-update switch do
   not ask.
 - The card says what happened, with the game's name: started or queued, rejected with the reason
   (e.g. a game is running, the agent cannot be reached, already in the job or the queue), and done

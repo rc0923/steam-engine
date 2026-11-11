@@ -55,7 +55,7 @@ staging, committing), or while Steam wrote to `steamapps\downloading\<appid>` wi
 minutes (15 minutes for a game whose update is only paused or queued). A paused or queued update
 alone does not count, so it does not block the shutdown for good.
 
-`drives` has one entry per drive letter: `{drive, free_gb, total_gb, library, default}`.
+`drives` has one entry per drive letter: `{drive, free_gb, total_gb, library, default, bus, media}`.
 
 - `drive`: the letter in upper case (`"F:"`); `free_gb` rounded down,
   `total_gb` rounded.
@@ -74,6 +74,16 @@ alone does not count, so it does not block the shutdown for good.
   the main Steam folder when that cannot be read. When its drive or folder is not there, no entry
   is the default (a first install then fails, see `drive_unavailable`).
 - Order: the default, then the libraries by letter, then the drives without a library by letter.
+- `bus`: how the disk behind the drive is connected, in lower case: `"usb"`, `"nvme"`, `"sata"`,
+  `"sas"`, `"raid"`, `"scsi"`, `"ata"`, `"spaces"`, `"virtual"`, ... (the `BusType` of
+  `MSFT_PhysicalDisk`; a disk that only `Win32_DiskDrive` knows as USB gives `"usb"`), or `null`
+  when unknown.
+- `media`: `"ssd"`, `"hdd"` (the `MediaType` of `MSFT_PhysicalDisk`; NVMe without one counts as
+  `"ssd"`), or `null` when unknown.
+- `bus` and `media` follow the drive letter to its partitions, so they work for a dynamic volume
+  over several disks too; such a volume gets a value only when all its disks agree, else `null`.
+  They are read (CIM, read only) together with the drives without a library, and again as soon as
+  a drive letter comes or goes. A failing query gives `null`.
 
 The sensor `library_free` has `drives` as its attribute (an empty list when a state has none).
 
