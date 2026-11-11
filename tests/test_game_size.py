@@ -294,24 +294,9 @@ async def test_game_sizes_removed_with_the_last_entry(hass: HomeAssistant, hass_
     assert STORAGE_KEY not in hass_storage
 
 
-async def test_game_sizes_not_saved_again_after_removal(
-    hass: HomeAssistant, hass_ws_client: WebSocketGenerator, aioclient_mock: AiohttpClientMocker, hass_storage: dict
-) -> None:
-    """A save still pending, or a fetch still running, does not write the removed store again."""
-    aioclient_mock.get(BUILD_URL.format(appid="286160"), json=_answer("286160"))
-    entry = await _setup(hass)
-    client = await hass_ws_client(hass)
-    msg = await _ask(client, "286160")
-    assert msg["result"]["size_mb"] == 2743
-
-    # Removed within SAVE_DELAY: the delayed save of the cache is cancelled
-    assert await hass.config_entries.async_remove(entry.entry_id)
-    await hass.async_block_till_done()
-    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=SAVE_DELAY + 1))
-    await hass.async_block_till_done()
-    assert STORAGE_KEY not in hass_storage
-
-    # A fetch that ends after the removal saves nothing
+async def test_game_sizes_not_saved_again_after_removal(hass: HomeAssistant, hass_storage: dict) -> None:
+    """A fetch still running when the store is removed does not write it again. (A delayed save that
+    is still pending is cancelled by Store.async_remove itself, which the test storage replaces.)"""
     release = asyncio.Event()
 
     async def slow(_session: Any, appid: str, _timeout: Any) -> dict[str, Any]:
