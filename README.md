@@ -96,8 +96,7 @@ powershell -ExecutionPolicy Bypass -File pc\setup\Install-SteamEngine.ps1
 
 Options of the setup (below) can be given to `Install.cmd` too, e.g. `Install.cmd -Update -MqttLogin`
 in a command prompt (without `-Update` it runs the whole setup again). The setup asks for the MQTT broker address and login and tries the login with the
-broker before it saves it (a wrong password or address is asked for again), lets you pick the Steam
-library for new games, asks whether to lock the screen after an automatic logon (see below) and
+broker before it saves it (a wrong password or address is asked for again), asks whether to lock the screen after an automatic logon (see below) and
 creates the scheduled task "Steam Engine Agent" (the agent also sends the library every 30 minutes).
 At the end it says
 whether the agent runs and reaches Home Assistant, and what is left to do there. The MQTT password is
@@ -110,22 +109,25 @@ the network: use an MQTT user just for Steam Engine. To enter a new MQTT login l
 powershell -ExecutionPolicy Bypass -File pc\setup\Install-SteamEngine.ps1 -Update -MqttLogin
 ```
 
-To change the MQTT address or the library for new games later:
+To change the MQTT address later:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File pc\setup\Install-SteamEngine.ps1 -Update -MqttHost 192.168.1.10
-powershell -ExecutionPolicy Bypass -File pc\setup\Install-SteamEngine.ps1 -Update -InstallLibrary D:\SteamLibrary
 ```
 
-The library must be one of the Steam client's libraries (add a new one in Steam under *Settings →
-Storage* first). The setup changes only that value in `%LOCALAPPDATA%\SteamEngine\settings.psd1`
-and keeps the old file as `.bak_<time>`. You can also edit the file (all keys are in
+The setup changes only that value in `%LOCALAPPDATA%\SteamEngine\settings.psd1` and keeps the old
+file as `.bak_<time>`. You can also edit the file (all keys are in
 [`pc/setup/settings.example.psd1`](pc/setup/settings.example.psd1)), or run the setup with `-New`,
-which asks for everything again, the MQTT login too. If the file cannot be read, the scripts say so
-in their logs and refuse first installs instead of putting them into the main Steam folder.
+which asks for everything again, the MQTT login too.
+
+New games go to Steam's default library: the one with the star in Steam under *Settings → Storage*.
+Move the star there to change it; Steam Engine reads it before every job. If it cannot be read (no
+Steam account found, for example), the main Steam folder is used, as Steam itself would. If the
+drive of the default library is not there (a USB disk unplugged), a first install fails instead of
+going to another drive. Games that are installed stay where they are.
 
 Games are installed and updated by the Steam client itself: a first install writes a small
-`appmanifest_<appid>.acf` into the library for new games and restarts the client, an update is
+`appmanifest_<appid>.acf` into Steam's default library and restarts the client, an update is
 started with `steam://validate/<appid>` in whatever library the game is in. Owned DLC comes along,
 and no Steam login is stored on the PC. The progress comes from the Steam log and the bytes the
 client writes. While a game runs, a first install (and an update of that game) waits and starts by
@@ -353,7 +355,7 @@ that already exist keep theirs):
 | `sensor.steam_pc_install_status` | Steam job: state and progress of a job |
 | `sensor.steam_pc_library` | Installed games |
 | `sensor.steam_pc_history` | Update history |
-| `sensor.steam_pc_library_free` | Most free space of all libraries (attribute `libraries`); keeps the last known value while the PC is off |
+| `sensor.steam_pc_library_free` | Most free space of all libraries (attributes `libraries` and `drives`: each drive with its free space, its Steam library or none, and which one new games go to, see [PROTOCOL.md](PROTOCOL.md)); keeps the last known value while the PC is off |
 | `binary_sensor.steam_pc_steam_running` | Steam client running |
 | `binary_sensor.steam_pc_steam_downloading` | Steam downloading (attribute `appids`) |
 | `binary_sensor.steam_pc_game_running` | A game runs (attribute `appid`) |
@@ -779,7 +781,7 @@ Everything lives in `%LOCALAPPDATA%\SteamEngine`:
 
 | Path | Content |
 |---|---|
-| `settings.psd1` | MQTT address and port, library for new games (all keys: `pc/setup/settings.example.psd1`) |
+| `settings.psd1` | MQTT address and port, the PC's name (all keys: `pc/setup/settings.example.psd1`) |
 | `mqtt_credentials.txt` | MQTT user and password, the password encrypted for your Windows user (DPAPI); use an MQTT user just for this |
 | `agent\` | `steam-agent.ps1`, `plugins.psd1`, `announced_plugins.txt` (plugin entities announced to Home Assistant), `steam-agent.log`, `lock-at-logon.ps1` and `lock-at-logon.log` (task "Steam Engine Lock", only with `-LockAtLogon on`), `task_backup\` (definitions of replaced or removed scheduled tasks, the newest three per task) |
 | `jobs\` | `install.ps1`, `uninstall.ps1`, `install.log`, `uninstall.log`, `install.lock` (names the running install job; left behind by an interrupted one), `install_last.txt` (the games of the last job, so a command sent again does not run them twice), `install_final.json` (an end state of a job that could not be sent yet), `pending_manifest_cleanup.txt` (manifests of failed first installs, removed by the next job) |

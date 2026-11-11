@@ -37,22 +37,20 @@ $SteamAppState.Queued = 512 -bor 1024
 
 # Shared local settings of Steam Engine. Install-SteamEngine.ps1 creates them:
 # %LOCALAPPDATA%\SteamEngine\settings.psd1, e.g. (all keys: pc/setup/settings.example.psd1)
-# @{ MqttHost = 'homeassistant.local'; MqttPort = 1883; InstallLibrary = 'D:\SteamLibrary' }
+# @{ MqttHost = 'homeassistant.local'; MqttPort = 1883 }
 # Without the file or a value the default applies. SteamRoot comes from the registry of the Steam client.
 # ConfigProblem says why the file could not be used (fully or in part); empty when it is fine or
-# missing. When the file exists but cannot be read, InstallLibrary stays empty: first installs must
-# not land in the main Steam folder unnoticed.
+# missing. Keys no script knows (e.g. InstallLibrary of older versions) are ignored. First installs
+# go to Steam's default library (Get-SteamDefaultLibrary), not to a setting.
 function Get-SteamEngineConfig {
     $cfg = [ordered]@{
-        MqttHost       = 'homeassistant.local'
-        MqttPort       = 1883
-        InstallLibrary = ''
-        PcName         = ''
-        SteamRoot      = 'C:\Program Files (x86)\Steam'
-        ConfigProblem  = ''
+        MqttHost      = 'homeassistant.local'
+        MqttPort      = 1883
+        PcName        = ''
+        SteamRoot     = 'C:\Program Files (x86)\Steam'
+        ConfigProblem = ''
     }
     $problems = @()
-    $settingsRead = $true
     $reg = Get-ItemProperty 'HKCU:\Software\Valve\Steam' -ErrorAction SilentlyContinue
     if ($reg -and $reg.SteamPath) { $cfg.SteamRoot = ($reg.SteamPath -replace '/', '\') }
     $f = Join-Path $env:LOCALAPPDATA 'SteamEngine\settings.psd1'
@@ -64,12 +62,9 @@ function Get-SteamEngineConfig {
                 if ($null -ne $d[$k] -and "$($d[$k])" -ne '') { $cfg[$k] = $d[$k] }
             }
         } catch {
-            $settingsRead = $false
-            $problems += "settings.psd1 not readable, defaults used and no library for first installs ($($_.Exception.Message))"
+            $problems += "settings.psd1 not readable, defaults used ($($_.Exception.Message))"
         }
     }
-    # Target library for first installs: empty in the file = the main Steam folder
-    if ($settingsRead -and [string]::IsNullOrWhiteSpace($cfg.InstallLibrary)) { $cfg.InstallLibrary = $cfg.SteamRoot }
     $port = 0
     if ([int]::TryParse(("$($cfg.MqttPort)").Trim(), [ref]$port) -and $port -ge 1 -and $port -le 65535) {
         $cfg.MqttPort = $port
@@ -172,18 +167,25 @@ function Get-AcfValue([string]$Path, [string]$Key, [string]$Text = '') {
 #   DriveReady - the drive is there (a USB disk can be unplugged while Steam keeps it listed)
 #   Ready      - drive there and steamapps readable (a deleted library folder: DriveReady, not Ready)
 #   AppIds     - the games Steam lists for this library in the vdf (also when it is not Ready)
+#   Index      - the number of its block in libraryfolders.vdf (the main folder is 0), as Steam's
+#                LastInstallFolderIndex counts (Get-SteamDefaultLibrary); $null if not found
+# The drive letter is written in upper case (Steam keeps its own folder as c:\...).
 # Paths are built with Path.Combine and tested with -LiteralPath: Join-Path throws for a missing
 # drive, and a path with [ ] would be read as a wildcard. The vdf is UTF-8 without BOM. Steam rewrites
 # it at every start, so it is read shared and tried again; if it stays unreadable this throws (a
 # list without the other libraries would make their games look uninstalled).
 function Get-SteamLibraryInfo([string]$SteamRoot) {
     $libs = New-Object System.Collections.ArrayList
+    # The block number in front of a "path": the last "<n>" { before it
+    $blockRe = New-Object System.Text.RegularExpressions.Regex('"(\d+)"\s*\{', 'RightToLeft')
     $add = {
-        param([string]$p, $ids)
+        param([string]$p, $ids, $index)
         $p = $p.TrimEnd('\')
+        if ($p -match '^[a-z]:') { $p = $p.Substring(0, 1).ToUpperInvariant() + $p.Substring(1) }
         foreach ($l in $libs) {
             if ($l.Path -ieq $p) {
                 foreach ($i in $ids) { if (-not $l.AppIds.Contains($i)) { [void]$l.AppIds.Add($i) } }
+                if ($null -eq $l.Index) { $l.Index = $index }
                 return
             }
         }
@@ -195,9 +197,9 @@ function Get-SteamLibraryInfo([string]$SteamRoot) {
         } catch { }
         $list = New-Object System.Collections.ArrayList
         foreach ($i in $ids) { if (-not $list.Contains($i)) { [void]$list.Add($i) } }
-        [void]$libs.Add([pscustomobject]@{ Path = $p; DriveReady = $driveReady; Ready = $ready; AppIds = $list })
+        [void]$libs.Add([pscustomobject]@{ Path = $p; DriveReady = $driveReady; Ready = $ready; AppIds = $list; Index = $index })
     }
-    & $add $SteamRoot @()
+    & $add $SteamRoot @() 0
     foreach ($vdf in @([System.IO.Path]::Combine($SteamRoot, 'steamapps', 'libraryfolders.vdf'), [System.IO.Path]::Combine($SteamRoot, 'config', 'libraryfolders.vdf'))) {
         if (-not (Test-Path -LiteralPath $vdf)) { continue }
         $text = $null
@@ -225,7 +227,9 @@ function Get-SteamLibraryInfo([string]$SteamRoot) {
             $ids = @()
             $am = [regex]::Match($block, '"apps"\s*\{([^{}]*)\}')
             if ($am.Success) { $ids = @([regex]::Matches($am.Groups[1].Value, '"(\d+)"\s+"\d+"') | ForEach-Object { $_.Groups[1].Value }) }
-            & $add ($pm[$k].Groups[1].Value -replace '\\\\', '\') $ids
+            $bm = $blockRe.Match($text, 0, $pm[$k].Index)
+            $index = if ($bm.Success) { [int]$bm.Groups[1].Value } else { $null }
+            & $add ($pm[$k].Groups[1].Value -replace '\\\\', '\') $ids $index
         }
     }
     return @($libs.ToArray())
@@ -247,6 +251,148 @@ function Find-SteamGameLibrary($LibInfos, [string]$AppId) {
         if (-not $li.DriveReady -and $li.AppIds.Contains([string]$AppId)) { $offline = $li.Path; break }
     }
     return [pscustomobject]@{ Library = $null; Manifest = $null; OfflineLibrary = $offline }
+}
+
+# The userdata folder of the Steam account whose settings count, or $null:
+#   1. the account logged on in the running client (HKCU\...\Steam\ActiveProcess ActiveUser, 0 while
+#      the client is closed)
+#   2. else the only account folder
+#   3. else the account whose config\localconfig.vdf was written last (the last one logged on)
+# (loginusers.vdf has no MostRecent in the current client any more.)
+function Get-SteamUserDataFolder([string]$SteamRoot) {
+    $userdata = [System.IO.Path]::Combine($SteamRoot, 'userdata')
+    $active = Get-ItemProperty 'HKCU:\Software\Valve\Steam\ActiveProcess' -ErrorAction SilentlyContinue
+    $id = [int64]0
+    if ($active -and [int64]::TryParse("$($active.ActiveUser)", [ref]$id) -and $id -ne 0) {
+        $dir = [System.IO.Path]::Combine($userdata, "$id")
+        if (Test-Path -LiteralPath $dir -PathType Container) { return $dir }
+    }
+    $dirs = @(Get-ChildItem -LiteralPath $userdata -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^\d+$' -and $_.Name -ne '0' })
+    if ($dirs.Count -eq 1) { return $dirs[0].FullName }
+    $latest = $null
+    $latestTime = [datetime]::MinValue
+    foreach ($d in $dirs) {
+        try {
+            $f = [System.IO.FileInfo]::new([System.IO.Path]::Combine($d.FullName, 'config', 'localconfig.vdf'))
+            if ($f.Exists -and $f.LastWriteTimeUtc -gt $latestTime) { $latest = $d.FullName; $latestTime = $f.LastWriteTimeUtc }
+        } catch { }
+    }
+    return $latest
+}
+
+# Steam's default library: the one with the star in Steam > Settings > Storage, which Steam keeps as
+# "LastInstallFolderIndex" (the block number in libraryfolders.vdf) in the account's
+# config\localconfig.vdf. Steam writes it at once when the star moves; choosing another folder in its
+# install dialog does not change it. A missing key means 0 (the main folder), as in Steam.
+# $LibInfos: the list of Get-SteamLibraryInfo. Read every time (never cached): the star can move.
+# Returns
+#   Library  - the entry of $LibInfos (may be on a drive that is not there: check DriveReady)
+#   Index    - the index read from Steam, $null when it could not be read
+#   FromStar - $true when Library is the star; $false for the fallback to the main Steam folder
+#   Problem  - why the star could not be used ('' when it could)
+# Only that one value is taken from localconfig.vdf (it holds account data): never log the file.
+function Get-SteamDefaultLibrary([string]$SteamRoot, $LibInfos) {
+    $libs = @($LibInfos)
+    $r = [pscustomobject]@{ Library = $(if ($libs.Count -gt 0) { $libs[0] } else { $null }); Index = $null; FromStar = $false; Problem = '' }
+    $account = Get-SteamUserDataFolder $SteamRoot
+    if (-not $account) { $r.Problem = 'no Steam account folder found'; return $r }
+    $file = [System.IO.Path]::Combine($account, 'config', 'localconfig.vdf')
+    # A file Steam is just writing can be cut off: a missing key only counts in a complete file
+    $index = $null
+    for ($try = 1; $try -le 3 -and $null -eq $index; $try++) {
+        $text = Read-SharedTextFile $file
+        if ($text) {
+            $m = [regex]::Match($text, '"LastInstallFolderIndex"\s+"(\d+)"')
+            if ($m.Success) { $index = [int]$m.Groups[1].Value }
+            elseif ($text.TrimEnd().EndsWith('}') -and [regex]::Matches($text, '\{').Count -eq [regex]::Matches($text, '\}').Count) { $index = 0 }
+        }
+        if ($null -eq $index -and $try -lt 3) { Start-Sleep -Milliseconds 300 }
+    }
+    if ($null -eq $index) { $r.Problem = 'localconfig.vdf of the Steam account not readable'; return $r }
+    $r.Index = $index
+    $star = @($libs | Where-Object { $_.Index -eq $index }) | Select-Object -First 1
+    if (-not $star) { $r.Problem = "Steam's default library (index $index) is not in libraryfolders.vdf"; return $r }
+    $r.Library = $star
+    $r.FromStar = $true
+    return $r
+}
+
+# The drive letter of a path in upper case ('F:'), or '' for a path without one (\\server\share)
+function Get-SteamDriveLetter([string]$Path) {
+    try { $root = [System.IO.Path]::GetPathRoot($Path) } catch { return '' }
+    if ($root -match '^([A-Za-z]):') { return $matches[1].ToUpperInvariant() + ':' }
+    return ''
+}
+
+# Drives that could take a new library: fixed (a USB disk that reports itself as fixed too), ready,
+# NTFS (exFAT and ReFS not yet tested with Steam), with a letter and at least $MinFreeGb free. Each as
+# Drive ('D:'), FreeGb, TotalGb. Only reads; may wake a sleeping hard disk, so the agent calls it
+# seldom. A drive with <letter>:\SteamLibrary\libraryfolder.vdf is left out: a library Steam does not
+# list (any more) is not handled yet. Libraries are not taken out here (Get-SteamDriveList does that).
+function Get-SteamCandidateDrives([int]$MinFreeGb = 10) {
+    $out = New-Object System.Collections.ArrayList
+    $all = @()
+    try { $all = @([System.IO.DriveInfo]::GetDrives()) } catch { return @() }
+    foreach ($d in $all) {
+        # Every property can throw (a drive going away, a device error)
+        try {
+            if ($d.DriveType -ne [System.IO.DriveType]::Fixed -or -not $d.IsReady -or $d.DriveFormat -ne 'NTFS') { continue }
+            $letter = Get-SteamDriveLetter $d.Name
+            if (-not $letter) { continue }
+            $free = [int][math]::Floor($d.AvailableFreeSpace / 1GB)
+            if ($free -lt $MinFreeGb) { continue }
+            if (Test-Path -LiteralPath ($letter + '\SteamLibrary\libraryfolder.vdf')) { continue }
+            [void]$out.Add([pscustomobject]@{ Drive = $letter; FreeGb = $free; TotalGb = [int][math]::Round($d.TotalSize / 1GB) })
+        } catch { }
+    }
+    return @($out.ToArray())
+}
+
+# The drives to install to (field "drives" of steam/agent/state), one entry per drive letter:
+#   drive ('F:'), free_gb, total_gb, library (path, or $null for a drive without one), default
+# - every Ready library of $LibInfos; several on one drive: the default library wins, else the
+#   lowest Index
+# - the drives of $CandidateDrives (Get-SteamCandidateDrives) without any library of $LibInfos
+#   (also none that is not Ready: its folder is gone, but Steam still lists it)
+# default: the library a first install without a choice uses ($Default of Get-SteamDefaultLibrary).
+# None when its drive or folder is not there. Order: default, libraries, drives without library,
+# each by letter. $DriveSpace: FreeGb and TotalGb per drive letter, measured by the caller for its
+# libraries this round (each drive is read once per round); a library drive without it is left out.
+function Get-SteamDriveList($LibInfos, $Default, $CandidateDrives, [hashtable]$DriveSpace) {
+    $defaultPath = if ($Default -and $Default.Library) { $Default.Library.Path } else { '' }
+    $chosen = @{}
+    foreach ($li in @($LibInfos)) {
+        if (-not $li.Ready) { continue }
+        $letter = Get-SteamDriveLetter $li.Path
+        if (-not $letter) { continue }
+        $cur = $chosen[$letter]
+        $isDefault = $defaultPath -and $li.Path -ieq $defaultPath
+        $rank = if ($null -eq $li.Index) { [int]::MaxValue } else { [int]$li.Index }
+        if (-not $cur -or ($isDefault -and -not $cur.IsDefault) -or (-not $cur.IsDefault -and $rank -lt $cur.Rank)) {
+            $chosen[$letter] = @{ Lib = $li; IsDefault = [bool]$isDefault; Rank = $rank }
+        }
+    }
+    $withLib = @{}
+    foreach ($li in @($LibInfos)) { $l = Get-SteamDriveLetter $li.Path; if ($l) { $withLib[$l] = $true } }
+    $list = New-Object System.Collections.ArrayList
+    foreach ($letter in @($chosen.Keys | Sort-Object)) {
+        $c = $chosen[$letter]
+        $s = if ($DriveSpace) { $DriveSpace[$letter] } else { $null }
+        if (-not $s) { continue }
+        [void]$list.Add([ordered]@{
+            drive    = $letter
+            free_gb  = $s.FreeGb
+            total_gb = $s.TotalGb
+            library  = $c.Lib.Path
+            default  = $c.IsDefault
+        })
+    }
+    foreach ($cd in @($CandidateDrives | Sort-Object Drive)) {
+        if ($withLib.ContainsKey($cd.Drive)) { continue }
+        [void]$list.Add([ordered]@{ drive = $cd.Drive; free_gb = $cd.FreeGb; total_gb = $cd.TotalGb; library = $null; default = $false })
+    }
+    # The default first, the rest in its order
+    return @(@($list | Where-Object { $_['default'] }) + @($list | Where-Object { -not $_['default'] }))
 }
 
 # --- Steam client --------------------------------------------------------------------------------
@@ -836,8 +982,9 @@ function Get-SteamEngineDiscovery($Names = $SteamEngineNames) {
         }
         & $add 'binary_sensor' $s.key $cfg
     }
-    # Free space: the state is the largest value, the list per library is an attribute. It does not
-    # expire: while the PC is off it keeps the last known values (agent/state is retained)
+    # Free space: the state is the largest value, the list per library and the drives to install to
+    # (default([]): a state sent by an older agent has no drives) are attributes. It does not expire:
+    # while the PC is off it keeps the last known values (agent/state is retained)
     & $add 'sensor' 'library_free' ([ordered]@{
         name                     = 'Steam library free space'
         state_topic              = $t.AgentState
@@ -847,7 +994,7 @@ function Get-SteamEngineDiscovery($Names = $SteamEngineNames) {
         state_class              = 'measurement'
         icon                     = 'mdi:harddisk'
         json_attributes_topic    = $t.AgentState
-        json_attributes_template = '{{ {"libraries": value_json.libraries} | tojson }}'
+        json_attributes_template = '{{ {"libraries": value_json.libraries, "drives": value_json.drives | default([])} | tojson }}'
         device                   = $device
     })
     & $add 'sensor' 'last_input' ([ordered]@{

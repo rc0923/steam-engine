@@ -47,6 +47,7 @@ Retained topics keep their last message, so Home Assistant has the state again a
 | `game_appid` | app ID or 0 |
 | `free_gb` | most free space of all libraries |
 | `libraries` | list of `{path, drive, free_gb, total_gb}` |
+| `drives` | the drives to install to, see below |
 | `busy` | `{<plugin>: ON/OFF}` |
 
 `steam_downloading` is `ON` while the manifest of a game shows that Steam works on it right now
@@ -54,6 +55,27 @@ Retained topics keep their last message, so Home Assistant has the state again a
 staging, committing), or while Steam wrote to `steamapps\downloading\<appid>` within the last 3
 minutes (15 minutes for a game whose update is only paused or queued). A paused or queued update
 alone does not count, so it does not block the shutdown for good.
+
+`drives` has one entry per drive letter: `{drive, free_gb, total_gb, library, default}`.
+
+- `drive`: the letter in upper case (`"F:"`, also in `libraries`); `free_gb` rounded down,
+  `total_gb` rounded.
+- `library`: the path of the Steam library on that drive, or `null` for a drive without one. Every
+  Steam library whose folder is there is listed (read every round). Several libraries on one drive:
+  the default one wins, else the one with the lowest number in `libraryfolders.vdf`.
+- Drives without a library: fixed drives (a USB disk that reports itself as fixed too) that are
+  ready, NTFS, have a letter and at least 10 GB free. They are looked for at most every 5 minutes (it
+  may wake sleeping hard disks; nothing is written), their space is from that time. Left out: drives
+  that hold a library Steam lists but whose folder is gone, and drives with a
+  `<letter>:\SteamLibrary\libraryfolder.vdf` that Steam does not list (not handled yet).
+- `default: true` for exactly the library a first install uses: Steam's default library (the star
+  in *Steam > Settings > Storage*, `LastInstallFolderIndex` in the account's `localconfig.vdf`), or
+  the main Steam folder when that cannot be read. When its drive or folder is not there, no entry
+  is the default (a first install then fails, see `drive_unavailable`).
+- Order: the default, then the libraries by letter, then the drives without a library by letter.
+
+The sensor `library_free` has `drives` as an attribute next to `libraries` (an empty list when a
+state has none).
 
 ## Telemetry (`steam/agent/telemetry`)
 
@@ -113,9 +135,9 @@ Attributes:
 
 | Code | Meaning |
 |---|---|
-| `drive_unavailable` | the drive of the game's library is not there |
-| `settings_unreadable` | `settings.psd1` cannot be read, so there is no library for a first install |
-| `not_a_library` | `InstallLibrary` is not a library of the Steam client |
+| `drive_unavailable` | the drive of the game's library is not there (for a first install: of Steam's default library; the game never goes to another drive instead) |
+| `library_unreadable` | `libraryfolders.vdf` cannot be read: no library for a first install (also for an uninstall, see there) |
+| `not_a_library` | the folder of Steam's default library is gone (Steam still lists it) |
 | `steam_busy` | `skipped`: the Steam client works on the game right now |
 | `game_running` | `skipped`: a game is running |
 | `install_folder_unknown` | a first install without app info from api.steamcmd.net |

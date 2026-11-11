@@ -66,8 +66,10 @@ $mqttJobTopic = $SteamEngineTopic.Job
 $seCfg              = Get-SteamEngineConfig
 $mqttHost           = $seCfg.MqttHost
 $mqttPort           = $seCfg.MqttPort
-# Empty when settings.psd1 is not readable: then no first installs (see Install-Game)
-$libraryRoot        = [string]$seCfg.InstallLibrary
+# The library for first installs, found once per job before it stops the Steam client
+# (Resolve-NewGameLibrary); $null with the reason in $newGameLibraryProblem
+$script:newGameLibrary = $null
+$script:newGameLibraryProblem = ''
 $steamClientConnLog = [System.IO.Path]::Combine($seCfg.SteamRoot, 'logs', 'connection_log.txt')
 $steamContentLog    = [System.IO.Path]::Combine($seCfg.SteamRoot, 'logs', 'content_log.txt')
 $mqttCreds = Get-MqttCredentials $mqttCredFile
@@ -739,6 +741,30 @@ function Invoke-ClientInstall($appId, $appName, $installDir, $manifestPath, [boo
     }
 }
 
+function Resolve-NewGameLibrary {
+    # Steam's default library (Get-SteamDefaultLibrary), read before this job stops the Steam client
+    # (Steam rewrites localconfig.vdf when it exits) and kept for all games of the job. When the star
+    # cannot be read, the main Steam folder, as Steam itself would do.
+    try {
+        $d = Get-SteamDefaultLibrary $seCfg.SteamRoot @(Get-SteamLibraryInfo $seCfg.SteamRoot)
+    } catch {
+        $script:newGameLibraryProblem = $_.Exception.Message
+        Write-Log "Warning: no library for first installs: $($script:newGameLibraryProblem)"
+        return
+    }
+    if (-not $d.Library) {
+        $script:newGameLibraryProblem = 'no Steam library found'
+        Write-Log "Warning: no library for first installs: $($script:newGameLibraryProblem)"
+        return
+    }
+    $script:newGameLibrary = $d.Library.Path
+    if ($d.FromStar) {
+        Write-Log "Library for first installs: $($script:newGameLibrary) (Steam's default library, index $($d.Index))."
+    } else {
+        Write-Log "Library for first installs: $($script:newGameLibrary) (main Steam folder: $($d.Problem))."
+    }
+}
+
 function Install-Game([string]$appId) {
     # The cheap local checks first, then the one web call (app info), then the space check
     $script:gameIsNew = $false
@@ -755,19 +781,20 @@ function Install-Game([string]$appId) {
         $gameLibrary = $where.Library
         $manifestPath = $where.Manifest
     } else {
-        # A first install goes to InstallLibrary, which Steam must know as a library
-        if (-not $libraryRoot) {
-            Complete-Game $appId 'failed' 'no library for first installs, settings.psd1 is not readable' 'settings_unreadable' -detail $seCfg.ConfigProblem
+        # A first install goes to Steam's default library (the star), found at the start of the job.
+        # Its drive not there: no first install, never silently to another drive.
+        if (-not $script:newGameLibrary) {
+            Complete-Game $appId 'failed' "no library for first installs: $($script:newGameLibraryProblem)" 'library_unreadable'
             return
         }
-        $gameLibrary = $libraryRoot
+        $gameLibrary = $script:newGameLibrary
         if (-not (Test-DriveReady $gameLibrary)) {
             Complete-Game $appId 'failed' "the drive of the library $gameLibrary is not available" 'drive_unavailable'
             return
         }
-        $lib = @($libInfos | Where-Object { $_.Path -ieq $gameLibrary.TrimEnd('\') }) | Select-Object -First 1
+        $lib = @($libInfos | Where-Object { $_.Path -ieq $gameLibrary }) | Select-Object -First 1
         if (-not $lib -or -not $lib.Ready) {
-            Complete-Game $appId 'failed' "InstallLibrary '$gameLibrary' is not a Steam library (see libraryfolders.vdf)" 'not_a_library'
+            Complete-Game $appId 'failed' "the default library '$gameLibrary' has no steamapps folder (see libraryfolders.vdf)" 'not_a_library'
             return
         }
         $manifestPath = [System.IO.Path]::Combine($gameLibrary, 'steamapps', ("appmanifest_{0}.acf" -f $appId))
@@ -970,6 +997,7 @@ try {
     Write-SteamInstallMarker $lockFile $appIds
     Write-Log "Accepted: $($appIds.Count) game(s) ($($appIds -join ', '))."
     [void](Send-JobState 'started' ([ordered]@{ appids = $appIds; count = $appIds.Count }))
+    Resolve-NewGameLibrary
     try {
         Clear-PendingManifests
     } catch {

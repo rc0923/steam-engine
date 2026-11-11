@@ -38,6 +38,8 @@ $loginRetryMaxSec = 300
 # queued (StateFlags), a longer time: the check and commit after a download write little there.
 $downloadActiveSec = 180
 $queuedActiveSec   = 900
+# Drives without a library (for a new library there) are looked for at most this often
+$drivesEverySec    = 300
 
 # Until the shared library is loaded: a plain line that never throws (replaced below)
 function Write-Log([string]$message) {
@@ -272,6 +274,9 @@ function Get-Telemetry {
 # Manifest data per file, read again only when the file changed (Steam rewrites a manifest on every
 # change of its state)
 $script:manifestCache = @{}
+# Drives without a library (Get-SteamCandidateDrives) and when they were listed (UTC)
+$script:candidateDrives = @()
+$script:candidateDrivesUtc = $null
 
 function Get-ManifestInfo($file) {
     $stamp = '{0}/{1}' -f $file.LastWriteTimeUtc.Ticks, $file.Length
@@ -308,18 +313,36 @@ function Get-LibraryScan([string]$steamRoot) {
         Write-LogProblem 'libraries' "$($_.Exception.Message) - using the last known libraries."
         $libInfos = if ($script:lastLibInfos) { $script:lastLibInfos } else { @() }
     }
+    # The drives to install to: the libraries every round, drives without a library from a list made
+    # at most every $drivesEverySec (it may wake sleeping hard disks). The star is read every round.
+    $default = Get-SteamDefaultLibrary $steamRoot $libInfos
+    Write-LogProblem 'default_library' $(if ($default.Problem) { "$($default.Problem) - the main Steam folder counts as default library." } else { '' }) 'Steam default library readable again.'
+    if ($null -eq $script:candidateDrivesUtc -or ($nowUtc - $script:candidateDrivesUtc).TotalSeconds -ge $drivesEverySec) {
+        $script:candidateDrives = @(Get-SteamCandidateDrives)
+        $script:candidateDrivesUtc = $nowUtc
+    }
+    # Free space per drive letter, measured once per round and used by libraries and drives alike
+    $space = @{}
     foreach ($libInfo in $libInfos) {
         if (-not $libInfo.Ready) { continue }
         $lib = $libInfo.Path
         try {
             # Free space per library in whole GB, so a download does not report every round
             try {
-                $drive = [System.IO.DriveInfo]::new([System.IO.Path]::GetPathRoot($lib))
+                $letter = Get-SteamDriveLetter $lib
+                $key = if ($letter) { $letter } else { $lib }
+                if (-not $space.ContainsKey($key)) {
+                    $drive = [System.IO.DriveInfo]::new([System.IO.Path]::GetPathRoot($lib))
+                    $space[$key] = @{
+                        FreeGb  = [int][math]::Floor($drive.AvailableFreeSpace / 1GB)
+                        TotalGb = [int][math]::Round($drive.TotalSize / 1GB)
+                    }
+                }
                 [void]$libraries.Add([ordered]@{
                     path     = $lib
-                    drive    = $drive.Name.TrimEnd('\')
-                    free_gb  = [int][math]::Floor($drive.AvailableFreeSpace / 1GB)
-                    total_gb = [int][math]::Round($drive.TotalSize / 1GB)
+                    drive    = $letter
+                    free_gb  = $space[$key].FreeGb
+                    total_gb = $space[$key].TotalGb
                 })
             } catch { }
             # -LiteralPath: a library path with [ ] is no wildcard
@@ -353,9 +376,10 @@ function Get-LibraryScan([string]$steamRoot) {
             [void]$idsByLib.Remove($lib)
         }
     }
+    $drives = @(Get-SteamDriveList $libInfos $default $script:candidateDrives $space)
     # Forget manifests that are gone
     foreach ($k in @($script:manifestCache.Keys)) { if (-not $seen.ContainsKey($k)) { $script:manifestCache.Remove($k) } }
-    return [pscustomobject]@{ Libraries = @($libraries.ToArray()); Downloading = @($downloading.ToArray()); IdsByLib = $idsByLib }
+    return [pscustomobject]@{ Libraries = @($libraries.ToArray()); Drives = $drives; Downloading = @($downloading.ToArray()); IdsByLib = $idsByLib }
 }
 
 # The message for steam/agent/state (field order as before: the JSON is compared with the last one).
@@ -374,6 +398,8 @@ function Get-SteamState($scan, $reg) {
         # Most free space of all libraries, the single values in libraries
         free_gb            = if ($libraries.Count -gt 0) { ($libraries | ForEach-Object { $_.free_gb } | Measure-Object -Maximum).Maximum } else { $null }
         libraries          = $libraries
+        # Per drive letter: free space, the library there (or none), the default for first installs
+        drives             = @($scan.Drives)
         busy               = Get-Busy
     }
 }

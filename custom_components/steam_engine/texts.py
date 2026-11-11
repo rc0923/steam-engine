@@ -100,7 +100,7 @@ TEXTS: dict[str, dict[str, str]] = {
         # reason_code of install.ps1 (PROTOCOL.md); job_running, steam_busy, game_running,
         # drive_unavailable and steam_did_not_exit as above
         "reason_settings_unreadable": "settings.psd1 on the PC cannot be read",
-        "reason_not_a_library": "the library for new games is no Steam library",
+        "reason_not_a_library": "the folder of the Steam default library is missing",
         "reason_install_folder_unknown": "no game info from api.steamcmd.net",
         "reason_no_space": "not enough space",
         "reason_manifest_not_written": "the Steam manifest could not be written",
@@ -224,7 +224,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "reason_delete_failed": "Löschen fehlgeschlagen",
         "reason_unexpected_error": "unerwarteter Fehler",
         "reason_settings_unreadable": "settings.psd1 auf dem PC ist nicht lesbar",
-        "reason_not_a_library": "die Bibliothek für neue Spiele ist keine Steam-Bibliothek",
+        "reason_not_a_library": "der Ordner der Steam-Standardbibliothek fehlt",
         "reason_install_folder_unknown": "keine Spielinfos von api.steamcmd.net",
         "reason_no_space": "zu wenig Speicher",
         "reason_manifest_not_written": "das Steam-Manifest konnte nicht geschrieben werden",

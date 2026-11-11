@@ -5,7 +5,6 @@ Sets up the PC side of Steam Engine or updates it.
   Update scripts only:   powershell -ExecutionPolicy Bypass -File Install-SteamEngine.ps1 -Update
   New MQTT login:        powershell -ExecutionPolicy Bypass -File Install-SteamEngine.ps1 -Update -MqttLogin
   Other MQTT broker:     powershell -ExecutionPolicy Bypass -File Install-SteamEngine.ps1 -Update -MqttHost <address>
-  Library for new games: powershell -ExecutionPolicy Bypass -File Install-SteamEngine.ps1 -Update -InstallLibrary <path>
   Autologon:             powershell -ExecutionPolicy Bypass -File Install-SteamEngine.ps1 -Update -Autologon on
                          (-Autologon off turns it off; see Set-Autologon.ps1)
   Lock after autologon:  powershell -ExecutionPolicy Bypass -File Install-SteamEngine.ps1 -Update -LockAtLogon on
@@ -22,10 +21,10 @@ What it does:
   1. Checks for Windows PowerShell 5.1 and the Steam client.
   2. Copies the scripts from this repository. Of every script only the newest old version stays as
      .bak_<time>.
-  3. Creates settings.psd1 (MQTT address, library for new games, the PC's name; all keys in
-     settings.example.psd1) and mqtt_credentials.txt, only if they are missing or -New is given (the MQTT login also with
-     -MqttLogin). -MqttHost and -InstallLibrary also change an existing settings.psd1, with -Update
-     too; the library must be one of the Steam client's libraries. Passwords are asked for hidden and
+  3. Creates settings.psd1 (MQTT address, the PC's name; all keys in settings.example.psd1) and
+     mqtt_credentials.txt, only if they are missing or -New is given (the MQTT login also with
+     -MqttLogin). -MqttHost also changes an existing settings.psd1, with -Update too. New games go to
+     Steam's default library (the star in Steam > Settings > Storage). Passwords are asked for hidden and
      never printed. The MQTT password is stored encrypted with DPAPI, readable only for this Windows
      user on this PC. A new login is tried with the broker before it is saved (three
      tries; an unreachable broker asks for its address again if that was asked in this run); a kept
@@ -53,7 +52,6 @@ param(
     [ValidateSet('on', 'off')][string]$Autologon,
     [ValidateSet('on', 'off')][string]$LockAtLogon,
     [string]$MqttHost,
-    [string]$InstallLibrary,
     [string]$PcName
 )
 $ErrorActionPreference = 'Stop'
@@ -120,29 +118,27 @@ function ConvertTo-PsdString([string]$value) {
     return ($value -replace $quoteChars, '$0$0')
 }
 
-# Writes settings.psd1 from $MqttHost, $mqttPortSetting, $InstallLibrary and $PcName
+# Writes settings.psd1 from $MqttHost, $mqttPortSetting and $PcName
 function Save-Settings {
-    # UTF-8 with BOM, so a library path with non-ASCII characters (E:\Jeux Video with an accent)
-    # stays intact
+    # UTF-8 with BOM, so a name with non-ASCII characters stays intact
     @(
         '# Local settings of Steam Engine, created by Install-SteamEngine.ps1. Not for the repository.',
         '# All keys: settings.example.psd1 in the setup folder of Steam Engine.',
         '@{',
-        "    MqttHost       = '$(ConvertTo-PsdString $MqttHost)'",
-        "    MqttPort       = $mqttPortSetting",
-        "    InstallLibrary = '$(ConvertTo-PsdString $InstallLibrary)'",
+        "    MqttHost = '$(ConvertTo-PsdString $MqttHost)'",
+        "    MqttPort = $mqttPortSetting",
         '    # Name of this PC: only for a second PC on the same Home Assistant, empty for the first one',
-        "    PcName         = '$(ConvertTo-PsdString $PcName)'",
+        "    PcName   = '$(ConvertTo-PsdString $PcName)'",
         '}'
     ) | Set-Content -LiteralPath $cfgFile -Encoding UTF8
     # Read it back once: a file the scripts cannot read would make them run on defaults
     $check = $null
     try { $check = Import-PowerShellDataFile -LiteralPath $cfgFile } catch { }
-    if ($null -eq $check -or $check.InstallLibrary -ne $InstallLibrary -or $check.MqttHost -ne $MqttHost -or "$($check.PcName)" -ne $PcName) {
+    if ($null -eq $check -or $check.MqttHost -ne $MqttHost -or "$($check.PcName)" -ne $PcName) {
         throw "settings.psd1 could not be written readably ($cfgFile). Please check the values and run the setup again."
     }
     $named = if ($PcName) { ", PC name $PcName" } else { '' }
-    Info "settings.psd1 saved (MQTT $MqttHost, library $InstallLibrary$named)."
+    Info "settings.psd1 saved (MQTT $MqttHost$named)."
 }
 
 # Changes one value of the existing settings.psd1 and keeps all else, comments too. The old file stays
@@ -189,33 +185,6 @@ function Set-SettingValue([string]$key, [string]$value) {
     Info "$key set to '$value' in settings.psd1 (old file kept as .bak)."
     Remove-OldBackups $cfgFile
     return $true
-}
-
-# The Steam libraries (Get-SteamLibraryInfo of mqtt_publish.ps1, main folder first), each with Path
-# in the spelling of the file system (Steam keeps its own folder in lower case) and DriveReady
-function Get-SteamLibraries($steamRoot) {
-    return @(Get-SteamLibraryInfo $steamRoot | ForEach-Object { [pscustomobject]@{ Path = (Get-ActualPath $_.Path); DriveReady = $_.DriveReady } })
-}
-
-# The library of the list that $path names (case and a trailing backslash do not matter), or $null
-function Resolve-SteamLibrary([string]$path, $libs) {
-    $p = $path.Trim().TrimEnd('\')
-    return (@($libs | Where-Object { $_.Path -ieq $p }) | Select-Object -First 1)
-}
-
-# A path as the file system spells it; unchanged if a part of it does not exist
-function Get-ActualPath($path) {
-    try {
-        $dir = [IO.DirectoryInfo]::new($path)
-        $parts = @()
-        while ($dir.Parent) {
-            $match = @($dir.Parent.GetFileSystemInfos($dir.Name))
-            if ($match.Count -ne 1) { return $path }
-            $parts = @($match[0].Name) + $parts
-            $dir = $dir.Parent
-        }
-        return (Join-Path $dir.Name.ToUpper() ($parts -join '\'))
-    } catch { return $path }
 }
 
 # Keeps only the newest copy <file>.bak_<yyyyMMdd_HHmmss> this setup made of a file (copies named
@@ -316,19 +285,10 @@ foreach ($c in $copies) {
 
 # --- 3. Settings and credentials --------------------------------------------------------
 if ((Test-Path -LiteralPath $cfgFile) -and -not $New) {
-    $change = $PSBoundParameters.ContainsKey('MqttHost') -or $PSBoundParameters.ContainsKey('InstallLibrary')
+    $change = $PSBoundParameters.ContainsKey('MqttHost')
     if ($change -or -not $Update) { Step 'Settings' }
     if ($PSBoundParameters.ContainsKey('MqttHost')) {
         if ($MqttHost -match '^\S+$') { [void](Set-SettingValue 'MqttHost' $MqttHost) } else { Warn "'$MqttHost' is no MQTT address, MqttHost not changed." }
-    }
-    if ($PSBoundParameters.ContainsKey('InstallLibrary')) {
-        $lib = Resolve-SteamLibrary $InstallLibrary (Get-SteamLibraries $steamRoot)
-        if ($lib) {
-            if (-not $lib.DriveReady) { Warn "The drive of $($lib.Path) is not there right now." }
-            [void](Set-SettingValue 'InstallLibrary' $lib.Path)
-        } else {
-            Warn "'$InstallLibrary' is not a library of the Steam client, InstallLibrary not changed. Add the folder in Steam first (Settings > Storage)."
-        }
     }
     if ($PSBoundParameters.ContainsKey('PcName')) {
         Warn 'The name of a PC that is set up cannot be changed with -PcName (its entities in Home Assistant would stay behind). Remove it with Uninstall.cmd and set it up again, or use -New.'
@@ -341,39 +301,10 @@ if ((Test-Path -LiteralPath $cfgFile) -and -not $New) {
     if (Test-Path -LiteralPath $cfgFile) { try { $old = Import-PowerShellDataFile -LiteralPath $cfgFile } catch { } }
     $port = 0
     if ($old -and [int]::TryParse("$($old.MqttPort)", [ref]$port) -and $port -ge 1 -and $port -le 65535) { $mqttPortSetting = $port }
-    $libs = @(Get-SteamLibraries $steamRoot)
-    if ($InstallLibrary) {
-        $lib = Resolve-SteamLibrary $InstallLibrary $libs
-        if (-not $lib) { throw "'$InstallLibrary' is not a library of the Steam client. Add the folder in Steam first (Settings > Storage), or leave -InstallLibrary out to pick one." }
-        $InstallLibrary = $lib.Path
-    } elseif ($libs.Count -eq 1) {
-        $InstallLibrary = $libs[0].Path
-        Info "New games will be installed to the only Steam library: $InstallLibrary"
-    } else {
-        Info 'Your Steam libraries:'
-        $suggest = 1
-        for ($i = 0; $i -lt $libs.Count; $i++) {
-            if ($old -and $old.InstallLibrary -and $libs[$i].Path -ieq "$($old.InstallLibrary)".TrimEnd('\')) { $suggest = $i + 1 }
-            $drive = $null
-            try { $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($libs[$i].Path)) } catch { }
-            if ($drive -and $drive.IsReady) {
-                Info ("  {0} = {1} ({2} GB free)" -f ($i + 1), $libs[$i].Path, [math]::Floor($drive.AvailableFreeSpace / 1GB))
-            } else {
-                Info ("  {0} = {1} (drive not available)" -f ($i + 1), $libs[$i].Path)
-            }
-        }
-        for ($try = 1; -not $InstallLibrary; $try++) {
-            $choice = Read-Value "Which of them should new games be installed to? Type its number (1 to $($libs.Count)) and press Enter, or just Enter for" "$suggest"
-            $n = 0
-            if ([int]::TryParse("$choice", [ref]$n) -and $n -ge 1 -and $n -le $libs.Count) {
-                $InstallLibrary = $libs[$n - 1].Path
-            } elseif ($try -ge 3) {
-                throw "Invalid library number '$choice' (1 to $($libs.Count))."
-            } else {
-                Warn "'$choice' is not one of the numbers 1 to $($libs.Count)."
-            }
-        }
-    }
+    try {
+        $default = Get-SteamDefaultLibrary $steamRoot @(Get-SteamLibraryInfo $steamRoot)
+        if ($default.Library) { Info "New games go to Steam's default library (the star in Steam > Settings > Storage): $($default.Library.Path)" }
+    } catch { }
     if ($MqttHost -and $MqttHost -notmatch '^\S+$') { throw "'$MqttHost' is no MQTT address." }
     if (-not $MqttHost) {
         $suggestHost = if ($old -and "$($old.MqttHost)" -match '^\S+$') { "$($old.MqttHost)" } else { 'homeassistant.local' }

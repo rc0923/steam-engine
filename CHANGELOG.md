@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.9.0 – unreleased
+
+### Changes (PC)
+
+- New games go to Steam's default library, the one with the star in Steam under *Settings →
+  Storage* (`LastInstallFolderIndex` in the Steam account's `localconfig.vdf`), read at the start of
+  every install job before it closes the Steam client. If it cannot be read, the main Steam folder
+  is used, as in Steam. If the drive of the default library is not there, a first install fails
+  with `drive_unavailable` instead of going to another drive. Installed games stay where they are.
+- The setting `InstallLibrary` is gone, also the setup's `-InstallLibrary` and its question for the
+  library; a value left in `settings.psd1` is ignored. Reason codes: `settings_unreadable` is no
+  longer sent, `library_unreadable` now also stops a first install when `libraryfolders.vdf` cannot
+  be read, `not_a_library` means the folder of the default library is gone (its text changed).
+- The agent sends `drives` in `steam/agent/state`, also as an attribute of
+  `sensor.steam_pc_library_free`: one entry per drive with its free space, its Steam library (or none
+  for an NTFS drive with at least 10 GB free, looked for every 5 minutes) and which one is the
+  default for new games (see PROTOCOL.md). Drive letters are sent in upper case (`C:`, also in
+  `libraries`).
+- Shared functions `Get-SteamDefaultLibrary`, `Get-SteamDriveList` and `Get-SteamCandidateDrives`;
+  `Get-SteamLibraryInfo` gives each library its block number in `libraryfolders.vdf` (`Index`).
+
 ## 0.8.0 – 2026-11-10
 
 ### Changes
