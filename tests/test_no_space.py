@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+import pytest
 from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import (
@@ -165,8 +166,10 @@ async def test_first_install_push_and_result_push(
     assert result["data"]["actions"] == VIEW
 
 
+# The uninstall result comes over MQTT; its client keeps a periodic timer past the time jumps
+@pytest.mark.parametrize("expected_lingering_timers", [True])
 async def test_room_ask_yes_and_install_again(
-    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup
+    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup, mqtt_mock: Any
 ) -> None:
     """Free up space -> the candidates -> asks, naming the game that waits -> uninstalls -> the
     game goes out again once the uninstall went well, as asked for by hand."""
@@ -212,8 +215,10 @@ async def test_room_ask_yes_and_install_again(
     assert _installs(publishes) == ["install:40@f,"]
 
 
+# The uninstall result comes over MQTT; its client keeps a periodic timer past the time jumps
+@pytest.mark.parametrize("expected_lingering_timers", [True])
 async def test_cancel_and_failed_uninstall(
-    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup
+    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup, mqtt_mock: Any
 ) -> None:
     _entry, pushes, publishes = await _job_without_space(hass, hass_storage, setup_entry, [NO_SPACE_40])
     await _press(hass, "STEAM_ENGINE_UNINSTALL_ASK_20_40")
@@ -230,8 +235,10 @@ async def test_cancel_and_failed_uninstall(
     assert _installs(publishes) == []
 
 
+# The uninstall result comes over MQTT; its client keeps a periodic timer past the time jumps
+@pytest.mark.parametrize("expected_lingering_timers", [True])
 async def test_still_not_enough_space(
-    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup
+    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup, mqtt_mock: Any
 ) -> None:
     _entry, pushes, publishes = await _job_without_space(hass, hass_storage, setup_entry, [NO_SPACE_40])
     await _press(hass, "STEAM_ENGINE_UNINSTALL_YES_20_40")
@@ -336,8 +343,10 @@ async def test_earlier_game_without_space_is_a_candidate_again(
     assert "frees enough for Game 40: G30 (90 GB, never played), Old F (60 GB, never played)." in push["message"]
 
 
+# The uninstall result comes over MQTT; its client keeps a periodic timer past the time jumps
+@pytest.mark.parametrize("expected_lingering_timers", [True])
 async def test_update_without_space_with_result_pushes_off(
-    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup
+    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup, mqtt_mock: Any
 ) -> None:
     """An automatic update without space: the push comes without result pushes chosen, has no
     "Other drive"; the automatic updates stop for the game until room is made through the push,
