@@ -59,7 +59,7 @@ from custom_components.steam_engine.const import (
     UPDATES_SENSOR_ENTITY_ID,
     merged_options,
 )
-from custom_components.steam_engine.push import TAG_PROGRESS, TAG_STALLED
+from custom_components.steam_engine.push import TAG_NO_SPACE, TAG_PROGRESS, TAG_STALLED
 from custom_components.steam_engine.steam_jobs import QUEUE_DELAY
 from custom_components.steam_engine.steam_notify import ACTION_INSTALL_ALL
 from custom_components.steam_engine.steam_progress import _progress_time
@@ -962,7 +962,8 @@ async def test_quiet_automatic_update_without_space_is_pushed(
     hass_storage: dict[str, Any],
     setup_entry: Setup,
 ) -> None:
-    """Too little space is pushed at once (a second try would not find more)."""
+    """Too little space is pushed at once (a second try would not find more): the push "not enough
+    space", without a result push beside it."""
     pushes = async_mock_service(hass, "notify", PHONE)
     _store(hass_storage, job=["10"], auto_update=["10"], auto_quiet=["10"])
     _pc_on(hass)
@@ -976,7 +977,8 @@ async def test_quiet_automatic_update_without_space_is_pushed(
     no_space = [{"appid": "10", "needed_gb": 50, "free_gb": 10, "drive": "F:"}]
     hass.states.async_set(STATUS, "done_with_errors", _done(no_space=no_space))
     await _settle(hass)
-    assert len(_job_pushes(pushes)) == 1
+    assert _job_pushes(pushes) == []
+    assert [c.data.get("data", {}).get("tag") for c in pushes if c.data.get("message") != "clear_notification"] == [TAG_NO_SPACE]
 
 
 async def test_target_drive(hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup) -> None:

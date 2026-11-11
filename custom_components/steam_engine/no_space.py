@@ -2,17 +2,21 @@
 
 When a job ends with games the PC had no space for (no_space of done/done_with_errors, PROTOCOL.md),
 a push of its own goes out besides the result push (TAG_NO_SPACE; kind problems, as it needs an
-answer: it comes also when result pushes are not chosen). It is about the first of these games, the
+answer: it comes also when result pushes are not chosen; a job with nothing else to tell has no
+result push then, steam_notify.py). It is about the first of these games, the
 others are named in its text. Its buttons, at most three:
 
 - "Free up space" (ROOM), when removing one installed game on the full drive frees enough
-  (space.deletion_candidates): a push with up to three such games follows, a game's button asks
+  (space.deletion_candidates): a push with up to two such games follows, a game's button asks
   first (ASK), "Yes, delete" (YES) uninstalls it;
 - "Other drive" (OTHER), only for a first install, when the game fits on another drive of the PC
   (its install size from game_size.py, the free space from the agent's drives, the rule of the
-  install job): a push with up to three such drives follows, a drive's button (DRIVE) installs the
+  install job): a push with up to two such drives follows, a drive's button (DRIVE) installs the
   game there;
 - "View" when there is neither.
+
+The pushes that follow show at most two choices and "Back" (BACK), which brings the first push
+again; "Cancel" of the question does the same.
 
 A new purchase that went to the overflow drive (steam_jobs.py) and found no space there either says
 so in the text. Each push that follows replaces the one before (same tag). After "Yes, delete" the game without
@@ -24,7 +28,7 @@ A button whose game is no longer known (installed or sent again meanwhile, or Ho
 restarted: it is kept in memory only) does nothing but say so; "Yes, delete" then deletes nothing.
 
 Action names: <prefix><appid>... with a prefix per kind (ACTION_ROOM, ACTION_OTHER, ACTION_DRIVE,
-ACTION_UNINSTALL); a named PC's pushes carry @<id> after them (push.for_pc, PcNames.action_of).
+ACTION_BACK, ACTION_UNINSTALL); a named PC's pushes carry @<id> after them (push.for_pc, PcNames.action_of).
 """
 
 from __future__ import annotations
@@ -61,13 +65,14 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 
 SUGGEST_RECENT_DAYS = 14  # games played this recently are suggested for deletion last
-DRIVES_LIMIT = 3  # drive buttons at most (three buttons on Android)
+CHOICES_LIMIT = 2  # games or drives per push that follows: two and "Back" (three buttons on Android)
 # Buttons: ..._ASK_<appid>[_<blocked>] asks first, only ..._YES_<appid>[_<blocked>] uninstalls,
 # ..._NO_0[_<blocked>] cancels; <blocked> is the game without space that waits for it
 ACTION_UNINSTALL = "STEAM_ENGINE_UNINSTALL_"
 ACTION_ROOM = "STEAM_ENGINE_ROOM_"  # <blocked>: the deletion candidates for it
 ACTION_OTHER = "STEAM_ENGINE_OTHER_"  # <blocked>: the other drives it fits on
 ACTION_DRIVE = "STEAM_ENGINE_DRIVE_"  # <blocked>_<letter>: install it on that drive
+ACTION_BACK = "STEAM_ENGINE_BACK_"  # <blocked>: the first push again
 
 
 def _num(value: Any) -> float:
@@ -140,6 +145,9 @@ class NoSpace:
     def _view(self) -> list[dict[str, str]]:
         return [{"action": "URI", "title": self.tx("button_view"), "uri": self.n.link}]
 
+    def _back(self, blocked: Blocked) -> dict[str, str]:
+        return {"action": f"{ACTION_BACK}{blocked.appid}", "title": self.tx("button_back")}
+
     def _start(self, coro: Any, name: str) -> None:
         start_task(self.hass, self.n._entry, coro, name)  # noqa: SLF001
 
@@ -206,10 +214,10 @@ class NoSpace:
 
     # --- the end of a job ------------------------------------------------------------------
 
-    def job_ended(self, no_space: list[dict[str, Any]], ok: list[str], installed: set[str], new: dict[str, bool]) -> None:
+    def job_ended(self, no_space: list[dict[str, Any]], ok: list[str], installed: set[str], new: dict[str, bool]) -> bool:
         """A job ended (live): remember its games without space and push about the first one.
         installed: the app IDs of the library; new: first install or not per game, as known at
-        the start of the job."""
+        the start of the job. True when there is such a push."""
         for appid in ok:
             self._blocked.pop(appid, None)
         targets = self.n.jobs.targets  # still those of the job: steam_jobs.py settles it later
@@ -232,8 +240,9 @@ class NoSpace:
             found.append(blocked)
         if found:
             self._start(self._push_first(found, frozenset(ok)), "no space push")
+        return bool(found)
 
-    async def _push_first(self, found: list[Blocked], done: frozenset[str]) -> None:
+    async def _push_first(self, found: list[Blocked], done: frozenset[str], kind: str | None = PUSH_PROBLEMS) -> None:
         """The push "not enough space" for the first game, the others named in its text."""
         first = found[0]
         drives = drives_of(self.hass, self.n.names)
@@ -266,7 +275,7 @@ class NoSpace:
             actions.append({"action": f"{ACTION_ROOM}{first.appid}", "title": self.tx("button_room")})
         if fitting:
             actions.append({"action": f"{ACTION_OTHER}{first.appid}", "title": self.tx("button_other")})
-        self._push(PUSH_PROBLEMS, title, " ".join(parts), actions or self._view())
+        self._push(kind, title, " ".join(parts), actions or self._view())
 
     # --- buttons ---------------------------------------------------------------------------
 
@@ -276,6 +285,8 @@ class NoSpace:
             self._room(action.removeprefix(ACTION_ROOM))
         elif action.startswith(ACTION_OTHER):
             self._start(self._other(action.removeprefix(ACTION_OTHER)), "other drive push")
+        elif action.startswith(ACTION_BACK):
+            self._first_again(action.removeprefix(ACTION_BACK))
         elif action.startswith(ACTION_DRIVE):
             appid, _, letter = action.removeprefix(ACTION_DRIVE).partition("_")
             self._drive(appid, letter)
@@ -287,7 +298,10 @@ class NoSpace:
             elif kind == "YES":
                 self._yes(appid, blocked)
             elif kind == "NO":
-                self.n._clear(TAG_NO_SPACE if blocked else TAG_UNINSTALL_ASK)  # noqa: SLF001
+                if blocked in self._blocked:
+                    self._first_again(blocked)  # back to the first push, its other way stays open
+                else:
+                    self.n._clear(TAG_NO_SPACE if blocked else TAG_UNINSTALL_ASK)  # noqa: SLF001
         else:
             return False
         return True
@@ -305,6 +319,15 @@ class NoSpace:
             self._push(None, f"Steam: {self.tx('done_no_space')}", message, self._view())
         return blocked
 
+    def _first_again(self, appid: str) -> None:
+        """"Back" (or "Cancel" of the question): the first push of this game again, as the
+        answer to a button (sent whatever kinds are chosen)."""
+        blocked = self._known(appid)
+        if blocked is not None:
+            # The others of its job still without space are named again, as in the first push
+            others = [b for b in self._blocked.values() if b is not blocked and b.group == blocked.group]
+            self._start(self._push_first([blocked, *others], frozenset(), kind=None), "no space push again")
+
     def _room(self, appid: str) -> None:
         """"Free up space": the games whose removal alone frees enough, a button each."""
         blocked = self._known(appid)
@@ -312,7 +335,7 @@ class NoSpace:
             return
         drives = drives_of(self.hass, self.n.names)
         label = drive_label(blocked.drive, drives)
-        candidates = self._candidates(blocked) if blocked.drive else []
+        candidates = (self._candidates(blocked) if blocked.drive else [])[:CHOICES_LIMIT]
         if candidates:
             message = self.tx("suggest", drive=label, name=blocked.name, items=self._candidate_items(candidates))
             message += self.tx("room_tap")
@@ -322,7 +345,8 @@ class NoSpace:
             ]
         else:
             message = self._no_candidates_text(blocked, label)
-            actions = self._view()
+            actions = []
+        actions.append(self._back(blocked))
         self._push(None, self.tx("room_title", drive=label), message, actions)
 
     async def _other(self, appid: str) -> None:
@@ -332,7 +356,7 @@ class NoSpace:
             return
         drives = drives_of(self.hass, self.n.names)
         fitting, size = await self._fitting_drives(blocked, drives)
-        fitting = fitting[:DRIVES_LIMIT]
+        fitting = fitting[:CHOICES_LIMIT]
         if fitting and size is not None:
             message = self.tx(
                 "other_message",
@@ -349,7 +373,8 @@ class NoSpace:
             ]
         else:
             message = self.tx("other_none", name=blocked.name)
-            actions = self._view()
+            actions = []
+        actions.append(self._back(blocked))
         self._push(None, self.tx("other_title", name=blocked.name), message, actions)
 
     def _drive(self, appid: str, letter: str) -> None:

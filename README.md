@@ -260,12 +260,13 @@ hand; one woken by Home Assistant still shuts down by itself. *No pushes* sends 
 [events](#events) stay for your own automations.
 
 **Not enough space:** the result push names each game that did not fit with its drive and the kind
-of disk, e.g. *F: (SSD)*, *G: (HDD, USB)*. The first of them also gets a push of its own, *Not
+of disk, e.g. *F: (SSD)*, *G: (HDD, USB)* (a job that ended only with such games has no result
+push, the push below says it all). The first of them also gets a push of its own, *Not
 enough space on F: (SSD)* (*No space for the update* for an installed game), with what it needs and
 what is free. It is a problem push, so it comes also when result pushes are not chosen. Its buttons:
 
 - **Free up space**, when removing one installed game on that drive frees enough (no combinations):
-  a push with up to three such games follows, the largest first, games played in the last 14 days
+  a push with up to two such games follows, the largest first, games played in the last 14 days
   after them, games with an automatic update pending last; never the running game, nor one a job,
   the queue or a running game holds. Tapping a game asks first and names what follows ("Then
   Cyberpunk 2077 will be installed on F: (SSD)."); after *Yes, delete* the game is uninstalled, and
@@ -275,9 +276,12 @@ what is free. It is a problem push, so it comes also when result pushes are not 
   says so instead.
 - **Other drive**, only for a game that is not installed yet, when it fits on another drive of the
   PC (its install size known, by the rule of the PC's space check; drives without a Steam library
-  count, the install creates one): a push with up to three such drives follows ("E: HDD", "G: SSD
+  count, the install creates one): a push with up to two such drives follows ("E: HDD", "G: SSD
   USB"), tapping one installs the game there.
 - **View** when there is neither.
+
+The pushes that follow have a **Back** button that brings the first push again; *Cancel* of the
+question does the same.
 
 What these buttons start goes out at once, as asked for by hand, also outside the active hours.
 They are kept in memory only: a button whose game is no longer known (installed or sent again

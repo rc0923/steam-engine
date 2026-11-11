@@ -101,7 +101,8 @@ async def test_no_space_on_the_overflow_drive_either(
         "Game 40 needs 66 GB (with reserve), 30 GB are free. "
         "It went to the overflow drive as there was no space on F: (SSD)."
     )
-    assert "Not enough space: Game 40 (needs 66 GB, 30 GB free on E: (HDD))." in _results(pushes)[-1]["message"]
+    # Only a game without space: no result push beside it (only the one of the first job)
+    assert len(_results(pushes)) == 1
     assert entry.runtime_data.jobs.overflowed == {}
 
 

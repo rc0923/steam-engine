@@ -332,16 +332,24 @@ class SteamNotify(Part):
             )
             for k in no_space_raw
         ]
-        self.no_space.job_ended(no_space_raw, ok_ids, {str(g.get("appid")) for g in library}, dict(self._job_new))
+        no_space_pushed = self.no_space.job_ended(
+            no_space_raw, ok_ids, {str(g.get("appid")) for g in library}, dict(self._job_new)
+        )
         # The job list still holds the job's games here (steam_jobs.py settles it after the pushes)
         if self._quiet(self.jobs.job or protocol.result_appids(attrs)):
             if not no_space_raw and not any(self.jobs.auto_tries_used(i) for i in failed_ids):
                 # Went well, or a failed game gets its second try: nothing to tell
                 return
         told = ok_ids or failed or in_client or game_running or no_space
-        if not wanted(self.notify, PUSH_RESULT) or (retry and not told):
+        only_no_space = (
+            no_space_pushed
+            and wanted(self.notify, PUSH_PROBLEMS)
+            and not (ok_ids or failed or in_client or game_running or tried)
+        )
+        if not wanted(self.notify, PUSH_RESULT) or (retry and not told) or only_no_space:
             # Nothing to tell when only games that go to the overflow drive are left: their job
-            # follows at once
+            # follows at once. Only games without space: the push "not enough space" (no_space.py,
+            # kind problems) says it all, a second push would only hide its buttons in a group.
             self._clear(TAG_PROGRESS)  # the progress bar must not stay
             return
         moved = [

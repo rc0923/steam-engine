@@ -16,6 +16,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "channel_pc": "PC",
         "channel_steam": "Steam",
         "button_view": "View",
+        "button_back": "Back",
         # PC power
         "minutes_one_hour": "an hour",
         "minutes_hours": "{hours} hours",
@@ -203,6 +204,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "channel_pc": "PC",
         "channel_steam": "Steam",
         "button_view": "Ansehen",
+        "button_back": "Zurück",
         "minutes_one_hour": "einer Stunde",
         "minutes_hours": "{hours} Stunden",
         "minutes_minutes": "{minutes} Minuten",
