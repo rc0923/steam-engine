@@ -10,8 +10,9 @@ steam_notify.py (pushes), steam_events.py (events for automations), game_choice.
 and switch.py (pick a game to install, uninstall, start or update automatically) and issues.py
 (hints under Repairs). parts.py has what they share. All settings are on one options page;
 steam_account.py checks the Steam key and account there, with the Steam Web API requests of
-steam_api.py. websocket.py answers the dashboard card, which the integration serves itself from
-frontend/ (see _async_register_card).
+steam_api.py. websocket.py answers the dashboard card (game_size.py: the install size of a game
+that is not installed), which the integration serves itself from frontend/ (see
+_async_register_card).
 """
 
 from __future__ import annotations
@@ -47,6 +48,7 @@ from .agent_entities import (
 from .const import CONF_REACHABLE_ENTITY, DOMAIN, SECTION_PC, STORAGE_VERSION, merged_options
 from .device import steam_engine_device
 from .game_choice import GameChoice
+from .game_size import async_remove_store as async_remove_game_sizes
 from .issues import SteamEngineIssues, delete_all
 from .own_entities import OwnEntities
 from .parts import Part, start_task
@@ -221,6 +223,9 @@ async def async_remove_entry(hass: HomeAssistant, entry: SteamEngineConfigEntry)
     # A new entry starts with empty lists (no old job or queue that starts by itself)
     await Store(hass, STORAGE_VERSION, names.store_key).async_remove()
     await async_remove_images(hass, names)
+    # The game sizes are kept for all PCs together: removed with the last one
+    if not [e for e in hass.config_entries.async_entries(DOMAIN) if e.entry_id != entry.entry_id]:
+        await async_remove_game_sizes(hass)
 
 
 async def _async_options_updated(hass: HomeAssistant, entry: SteamEngineConfigEntry) -> None:

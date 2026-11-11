@@ -368,6 +368,19 @@ who are not administrators. The event `steam_engine_images_updated` (no data) sa
 were added or changed; Home Assistant lets only administrators subscribe to it, so it is meant for
 automations.
 
+Install size: the WebSocket command `steam_engine/game_size` (`{"appid": "<appid>"}`, plus `pc` as
+for the other commands) answers `{"appid": "<appid>", "size_mb": <MB>, "download_mb": <MB>}` for
+one game, each `null` when unknown. The size is what a first install without DLC writes to disk,
+counted as the install job counts it for its space check: the public manifests of the game's
+Windows depots from `api.steamcmd.net` (the source of the update check), leaving out DLC depots,
+depots of other languages than English and low-violence depots. `download_mb` is the download of
+the same depots, `null` when the API gives none or an implausible one (some old games). The
+integration asks only when a card asks (no polling of all owned games), one game at a time with a
+pause of a second between two requests, and waits at most 10 seconds; no answer (an error, a
+timeout) is `null` at once and is not asked again for 10 minutes. Answers are kept in
+`.storage/steam_engine.game_sizes` for 7 days (a day when the API knew no size), for all PCs
+together, and two cards asking for the same game at once share one request.
+
 From the agent on the PC (device "Steam PC"; these are the entity IDs of a new install, entities
 that already exist keep theirs):
 
@@ -464,7 +477,10 @@ With `style: library` (the default) the card looks like a game library:
 - A tap on a game opens its **sheet** from the bottom (a centred dialog on a wide screen): the
   header image, the state and size, last played and the size of a pending update, and every action
   the game has right now: *Start*, *Update*, the switch for automatic updates and *Uninstall*, or
-  *Install* for an owned game. The sheet keeps the game that was tapped, checks again against the
+  *Install* for an owned game. For an owned game that is not installed the install size (what a
+  first install without DLC writes to disk, see [Entities](#entities), `steam_engine/game_size`)
+  stands right of its name: asked once when the sheet opens, `…` while it comes, nothing when it is
+  unknown (asked again when the game is opened after 10 minutes). The sheet keeps the game that was tapped, checks again against the
   current state when you tap an action, and closes with *Close*, Escape, a tap beside it or when you
   leave the page. *Uninstall* and *Install* ask first, as in the tiles style; *Start* and *Update*
   close the sheet so the card's message about the action is visible.
@@ -537,8 +553,10 @@ next to it. A button stays locked until the action answers. In the library style
 the game's sheet, which keeps the app ID of the game tapped in the same way.
 
 - **Uninstall** always asks first, in a dialog with the game's name, its size and picture. The
-  dialog keeps the game that was tapped, whatever the list does meanwhile. **Install** asks too
-  (a first install can be many GB). With two or more drives to pick from the install dialog
+  dialog keeps the game that was tapped, whatever the list does meanwhile. **Install** asks too,
+  with the install size when it is known ("About 2.7 GB will be installed on the PC.", asked from
+  the integration when the dialog or the game's sheet opens), otherwise with the hint that a first
+  install can be many GB. The card does not compare it with the free space yet. With two or more drives to pick from the install dialog
   offers the drive, each with its free space and a star after Steam's default, which is picked at
   first: the drives with a Steam library, then the drives without one with the hint *new Steam
   library* (the install creates it there, see above), a USB drive with a *USB* badge; the drive picked is always sent with the install, also the default. *Update*, *Install all*, *Start* and the auto-update switch do

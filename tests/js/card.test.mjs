@@ -957,6 +957,83 @@ test('the flags and info line of a game sheet', () => {
   for (const key of Object.keys(card.FLAG_ICONS)) assert.notEqual(card.t('de', key), key);
 });
 
+test('the install size of steam_engine/game_size: kept, written and known', () => {
+  assert.deepEqual(card.gameSizeEntry({ appid: '286160', size_mb: 2743, download_mb: 1177 }), { size_mb: 2743, download_mb: 1177 });
+  assert.deepEqual(card.gameSizeEntry({ appid: '331970', size_mb: 749, download_mb: null }), { size_mb: 749, download_mb: null });
+  for (const unknown of [null, undefined, {}, { size_mb: null }, { size_mb: 0 }, { size_mb: 'x' }, { size_mb: -1 }]) {
+    assert.deepEqual(card.gameSizeEntry(unknown), { size_mb: null, download_mb: null });
+  }
+  assert.equal(card.gameSizeText(undefined, 'en'), '');
+  assert.equal(card.gameSizeText({ loading: true }, 'en'), '…');
+  assert.equal(card.gameSizeText({ size_mb: 2743 }, 'en'), '2.7 GB');
+  assert.equal(card.gameSizeText({ size_mb: 2743 }, 'de'), '2,7 GB');
+  assert.equal(card.gameSizeText({ size_mb: 749 }, 'en'), '749 MB');
+  assert.equal(card.gameSizeText({ size_mb: null, download_mb: null }, 'en'), '');
+  assert.equal(card.knownGameSize({ size_mb: 2743 }), 2743);
+  assert.equal(card.knownGameSize({ loading: true }), 0);
+  assert.equal(card.knownGameSize({ size_mb: null }), 0);
+  assert.equal(card.knownGameSize(undefined), 0);
+});
+
+test('an unknown install size is asked again after a while, a known one or a running request is not', () => {
+  const now = 1_000_000_000;
+  const retry = card.GAME_SIZE_RETRY_MS;
+  assert.equal(card.needsGameSize(undefined, now), true);
+  assert.equal(card.needsGameSize({ loading: true }, now), false);
+  assert.equal(card.needsGameSize({ size_mb: 2743, download_mb: 1177, at: now - 10 * retry }, now), false);
+  // An error or no size from the integration: kept for a while, then asked again
+  assert.equal(card.needsGameSize({ size_mb: null, download_mb: null, at: now - 1000 }, now), false);
+  assert.equal(card.needsGameSize({ size_mb: null, download_mb: null, at: now - retry }, now), true);
+  assert.equal(card.needsGameSize({ size_mb: null, download_mb: null }, now), true);
+});
+
+test('the sheet shows the install size right of the name for a game that is not installed only', () => {
+  const m = libModel();
+  const sizes = new Map([['8', { size_mb: 2743, download_mb: 1177 }], ['9', { loading: true }], ['5', { size_mb: 99 }]]);
+  const view = {
+    lang: 'en', locale: 'en', m, config: card.normalizeConfig({ style: 'library', show_images: false }),
+    busy: () => false, failed: () => false, gameSize: (appid) => sizes.get(String(appid)),
+  };
+  const sheet = (appid, v = view) => {
+    const d = card.gameDetail('en', appid, m);
+    return card.RENDERERS.library.sheet(v, d, card.sheetActions(d, m, v.config));
+  };
+  const title = (html) => /<div class="shn">([\s\S]*?)<\/div>/.exec(html)[1];
+  assert.equal(card.wantsGameSize(card.gameDetail('en', '8', m)), true);
+  assert.equal(card.wantsGameSize(card.gameDetail('en', '5', m)), false);
+  assert.equal(card.wantsGameSize(card.gameDetail('en', '4', m)), false);
+  assert.equal(card.wantsGameSize(card.gameDetail('en', '77', m)), false);
+  assert.equal(card.wantsGameSize(null), false);
+  // Known: the size after the name, with its title
+  assert.equal(title(sheet('8')),
+    '<h2 id="sheet-title">Theta</h2><span class="gsize" data-k="size" title="Size of the installation">2.7 GB</span>');
+  // Asked: an ellipsis
+  assert.match(title(sheet('9')), /<h2 id="sheet-title">Iota<\/h2><span class="gsize"[^>]*>…<\/span>$/);
+  // Unknown or not asked: the name alone
+  assert.equal(title(sheet('8', { ...view, gameSize: () => ({ size_mb: null, download_mb: null }) })), '<h2 id="sheet-title">Theta</h2>');
+  assert.equal(title(sheet('8', { ...view, gameSize: () => undefined })), '<h2 id="sheet-title">Theta</h2>');
+  // Installed games keep their info line, no size after the name (also when one is known)
+  const installed = sheet('5');
+  assert.equal(title(installed), '<h2 id="sheet-title">Epsilon</h2>');
+  assert.match(installed, /4\.9 GB/);
+  assert.doesNotMatch(installed, /class="gsize"/);
+});
+
+test('the install dialog names the install size when it is known', () => {
+  const config = card.normalizeConfig({});
+  const request = { action: 'install', appid: '286160', name: 'Tabletop Simulator' };
+  assert.equal(card.confirmContent('en', { ...request, size: 2743 }, { pcOn: true }, config, 'en').text,
+    'About 2.7 GB will be installed on the PC.');
+  assert.equal(card.confirmContent('de', { ...request, size: 2743 }, { pcOn: false }, config, 'de').text,
+    'Etwa 2,7 GB werden auf dem PC installiert. Der PC wird dafür eingeschaltet.');
+  assert.equal(card.confirmContent('en', { ...request, size: 749 }, { pcOn: true }, config, 'en').text,
+    'About 749 MB will be installed on the PC.');
+  // Unknown (still asked, no answer): the general text
+  for (const size of [0, undefined, null]) {
+    assert.equal(card.confirmContent('en', { ...request, size }, { pcOn: true }, config, 'en').text, card.t('en', 'confirm_install_text'));
+  }
+});
+
 // --- active hours ---
 
 test('the active hours and the waiting work come from the updates sensor', () => {

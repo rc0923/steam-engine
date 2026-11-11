@@ -79,6 +79,18 @@
   (an older agent without `bus`/`media`).
 - Texts (en, de) for the reason codes `drive_not_suitable`, `library_not_created` and
   `library_config_lost`.
+- Install size of a game that is not installed: the new WebSocket command `steam_engine/game_size`
+  answers `{appid, size_mb, download_mb}` (`null` when unknown), counted by the rule of the install
+  job's space check (`Get-DepotSize`: public manifests of the Windows depots, without DLC, other
+  languages than English and low-violence depots) from `api.steamcmd.net`. Asked only when the card
+  asks; one request at a time with the update check's pause, at most 10 s, kept for 7 days in
+  `.storage/steam_engine.game_sizes` (one day when no size was known, 10 minutes in memory after an
+  error); requests for the same game at the same time share one fetch. The update check and the
+  size use the same request function (`async_get_app_info`).
+- Dashboard card: the sheet of an owned game that is not installed shows its install size right of
+  the name (`…` while it is asked, nothing when unknown); installed games are unchanged. The install
+  dialog says "About 2.7 GB will be installed on the PC." when the size is known, the general hint
+  otherwise.
 
 ## 0.8.0 – 2026-11-10
 

@@ -58,6 +58,26 @@ def _as_int(value: Any) -> int:
         return 0
 
 
+async def async_get_app_info(
+    session: aiohttp.ClientSession, appid: str, timeout: aiohttp.ClientTimeout = REQUEST_TIMEOUT
+) -> dict[str, Any] | None:
+    """The app info of one app from api.steamcmd.net (data.<appid>: depots, branches, ...), None
+    without a usable answer (error status, no JSON, not reachable, timeout, no entry for the app).
+    Also used for the install size of a game (game_size.py)."""
+    try:
+        async with session.get(BUILD_URL.format(appid=appid), timeout=timeout) as response:
+            if response.status != 200:
+                return None
+            data = await response.json(content_type=None)
+    except (aiohttp.ClientError, TimeoutError, ValueError):
+        return None
+    try:
+        app = data["data"][appid]
+    except (KeyError, TypeError):
+        return None
+    return app if isinstance(app, dict) else None
+
+
 class SteamUpdates(Part):
     """Finds installed games with a newer public build, or with a newer manifest for one of their
     installed depots (an update of a single depot can keep the build ID)."""
@@ -330,15 +350,11 @@ class SteamUpdates(Part):
         self, session: aiohttp.ClientSession, appid: str
     ) -> tuple[int, dict[str, str]] | None:
         """Public build ID and the public manifest ID per depot, None without an answer."""
-        try:
-            async with session.get(BUILD_URL.format(appid=appid), timeout=REQUEST_TIMEOUT) as response:
-                if response.status != 200:
-                    return None
-                data = await response.json(content_type=None)
-        except (aiohttp.ClientError, TimeoutError, ValueError):
+        app = await async_get_app_info(session, appid)
+        if app is None:
             return None
         try:
-            depots = data["data"][appid]["depots"]
+            depots = app["depots"]
             build = _as_int(depots["branches"]["public"]["buildid"])
         except (KeyError, TypeError):
             return None

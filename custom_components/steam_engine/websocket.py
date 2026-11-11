@@ -15,6 +15,12 @@ games are in it; for the others the card keeps the old CDN paths.
 steam_engine/pcs: the PCs Steam Engine is set up for, in the order they were set up,
 {"pcs": [{"pc": "<name>"}]} ("" for the PC without a name); the card's editor offers them.
 
+steam_engine/game_size: the install size of one game, {"appid": "<appid>", "size_mb": <MB or
+null>, "download_mb": <MB or null>}, for a game that is not installed (game_size.py: size on disk
+of a first install without DLC, by the rule of the install job's space check). Asked when the card
+opens such a game; answered from a cache when it is known, null when the size is unknown or
+api.steamcmd.net did not answer (soon, never an error for that).
+
 Every command but pcs takes "pc" as the actions do (pc.py, pick_entry): one card per PC.
 
 steam_engine/subscribe_images: the same map as a subscription, for the card. It sends the map as an
@@ -39,6 +45,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
 from .agent_entities import PLATFORM as AGENT_PLATFORM
 from .const import DOMAIN
+from .game_size import async_game_sizes
 from .pc import CARD_AGENT_ENTITIES, entry_pc_names, pick_entry
 from .steam_images import images_signal
 
@@ -65,6 +72,7 @@ def async_register_websocket(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_images)
     websocket_api.async_register_command(hass, ws_subscribe_images)
     websocket_api.async_register_command(hass, ws_pcs)
+    websocket_api.async_register_command(hass, ws_game_size)
 
 
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/pcs"})
@@ -120,3 +128,18 @@ def ws_subscribe_images(
     connection.subscriptions[msg["id"]] = async_dispatcher_connect(hass, images_signal(entry.runtime_data.names), forward)
     connection.send_result(msg["id"])
     forward(entry.runtime_data.images.resolved())
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/game_size",
+        vol.Required("appid"): vol.All(vol.Coerce(str), vol.Match(r"^\d{1,10}$")),
+        **PC_FIELD,
+    }
+)
+@websocket_api.async_response
+async def ws_game_size(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    if _entry(hass, connection, msg) is None:
+        return
+    sizes = await async_game_sizes(hass)
+    connection.send_result(msg["id"], await sizes.async_get(msg["appid"]))

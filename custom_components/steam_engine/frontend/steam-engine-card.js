@@ -5,7 +5,9 @@
 // action (service) directly with return_response, so a list that changes in between cannot hit the
 // neighbouring game. Entity IDs come from the WebSocket command steam_engine/entities (they can be
 // renamed), never from fixed names; the image URLs of the games from the subscription
-// steam_engine/subscribe_images where the integration resolved them (newer games have no picture at the CDN's old paths). The PC section uses the integration's PC switch and auto off
+// steam_engine/subscribe_images where the integration resolved them (newer games have no picture at the CDN's old paths); the install
+// size of a game that is not installed from steam_engine/game_size, asked once when its sheet or
+// install dialog opens. The PC section uses the integration's PC switch and auto off
 // switch and the agent's shut down, restart, lock and close games buttons; those services answer
 // nothing, so they are called without return_response.
 //
@@ -187,6 +189,8 @@ export const TEXTS = {
     confirm_uninstall_text_nosize: 'The game files will be deleted from the PC.',
     confirm_install_title: 'Install {name}?',
     confirm_install_text: 'The game will be downloaded to the PC. A first install can take many GB.',
+    confirm_install_text_size: 'About {size} will be installed on the PC.',
+    install_size: 'Size of the installation',
     install_to: 'Install to',
     drive_default: "Steam's default for new games",
     drive_new_library: 'new Steam library',
@@ -392,6 +396,8 @@ export const TEXTS = {
     confirm_uninstall_text_nosize: 'Die Spieldateien werden vom PC gelöscht.',
     confirm_install_title: '{name} installieren?',
     confirm_install_text: 'Das Spiel wird auf den PC geladen. Eine Erstinstallation kann viele GB groß sein.',
+    confirm_install_text_size: 'Etwa {size} werden auf dem PC installiert.',
+    install_size: 'Größe der Installation',
     install_to: 'Installieren auf',
     drive_default: 'Steam-Standard für neue Spiele',
     drive_new_library: 'neue Steam-Bibliothek',
@@ -517,6 +523,42 @@ export function formatSize(mb, locale) {
   if (!Number.isFinite(value) || value <= 0) return '';
   if (value < 1024) return `${numberFormat(locale, 0).format(value)} MB`;
   return `${numberFormat(locale, 1).format(value / 1024)} GB`;
+}
+
+/** The answer of steam_engine/game_size as the card keeps it: { size_mb, download_mb }, each a
+ * positive number or null (unknown). */
+export function gameSizeEntry(result) {
+  const mb = (value) => {
+    const n = Number(value);
+    return value !== null && value !== undefined && Number.isFinite(n) && n > 0 ? n : null;
+  };
+  const r = result && typeof result === 'object' ? result : {};
+  return { size_mb: mb(r.size_mb), download_mb: mb(r.download_mb) };
+}
+
+/** The install size right of a game's name: an ellipsis while it is asked (entry
+ * { loading: true }), the size, '' when it is unknown or was not asked. */
+export function gameSizeText(entry, locale) {
+  if (!entry) return '';
+  if (entry.loading) return '\u2026';
+  return formatSize(entry.size_mb, locale);
+}
+
+/** How long an unknown install size (an error or no size from the integration) is kept before a
+ * game opened again asks once more; the integration itself waits 10 minutes after an error. */
+export const GAME_SIZE_RETRY_MS = 10 * 60 * 1000;
+
+/** Whether the install size of a game is to be asked (again): not asked yet, or unknown since
+ * GAME_SIZE_RETRY_MS (entry.at, the time of the answer). A size, or a request running, is kept. */
+export function needsGameSize(entry, now) {
+  if (!entry) return true;
+  if (entry.loading || entry.size_mb > 0) return false;
+  return !(now - Number(entry.at) < GAME_SIZE_RETRY_MS);
+}
+
+/** The known install size in MB of a game (an entry of gameSizeEntry), 0 while asked or unknown. */
+export function knownGameSize(entry) {
+  return entry && !entry.loading && entry.size_mb > 0 ? entry.size_mb : 0;
 }
 
 /** A size in GB (free space of the libraries). */
@@ -1466,7 +1508,9 @@ export function rowState(list, game, m) {
 
 /** The content of a confirmation: { title, text, warnings, ok, cancel, tone, icon, okTone, okIcon,
  * image, drives, driveLabel }. request is the dialog's request: { action: 'uninstall' | 'install',
- * appid, name, size } of the row tapped, or { action: 'pc_<action>' }. The image is the game's
+ * appid, name, size } of the row tapped (size in MB: the installed size of a game to uninstall, the
+ * install size of steam_engine/game_size of a game to install, 0 when unknown), or
+ * { action: 'pc_<action>' }. The image is the game's
  * header picture when images are on (the resolved one from m.images when there is one). A game's
  * text says when the PC is switched on for it. drives: for an install with at least two drives to
  * pick from (driveChoices), the choice of the target drive: { letter, label, free (text), note (the
@@ -1484,9 +1528,9 @@ export function confirmContent(lang, request, m, config, locale) {
   }
   const uninstall = request.action === 'uninstall';
   const size = formatSize(request.size, locale);
-  let text = uninstall
-    ? (size ? t(lang, 'confirm_uninstall_text', { size }) : t(lang, 'confirm_uninstall_text_nosize'))
-    : t(lang, 'confirm_install_text');
+  let text;
+  if (uninstall) text = size ? t(lang, 'confirm_uninstall_text', { size }) : t(lang, 'confirm_uninstall_text_nosize');
+  else text = size ? t(lang, 'confirm_install_text_size', { size }) : t(lang, 'confirm_install_text');
   if (m && !m.pcOn) text += ` ${t(lang, 'confirm_pc_off')}`;
   const choices = uninstall ? [] : driveChoices(m);
   const preselected = (choices.find((d) => d.default) || choices[0] || {}).letter;
@@ -1641,6 +1685,12 @@ export function sheetFlags(lang, detail) {
   }
   if (detail.unavailable) flags.push(flag(lang, 'tag_drive_missing', 'neutral'));
   return flags;
+}
+
+/** Whether a game's sheet shows the install size right of the name (asked from steam_engine/game_size):
+ * an owned game that is not installed. An installed game shows its size in the info line. */
+export function wantsGameSize(detail) {
+  return !!detail && !detail.installed && !detail.update && !!detail.owned;
 }
 
 /** The info line of a game's sheet: size, last played (or the missing drive) and the size of a
@@ -2743,7 +2793,9 @@ dialog.sheet.fallback[open] { position: fixed; inset: auto 0 0 0; margin: 0; z-i
 .sh.img .sclose:hover { background: rgba(0, 0, 0, 0.6); }
 .shd { padding: 12px 0 0; }
 .sh:not(.img) .shd { padding-inline-end: 48px; }
-.shd h2 { margin: 0 0 4px; font-size: 1.25rem; font-weight: 700; line-height: 1.3; overflow-wrap: anywhere; }
+.shn { display: flex; align-items: baseline; gap: 4px 12px; margin: 0 0 4px; }
+.shd h2 { flex: 1 1 auto; min-width: 0; margin: 0; font-size: 1.25rem; font-weight: 700; line-height: 1.3; overflow-wrap: anywhere; }
+.gsize { flex: none; font-size: 0.875rem; color: var(--se-text2); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .ssub { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 0.8125rem; color: var(--se-text2); line-height: 1.5; }
 .ssub .tag { display: inline-flex; align-items: center; gap: 3px; height: 20px; line-height: 20px; --mdc-icon-size: 13px; }
 .sacts { display: flex; flex-direction: column; gap: 8px; margin-top: 16px; }
@@ -3030,12 +3082,17 @@ const LIBRARY = {
     }
     const tagsHtml = sheetFlags(lang, d).map((f) => `<span class="tag ${f.tone}">${f.icon ? icon(f.icon) : ''}${escapeHtml(f.text)}</span>`).join('');
     const meta = sheetMeta(lang, view.locale, d).map((text) => `<span>${escapeHtml(text)}</span>`).join('<span aria-hidden="true">·</span>');
+    // The install size of a game that is not installed, right of the name
+    const size = wantsGameSize(d) && view.gameSize ? gameSizeText(view.gameSize(d.appid), view.locale) : '';
+    const sizeHtml = size
+      ? `<span class="gsize" data-k="size" title="${escapeHtml(t(lang, 'install_size'))}">${escapeHtml(size)}</span>`
+      : '';
     return `<div class="sh${img ? ' img' : ''}" data-morph>
       <div class="grab" data-k="grab" aria-hidden="true"></div>
       ${img ? `<div class="simg ph-bg" data-k="img" data-morph${hueStyle(d.appid)}>${img}</div>` : ''}
       <button type="button" class="ib plain sclose" data-k="x" data-action="sheet_close" data-key="sheet:close"
         aria-label="${escapeHtml(close)}" title="${escapeHtml(close)}">${icon('mdi:close')}</button>
-      <div class="shd" data-k="hd"><h2 id="sheet-title">${escapeHtml(d.name)}</h2>
+      <div class="shd" data-k="hd"><div class="shn"><h2 id="sheet-title">${escapeHtml(d.name)}</h2>${sizeHtml}</div>
       <div class="ssub" id="sheet-text">${tagsHtml}${meta}</div></div>
       <div class="sacts" data-k="acts" data-morph>${rows.join('')}</div></div>`;
   },
@@ -3122,6 +3179,8 @@ function defineElements() {
       this._sheet = null; // { appid, name, list } of the capsule tapped while its sheet is open
       this._lastSheet = '';
       this._sheetFocusKey = '';
+      // Install sizes asked from steam_engine/game_size, app ID -> { loading: true } or gameSizeEntry
+      this._gameSizes = new Map();
       this._failedImages = new Set(); // image URLs that did not load
       this._imageRender = null;
       // Image URLs the integration resolved (steam_engine/subscribe_images), see _connectImages
@@ -3439,6 +3498,7 @@ function defineElements() {
         busy: (key) => this._busy.has(key),
         wakeBusy: !!m && wakeHeld(m, this._wakeUntil, Date.now()),
         failed: (url) => this._failedImages.has(url),
+        gameSize: (appid) => this._gameSizes.get(String(appid)),
       };
     }
 
@@ -3634,6 +3694,7 @@ function defineElements() {
         this._closeSheet();
         return;
       }
+      if (wantsGameSize(detail)) this._askGameSize(detail.appid);
       const html = this._renderer.sheet(this._view(), detail, sheetActions(detail, this._model, this._config));
       if (html === this._lastSheet) return;
       this._lastSheet = html;
@@ -3834,10 +3895,39 @@ function defineElements() {
       }
     }
 
+    /** The install size of a game that is not installed, asked once per card (the integration
+     * keeps it for days); the open sheet and install dialog of the game show it when it comes. An
+     * error counts as unknown and is asked again when the game is opened after GAME_SIZE_RETRY_MS. */
+    _askGameSize(appid) {
+      const id = String(appid || '');
+      if (!id || !needsGameSize(this._gameSizes.get(id), Date.now())) return;
+      if (!this._hass || typeof this._hass.callWS !== 'function') return;
+      this._gameSizes.set(id, { loading: true });
+      this._hass
+        .callWS({ type: `${DOMAIN}/game_size`, appid: id, ...pcField(this._config) })
+        .then((result) => gameSizeEntry(result), () => gameSizeEntry(null))
+        .then((entry) => {
+          this._gameSizes.set(id, { ...entry, at: Date.now() });
+          if (this._sheet && this._sheet.appid === id) this._renderSheet();
+          const request = this._confirm;
+          if (this._built && request && request.action === 'install' && request.appid === id) {
+            const text = this._confirmDialog().querySelector('#dialog-text');
+            if (text) text.textContent = this._confirmContent(request).text;
+          }
+        });
+    }
+
+    /** confirmContent with the install size known for a game to install. */
+    _confirmContent(request) {
+      const size = request.action === 'install' ? knownGameSize(this._gameSizes.get(String(request.appid))) : request.size;
+      return confirmContent(this._lang, { ...request, size }, this._model, this._config, this._locale);
+    }
+
     _openDialog(request) {
       const dialog = this._confirmDialog();
       this._confirm = request; // the app ID and name of the row tapped, whatever the list does next
-      const content = confirmContent(this._lang, request, this._model, this._config, this._locale);
+      if (request.action === 'install') this._askGameSize(request.appid);
+      const content = this._confirmContent(request);
       dialog.innerHTML = this._renderer.dialog(this._view(), content);
       if (typeof dialog.showModal === 'function') {
         // A dialog left open without being modal (its card was detached meanwhile) is reopened modal
