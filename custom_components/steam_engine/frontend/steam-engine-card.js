@@ -1051,10 +1051,22 @@ export function deferredWork(state) {
 
 const DRIVE_MEDIA = new Set(['ssd', 'hdd']);
 
-/** The icon of a drive by its media: an SSD a chip (Material Design Icons has no SSD icon), an
- * HDD or a drive of unknown kind the hard disk. */
+/** Icons of the card itself, for what Material Design Icons has none of: name -> path (24x24,
+ * drawn with fill-rule evenodd, in the style of mdi:harddisk). */
+const OWN_ICONS = {
+  // An SSD: case with connector pins, screws and an "SSD" label
+  'se:ssd': 'M6,2H18A2,2 0 0,1 20,4V20A2,2 0 0,1 18,22H6A2,2 0 0,1 4,20V4A2,2 0 0,1 6,2Z'
+    + ' M8.6,3.6H9.8V5.6H8.6Z M10.8,3.6H12V5.6H10.8Z M13,3.6H14.2V5.6H13Z M15.2,3.6H16.4V5.6H15.2Z'
+    + ' M7,18.6A0.9,0.9 0 1,0 7,20.4A0.9,0.9 0 1,0 7,18.6Z M17,18.6A0.9,0.9 0 1,0 17,20.4A0.9,0.9 0 1,0 17,18.6Z'
+    + ' M7,3.7A0.9,0.9 0 1,0 7,5.5A0.9,0.9 0 1,0 7,3.7Z M5.8,8.2H18.2V16.8H5.8Z'
+    + ' M6.7,10H9.7V11H7.7V12H9.7V15H6.7V14H8.7V13H6.7Z M10.5,10H13.5V11H11.5V12H13.5V15H10.5V14H12.5V13H10.5Z'
+    + ' M14.3,10H16.5L17.3,10.8V14.2L16.5,15H14.3Z M15.3,11H16.3V14H15.3Z',
+};
+
+/** The icon of a drive by its media: an SSD the card's own SSD icon (Material Design Icons has
+ * none), an HDD or a drive of unknown kind the hard disk. */
 export function driveIcon(media) {
-  return media === 'ssd' ? 'mdi:memory' : 'mdi:harddisk';
+  return media === 'ssd' ? 'se:ssd' : 'mdi:harddisk';
 }
 
 /** Free space: the most free space of the drives with a Steam library, and each of those drives
@@ -1885,6 +1897,9 @@ function errorText(err) {
 // the action needs) and data-key, which the controller uses for busy locks and to keep the focus.
 
 function icon(name, spin) {
+  if (OWN_ICONS[name]) {
+    return `<svg class="se-icon${spin ? ' spin' : ''}" viewBox="0 0 24 24" aria-hidden="true" data-icon="${escapeHtml(name)}"><path fill-rule="evenodd" d="${OWN_ICONS[name]}"/></svg>`;
+  }
   return `<ha-icon icon="${escapeHtml(name)}"${spin ? ' class="spin"' : ''}></ha-icon>`;
 }
 
@@ -1919,6 +1934,7 @@ const TILES_STYLES = `
 [hidden] { display: none !important; }
 ha-card { overflow: hidden; color: var(--se-text); }
 ha-icon { --mdc-icon-size: 20px; display: inline-flex; flex: none; }
+.se-icon { width: var(--mdc-icon-size, 24px); height: var(--mdc-icon-size, 24px); flex: none; fill: currentColor; }
 button { font: inherit; color: inherit; }
 button:focus-visible { outline: 2px solid var(--se-primary); outline-offset: 2px; }
 h2 { margin: 0; font: inherit; }
@@ -1981,7 +1997,7 @@ ul, ol { list-style: none; margin: 0; padding: 0; }
   flex: none; color: var(--tone); --mdc-icon-size: 22px;
 }
 .bub::before { content: ""; position: absolute; inset: 0; border-radius: inherit; background: var(--tone); opacity: 0.18; }
-.bub ha-icon { position: relative; }
+.bub ha-icon, .bub .se-icon { position: relative; }
 .info { flex: 1; min-width: 0; }
 .p { font-size: 0.875rem; font-weight: 500; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .p.wrap { white-space: normal; overflow-wrap: anywhere; }

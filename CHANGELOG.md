@@ -74,8 +74,8 @@
 - Dashboard card: the tab *Space* also lists the drives without a Steam library (after those with
   one, in the order the PC sends them), muted, with free space and size and the hint *no Steam
   library*, without the use bar. A USB drive has a small *USB* badge after its letter, in the tab
-  *Space* and in the install dialog. The icon of a drive shows its kind: `mdi:memory` for an SSD
-  (Material Design Icons has no SSD icon), `mdi:harddisk` as before for an HDD or an unknown kind
+  *Space* and in the install dialog. The icon of a drive shows its kind: the card's own SSD icon
+  (Material Design Icons has none) for an SSD, `mdi:harddisk` as before for an HDD or an unknown kind
   (an older agent without `bus`/`media`).
 - Texts (en, de) for the reason codes `drive_not_suitable`, `library_not_created` and
   `library_config_lost`.

@@ -1361,7 +1361,7 @@ test('the tab Space lists all drives, the default starred, those without a libra
 });
 
 test('the tab Space marks USB drives and picks the icon by the media', () => {
-  assert.equal(card.driveIcon('ssd'), 'mdi:memory');
+  assert.equal(card.driveIcon('ssd'), 'se:ssd');
   assert.equal(card.driveIcon('hdd'), 'mdi:harddisk');
   assert.equal(card.driveIcon(''), 'mdi:harddisk');
   assert.equal(card.driveIcon(undefined), 'mdi:harddisk');
@@ -1377,9 +1377,9 @@ test('the tab Space marks USB drives and picks the icon by the media', () => {
   const rows = card.driveRows('en', 'en', free);
   assert.deepEqual(rows.map((r) => [r.label, r.library, r.usb, r.icon]), [
     ['F:', true, false, 'mdi:harddisk'],
-    ['C:', true, false, 'mdi:memory'],
+    ['C:', true, false, 'se:ssd'],
     ['D:', false, false, 'mdi:harddisk'],
-    ['E:', false, false, 'mdi:memory'],
+    ['E:', false, false, 'se:ssd'],
     ['G:', false, true, 'mdi:harddisk'],
     ['H:', false, false, 'mdi:harddisk'],
   ]);
@@ -1402,7 +1402,7 @@ test('the tab Space renders the drives without a library muted with their hint',
   assert.match(tiles[1], /1,595\u00a0GB free of 1,863\u00a0GB · no Steam library/);
   assert.doesNotMatch(tiles[1], /% used|class="bar|class="star"/);
   assert.match(tiles[2], /^ nolib"/);
-  assert.match(tiles[2], /mdi:memory/);
+  assert.match(tiles[2], /<svg class="se-icon"[^>]*data-icon="se:ssd"><path fill-rule="evenodd" d="M6,2H18/);
   assert.doesNotMatch(tiles[2], /class="usb"/);
   // Only drives without a library (an old agent's state): the most free space first, then those
   const empty = { pcOn: true, free: card.freeSpace(freeState([D])) };
