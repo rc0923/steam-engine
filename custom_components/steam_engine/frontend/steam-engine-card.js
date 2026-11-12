@@ -1551,14 +1551,16 @@ export function gameName(lang, names, appid) {
 
 /** Which controls a row shows.
  * list: 'installed', 'updates' or 'not_installed'; open: app IDs in the job or the queue. */
-export function rowActions({ list, game, playing, pcOn, actionsWhenPcOff, open }) {
+export function rowActions({ list, game, playing, pcOn, actionsWhenPcOff, open, move }) {
   const canAct = !!pcOn || actionsWhenPcOff !== false;
   const none = { launch: false, uninstall: false, autoUpdate: false, update: false, install: false };
   const queued = !!open && open.has(game.appid);
   if (list === 'installed') {
     if (game.unavailable) return none;
     const notPlaying = game.appid !== playing;
-    return { ...none, autoUpdate: true, launch: canAct && notPlaying, uninstall: canAct && notPlaying };
+    // While a move runs no game is started (Steam closes), and the game being moved keeps only its switch
+    const moving = !!move && String(move.appid) === String(game.appid);
+    return { ...none, autoUpdate: true, launch: canAct && notPlaying && !move, uninstall: canAct && notPlaying && !moving };
   }
   if (list === 'updates') return { ...none, update: canAct && !queued };
   if (list === 'not_installed') return { ...none, install: canAct && !queued };
@@ -2021,8 +2023,10 @@ export function sheetActions(detail, m, config) {
     actions.push('update');
   }
   if (lib && lib.autoUpdate) actions.push('auto');
-  const jobActive = !!m.job && !!m.job.active;
-  if (lib && lib.uninstall && !m.move && !jobActive && moveChoices(m, detail.installed).length) actions.push('move');
+  // HA refuses a move while a game runs, a job runs or is handed over, or the queue waits
+  const jobBusy = !!m.job && (!!m.job.active || !!(m.job.queue && m.job.queue.length));
+  if (lib && lib.uninstall && !m.move && !jobBusy && !m.gameRunning
+    && moveChoices(m, detail.installed).length) actions.push('move');
   if (lib && lib.uninstall) actions.push('uninstall');
   if (!detail.installed && !detail.update && detail.owned
     && rowActions({ ...base, list: 'not_installed', game: detail.owned }).install) {
@@ -2177,7 +2181,14 @@ const OUTCOME_MESSAGES = {
 export function completionMessage(lang, tracked, libraryState, status, progressState) {
   if (tracked.action === 'move') {
     const end = moveResultOf(progressState);
-    if (!end || end.appid !== String(tracked.appid) || moveMark(end) === tracked.mark) return null;
+    if (!end || end.appid !== String(tracked.appid) || moveMark(end) === tracked.mark) {
+      // Seen running (or requested) and now gone without an end: HA gave up waiting for the PC
+      const now = moveInfo(progressState);
+      if (tracked.seen && !(now && now.appid === String(tracked.appid))) {
+        return { type: 'error', text: t(lang, 'msg_move_failed', { name: tracked.name, reason: t(lang, 'reason_unknown') }) };
+      }
+      return null;
+    }
     if (end.ok) return { type: 'success', text: t(lang, end.warning ? 'msg_moved_left' : 'msg_moved', { name: tracked.name, drive: end.drive || '?' }) };
     return { type: 'error', text: t(lang, 'msg_move_failed', { name: tracked.name, reason: reasonText(lang, end.reason) }) };
   }
@@ -2716,7 +2727,7 @@ function canAct(view) {
 
 function rowActionsFor(view, list, game) {
   const m = view.m;
-  return rowActions({ list, game, playing: m.playing, pcOn: m.pcOn, actionsWhenPcOff: view.config.actions_when_pc_off, open: m.open });
+  return rowActions({ list, game, playing: m.playing, pcOn: m.pcOn, actionsWhenPcOff: view.config.actions_when_pc_off, open: m.open, move: m.move });
 }
 
 function checkButton(view) {
@@ -4267,6 +4278,10 @@ function defineElements() {
       const watch = { uninstall: UNINSTALL_WATCH_MS, move: MOVE_WATCH_MS };
       for (const [key, tracked] of [...this._tracked]) {
         if (!watch[tracked.action] && jobRunsFor(tracked.appid, status)) tracked.ran = true;
+        if (tracked.action === 'move') {
+          const running = moveInfo(progress);
+          if (running && running.appid === String(tracked.appid)) tracked.seen = true;
+        }
         const message = completionMessage(lang, tracked, library, status, progress);
         if (message) {
           this._tracked.delete(key);

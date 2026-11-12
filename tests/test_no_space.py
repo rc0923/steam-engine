@@ -394,6 +394,31 @@ async def test_moved_but_still_not_enough_space(
     assert _pushes(pushes, MOVE_TAG)[-1]["message"] == "Old F is now on E: (HDD). Free: E: 752 GB, F: 50 GB."
 
 
+@pytest.mark.parametrize("expected_lingering_timers", [True])
+async def test_move_buttons_of_an_old_push(
+    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup, mqtt_mock: Any
+) -> None:
+    """Buttons of an old copy of the push: a game not on the full drive, a move back onto it and a
+    second tap while the move runs move nothing, and the running move still sends the game again."""
+    _entry, pushes, publishes = await _job_without_space(
+        hass, hass_storage, setup_entry, [NO_SPACE_40], lists={"targets": {"40": "f"}}
+    )
+    await _press(hass, "STEAM_ENGINE_MOVETO_10_40_g")  # game 10 is on E:
+    await _press(hass, "STEAM_ENGINE_MOVETO_20_40_f")  # onto the full drive itself
+    assert _moves(publishes) == []
+
+    await _press(hass, "STEAM_ENGINE_MOVETO_20_40_e")
+    assert _moves(publishes) == ["move:20@e"]
+    count = len(_pushes(pushes))
+    await _press(hass, "STEAM_ENGINE_MOVETO_20_40_g")  # another phone, while the move runs
+    assert _moves(publishes) == ["move:20@e"]
+    assert len(_pushes(pushes)) == count  # no "move failed" push
+
+    _move_result(hass, True, source_free_gb=102, target_free_gb=752)
+    await _run(hass)
+    assert _installs(publishes) == ["install:40@f,"]
+
+
 async def test_other_drive(
     hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup
 ) -> None:

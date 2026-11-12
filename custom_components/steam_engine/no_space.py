@@ -77,6 +77,7 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 
+AFTER_MOVE_KEEP = timedelta(hours=6)  # a move from the push whose end never came is forgotten then
 SUGGEST_RECENT_DAYS = 14  # games played this recently are suggested for deletion last
 CHOICES_LIMIT = 2  # games or drives per push that follows: two and "Back" (three buttons on Android)
 # Buttons: ..._ASK_<appid>[_<blocked>] asks first, only ..._YES_<appid>[_<blocked>] uninstalls,
@@ -132,7 +133,7 @@ class NoSpace:
         # Uninstalls confirmed for a game without space: uninstalled appid -> blocked appid
         self._after: dict[str, str] = {}
         # Moves started for a game without space: moved appid -> blocked appid
-        self._after_move: dict[str, str] = {}
+        self._after_move: dict[str, tuple[str, Any]] = {}  # (blocked appid, when)
 
     # --- helpers ---------------------------------------------------------------------------
 
@@ -450,7 +451,10 @@ class NoSpace:
         drives = drives_of(self.hass, self.n.names)
         game = next((g for g in self.n._library() if str(g.get("appid")) == game_id), None)  # noqa: SLF001
         name = str(game.get("name")) if game is not None and game.get("name") else self._game_name(game_id)
-        targets = move_targets(game, drives)[:CHOICES_LIMIT] if game is not None else []
+        if game is not None and drive_letter(game.get("drive")) != blocked.drive:
+            game = None  # a stale push: the game is not on the full drive (any more)
+        targets = [d for d in move_targets(game, drives) if drive_letter(d.get("drive")) != blocked.drive] if game else []
+        targets = targets[:CHOICES_LIMIT]
         needed = move_needed_gb(game) if game is not None else None
         if targets and needed is not None:
             message = self.tx(
@@ -478,10 +482,18 @@ class NoSpace:
         space waits for the result of the move."""
         if not game_id.isdigit() or int(game_id) <= 0 or not protocol.valid_drive(letter):
             return
-        if self._known(blocked_id) is None:
+        blocked = self._known(blocked_id)
+        if blocked is None:
             return  # the game it was for is not known any more: nothing is moved
+        game = next((g for g in self.n._library() if str(g.get("appid")) == game_id), None)  # noqa: SLF001
+        if game is None or drive_letter(game.get("drive")) != blocked.drive or drive_letter(letter) == blocked.drive:
+            _LOGGER.info("Move of %s to %s from an old push ignored: not on %s", game_id, letter, blocked.drive)
+            return
+        if self.n.jobs.move.active or game_id in self._after_move:
+            _LOGGER.info("Move of %s from the push ignored: a move runs already", game_id)
+            return  # a second tap (another phone): the running move keeps its entry
         self.n._clear(TAG_NO_SPACE)  # noqa: SLF001
-        self._after_move[game_id] = blocked_id
+        self._after_move[game_id] = (blocked_id, dt_util.utcnow())
         _LOGGER.info("Move of %s to drive %s for %s without space (push)", game_id, letter, blocked_id)
         self._start(self._move(game_id, letter), "move from push")
 
@@ -489,7 +501,7 @@ class NoSpace:
         result = await self.n.jobs.async_move(appid, letter)
         if result.get("sent") or result.get("reason") == "already_sent":
             return  # the result comes from the PC (a move sent before as well)
-        blocked_id = self._after_move.pop(appid, None)
+        blocked_id = self._after_move_pop(appid)
         blocked = self._blocked.get(blocked_id) if blocked_id else None
         # agent_offline: steam_jobs.py has pushed "Steam agent unreachable" already
         if blocked is not None and result.get("reason") != "agent_offline":
@@ -612,13 +624,21 @@ class NoSpace:
 
     # --- the move result -------------------------------------------------------------------
 
+    def _after_move_pop(self, appid: str) -> str | None:
+        """The game without space a move of appid was started for; None without one or when that
+        move ended without news long ago (AFTER_MOVE_KEEP)."""
+        entry = self._after_move.pop(appid, None)
+        if entry is None or dt_util.utcnow() - entry[1] > AFTER_MOVE_KEEP:
+            return None
+        return entry[0]
+
     def moved(self, data: dict[str, Any]) -> str:
         """The end of a move (live, steam_notify.py). If a game without space waits for it: when
         the move went well and the drive it left has enough free space now (source_free_gb; not
         known: the PC decides), the game goes out again as after an uninstall; too little space: a
         short push. Returns what the move's result push adds (" Cyberpunk 2077 is being installed
         now.", after a failure " So Cyberpunk 2077 is not installed."), "" when nothing follows."""
-        blocked_id = self._after_move.pop(str(data.get("appid") or ""), None)
+        blocked_id = self._after_move_pop(str(data.get("appid") or ""))
         blocked = self._blocked.get(blocked_id) if blocked_id else None
         if blocked is None:
             return ""

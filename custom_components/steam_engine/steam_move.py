@@ -269,7 +269,8 @@ class SteamMove(Part):
         # A retained end not handled before answers the move sent when the connection dropped in
         # between; one sent before the subscription could be an old end read for the first time
         requested = self._requested
-        if requested is not None and requested["appid"] == data["appid"] and (live or requested["subscribed"]):
+        answered = requested is not None and requested["appid"] == data["appid"] and (live or requested["subscribed"])
+        if answered:
             self._requested = None
         if self.last_end is None or live or str(data.get("updated") or "") >= str(self.last_end.get("updated") or ""):
             self.last_end = data
@@ -278,7 +279,8 @@ class SteamMove(Part):
                 "Move of %s to %s ended: %s %s", data["appid"], data.get("drive"), data.get("state"), data.get("reason_code") or ""
             )
         self._changed(was)
-        self._tell("ended", data, live)
+        # The answer to the command just sent is news even when it came retained (a reconnect)
+        self._tell("ended", data, live or answered)
 
     @callback
     def _tell(self, kind: str, data: dict[str, Any], live: bool) -> None:

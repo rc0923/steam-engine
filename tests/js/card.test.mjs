@@ -1702,6 +1702,14 @@ test('the sheet offers Move where Uninstall is, when the PC reports another driv
   // Not while a Steam job runs, nor for the running game
   assert.deepEqual(actions(moveModel({ job: { active: true, appid: '9' } })), ['launch', 'auto', 'uninstall']);
   assert.deepEqual(actions(moveModel({ playing: '20' })), ['auto']);
+  // Nor while another game runs or the queue waits (HA refuses then)
+  assert.deepEqual(actions(moveModel({ gameRunning: true, playing: '9' })), ['launch', 'auto', 'uninstall']);
+  assert.deepEqual(actions(moveModel({ job: { active: false, queue: ['9'] } })), ['launch', 'auto', 'uninstall']);
+  // The tiles style: no start while a move runs, the game being moved has no Uninstall
+  const row = (appid, move) => card.rowActions({ list: 'installed', game: { appid }, pcOn: true, open: new Set(), move });
+  assert.deepEqual([row('20', { appid: '21' }).launch, row('20', { appid: '21' }).uninstall], [false, true]);
+  assert.deepEqual([row('21', { appid: '21' }).launch, row('21', { appid: '21' }).uninstall], [false, false]);
+  assert.deepEqual([row('20', null).launch, row('20', null).uninstall], [true, true]);
   // While a move runs: no other move and no game start; the game being moved only has its switch
   const moving = moveModel({ library: [OLD_F, { ...OLD_F, appid: '21', name: 'Other' }], move: { appid: '21', phase: 'copy', percent: 5 } });
   assert.deepEqual(actions(moving), ['auto', 'uninstall']);
@@ -1784,6 +1792,12 @@ test('a move: its answer, its end as a message and its row while it runs', () =>
   assert.equal(card.completionMessage('en', tracked, undefined, undefined, end({ result: 'ok', updated: '2026-11-10T10:00:00+00:00' })), null);
   assert.equal(card.completionMessage('en', tracked, undefined, undefined, end({ appid: '21', result: 'ok' })), null);
   assert.equal(card.completionMessage('en', tracked, undefined, undefined, undefined), null);
+  // Seen running, then gone without an end (HA stopped waiting for the PC): a message
+  const gone = end({ result: 'ok', updated: '2026-11-10T10:00:00+00:00' });
+  assert.equal(card.completionMessage('en', { ...tracked, seen: true },
+    undefined, undefined, state('0', { ...gone.attributes, move: { appid: '20', phase: 'copy' } })), null);
+  assert.deepEqual(card.completionMessage('en', { ...tracked, seen: true }, undefined, undefined, gone),
+    { type: 'error', text: 'Old F: not moved, no answer from the PC' });
 
   // While it runs: a row like a job in both styles, the percent in it, the route and the phase
   const m = {
