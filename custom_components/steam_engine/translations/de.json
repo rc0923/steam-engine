@@ -436,6 +436,24 @@
         }
       }
     },
+    "move": {
+      "name": "Spiel verschieben",
+      "description": "Verschiebt ein installiertes Spiel über den Steam-Agenten in die Steam-Bibliothek auf einem anderen Laufwerk, weckt den PC bei Bedarf. Ein Laufwerk ohne Steam-Bibliothek bekommt eine neue. Steam wird gegen Ende kurz geschlossen; der alte Ordner wird erst gelöscht, wenn Steam das Spiel auf dem neuen Laufwerk hat. Nicht während ein Spiel läuft oder ein anderer Steam-Auftrag läuft. Ohne Antwortvariable wartet der Aufrufer nicht. Antwort: sent, reason.",
+      "fields": {
+        "appid": {
+          "name": "App-ID",
+          "description": "Steam-App-ID eines installierten Spiels."
+        },
+        "drive": {
+          "name": "Laufwerk",
+          "description": "Der Buchstabe des Laufwerks, auf das das Spiel soll (z. B. E)."
+        },
+        "pc": {
+          "name": "PC",
+          "description": "Nur bei mehreren PCs an einem Home Assistant: der Name des PCs (wie am PC eingerichtet). Leer: der einzige PC oder der PC ohne Namen."
+        }
+      }
+    },
     "refresh": {
       "name": "Jetzt abgleichen",
       "description": "Holt die Spielebibliothek vom PC (wenn der Agent online ist) und sucht dann nach Updates und neuen Käufen. Antwort: library_refreshed, games (Updates), skipped, new_purchases, owned_skipped.",
@@ -574,6 +592,9 @@
     },
     "game_running": {
       "message": "Auf dem PC läuft schon ein Spiel."
+    },
+    "moving": {
+      "message": "Auf dem PC wird gerade ein Spiel auf ein anderes Laufwerk verschoben; Steam ist dabei kurz geschlossen. Danach noch einmal versuchen."
     },
     "no_wake_entity": {
       "message": "Kein Gerät zum Einschalten des PCs gewählt (Steam Engine > Konfigurieren > PC)."

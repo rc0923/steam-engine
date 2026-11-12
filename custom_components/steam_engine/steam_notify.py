@@ -1,11 +1,19 @@
 """Steam pushes: start, progress and result of a job, aborted job, stalled download, uninstall
-result, silent agent and new updates; the push "not enough space" with its buttons is no_space.py.
+result, start, progress and result of a move, silent agent and new updates; the push "not enough
+space" with its buttons is no_space.py.
 Which games update by themselves is decided in steam_jobs.py; here only what to tell.
 
 With the option "automatic updates quiet" a job of only games the automatic updates handed out
 (steam_jobs.auto_quiet) pushes nothing while it runs and nothing when it goes well or is aborted (it
 goes on by itself); its result is pushed when a game had too little space, or failed on its last
 automatic try. The update push then leaves the automatic updates out.
+
+A move (steam_move.py) pushes with its own tag: its start and progress (kind progress, a new push on
+each phase and each 10 % step of the copy), its result (kind result; without it the progress push is
+cleared). Only what came from the PC just now: an end read again after a restart of HA is not told,
+unless it ends the move whose progress was pushed (its end came while the MQTT connection was down).
+A move that counts as ended without an end (silent) clears its progress push. Moves are always asked
+for by hand, so the quiet option does not apply.
 """
 
 from __future__ import annotations
@@ -42,9 +50,9 @@ from .parts import Part, start_task
 from .presence import PcPresence
 from .pc import UNNAMED, PcNames
 from .no_space import NoSpace
-from .push import TAG_AGENT, TAG_PROGRESS, TAG_STALLED, TAG_UNINSTALL, send_push, wanted
+from .push import TAG_AGENT, TAG_MOVE, TAG_PROGRESS, TAG_STALLED, TAG_UNINSTALL, send_push, wanted
 from .space import drive_label, drives_of
-from .steam_events import EVENT_UNINSTALLED, fire, game
+from .steam_events import EVENT_MOVED, EVENT_UNINSTALLED, fire, game
 from .steam_jobs import Overflow, SteamJobs
 from .steam_owned import SteamOwned
 from .steam_progress import SteamProgress
@@ -60,6 +68,8 @@ AGENT_SILENT_AFTER = timedelta(minutes=10)  # PC on, agent quiet this long: push
 AGENT_TICK = timedelta(minutes=1)
 ACTION_INSTALL_ALL = "STEAM_ENGINE_INSTALL_ALL"
 STALL_PHASES = ("verify", "commit", "prepare")  # phases of install.ps1 with their own text
+MOVE_PHASES = ("copy", "sync", "switch", "verify", "cleanup", "rollback")  # phases of move.ps1
+MOVE_STEP = 10  # a progress push of a move on each step of this many percent
 
 
 def _num(value: Any, default: float) -> float:
@@ -119,6 +129,8 @@ class SteamNotify(Part):
         # reason code of each game that failed (for the result)
         self._job_new: dict[str, bool] = {}
         self._reasons: dict[str, str] = {}
+        # The move pushed last: (started, phase, percent step), so each step is pushed once
+        self._move_pushed: tuple[str, str, int] | None = None
         self.no_space = NoSpace(self)
 
     # --- lifecycle -------------------------------------------------------------------------
@@ -137,6 +149,8 @@ class SteamNotify(Part):
         self._unsubs.append(self.hass.bus.async_listen("mobile_app_notification_action", self._on_push_action))
         self._unsubs.append(self.hass.bus.async_listen(EVENT_CHECK_DONE, self._on_check_done))
         start_task(self.hass, self._entry, self._subscribe_uninstall(), "uninstall subscribe")
+        self._unsubs.append(self.jobs.move.async_add_move_listener(self._on_move))
+        self._unsubs.append(self.jobs.move.async_add_listener(self._on_move_progress))
 
     @callback
     def async_stop(self) -> None:
@@ -484,6 +498,145 @@ class SteamNotify(Part):
                 "data": {"tag": TAG_STALLED, "channel": self.tx("channel_steam"), "importance": "default"},
             }
         )
+
+    # --- move ------------------------------------------------------------------------------
+
+    def _move_name(self, data: dict[str, Any]) -> str:
+        appid = data.get("appid")
+        return str(data.get("name") or self._name(self._name_source(), appid) or self.tx("game_fallback", appid=appid))
+
+    def _move_push(self, kind: str | None, title: str, message: str, icon: str, extra: dict[str, Any] | None = None) -> None:
+        self._push(
+            kind,
+            {
+                "title": title,
+                "message": message,
+                "data": {
+                    "clickAction": self.link,
+                    "tag": TAG_MOVE,
+                    "channel": self.tx("channel_steam"),
+                    "notification_icon": icon,
+                    **(extra or {}),
+                },
+            },
+        )
+
+    @callback
+    def _on_move(self, kind: str, data: dict[str, Any], live: bool) -> None:
+        # The move whose progress is on the phone (not told yet when its end comes retained)
+        pushed = self._move_pushed is not None and self._move_pushed[0] == str(data.get("started") or "")
+        if kind == "silent":
+            if pushed:
+                self._move_pushed = None
+                self._clear(TAG_MOVE)  # nothing more will come: the progress push must not stay
+            return
+        if not live and not (kind == "ended" and pushed):
+            return  # an end read again after a restart of HA or an MQTT reconnect
+        if kind == "started":
+            self._move_started(data)
+        elif kind == "ended":
+            self._move_ended(data)
+
+    def _move_started(self, data: dict[str, Any]) -> None:
+        drives = drives_of(self.hass, self.names)
+        total = data.get("total_gb")
+        size = self.tx("move_size", size=_whole(_num(total, 0))) if _num(total, 0) > 0 else ""
+        self._move_pushed = (str(data.get("started") or ""), str(data.get("phase") or ""), 0)
+        self._move_push(
+            PUSH_PROGRESS,
+            self.tx("move_started_title", name=self._move_name(data)),
+            self.tx(
+                "move_started_message",
+                source=drive_label(data.get("from"), drives),
+                target=drive_label(data.get("drive"), drives),
+                size=size,
+            ),
+            "mdi:folder-move-outline",
+            {"progress": 0, "progress_max": 100, "progress_indeterminate": True, "alert_once": True, "sticky": True},
+        )
+
+    @callback
+    def _on_move_progress(self) -> None:
+        """A running move: a progress push on a new phase or a new MOVE_STEP of the copy."""
+        data = self.jobs.move.running
+        if data is None or self._move_pushed is None:
+            return  # no move, or one whose start was not seen (its start push says nothing then either)
+        started, phase = str(data.get("started") or ""), str(data.get("phase") or "")
+        pct = max(0, min(100, _whole(_num(data.get("percent"), 0))))
+        step = pct // MOVE_STEP
+        if started != self._move_pushed[0] or (phase, step) == self._move_pushed[1:]:
+            return
+        self._move_pushed = (started, phase, step)
+        phase_text = self.tx(f"move_phase_{phase}") if phase in MOVE_PHASES else phase
+        self._move_push(
+            PUSH_PROGRESS,
+            self.tx("move_started_title", name=self._move_name(data)),
+            self.tx("move_progress", phase=phase_text, pct=pct),
+            "mdi:folder-move-outline",
+            {"progress": pct, "progress_max": 100, "alert_once": True, "sticky": True},
+        )
+
+    def _move_ended(self, data: dict[str, Any]) -> None:
+        """The end of a move: the event, and the result push. A move started from the push "not
+        enough space" (no_space.py) adds what follows for the game that waits for it; that push
+        then comes whatever kinds are chosen (the answer to a button)."""
+        self._move_pushed = None
+        ok = data.get("state") == "ok"
+        name = self._move_name(data)
+        fire(
+            self.hass,
+            EVENT_MOVED,
+            {
+                **game(data.get("appid"), name),
+                "success": ok,
+                "reason": None if ok else data.get("reason_code"),
+                "warning": data.get("warning") if ok else None,
+                "from": data.get("from"),
+                "drive": data.get("drive"),
+                "new_library": bool(data.get("new_library")) if ok else False,
+                "source_free_gb": data.get("source_free_gb"),
+                "target_free_gb": data.get("target_free_gb"),
+            },
+            self.names,
+        )
+        then = self.no_space.moved(data)
+        kind = None if then else PUSH_RESULT
+        if not wanted(self.notify, kind):
+            self._clear(TAG_MOVE)  # the progress push must not stay
+            return
+        drives = drives_of(self.hass, self.names)
+        source = drive_label(data.get("from"), drives) if data.get("from") else "?"
+        target = drive_label(data.get("drive"), drives) if data.get("drive") else "?"
+        if ok:
+            message = self.tx("moved_message", name=name, target=target)
+            if data.get("new_library"):
+                message += self.tx("moved_new_library")
+            if data.get("target_free_gb") is not None and data.get("source_free_gb") is not None:
+                message += self.tx(
+                    "moved_free",
+                    target=drive_label(data.get("drive"), ()),
+                    target_free=data.get("target_free_gb"),
+                    source=drive_label(data.get("from"), ()),
+                    source_free=data.get("source_free_gb"),
+                )
+            if data.get("warning") == "source_not_deleted":
+                message += self.tx("moved_source_left", source=source)
+            self._move_push(kind, self.tx("moved_title"), message + then, "mdi:folder-move-outline")
+            return
+        code = str(data.get("reason_code") or "")
+        if code == "rollback_failed":
+            message = self.tx("move_rollback_failed_message", name=name, target=target, source=source)
+        else:
+            reason = self.tx.reason(code or "unexpected_error", "move_")
+            if code == "no_space" and data.get("needed_gb") is not None and data.get("target_free_gb") is not None:
+                reason += self.tx(
+                    "move_no_space",
+                    needed=_whole(_num(data.get("needed_gb"), 0)),
+                    free=_whole(_num(data.get("target_free_gb"), 0)),
+                    target=target,
+                )
+            message = self.tx("move_failed_message", name=name, reason=reason)
+        self._move_push(kind, self.tx("move_failed_title"), message + then, "mdi:folder-alert-outline")
 
     # --- uninstall result and the "make space" buttons -------------------------------------
 

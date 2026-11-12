@@ -4,6 +4,9 @@
                                failed (with reason), no_space (with needed_gb, free_gb, drive),
                                in_client, game_running, open (aborted: games still to do)
     steam_engine_uninstalled   appid, name, success, reason, free_gb
+    steam_engine_moved         appid, name, success, reason (reason_code of move.ps1), warning
+                               (source_not_deleted), from, drive (like "F:"), new_library,
+                               source_free_gb, target_free_gb
     steam_engine_updates_found games (new since the last check), total
     steam_engine_purchased     games, auto_install
     steam_engine_game_started  appid, name
@@ -13,8 +16,8 @@ Every event also has "pc": the PC's name ("" for the PC without a name).
 
 Every game is {appid, name}. Here: the job end (only one that came from the PC just now, not one read
 again after a restart or an MQTT reconnect) and the games that start and end; the update check
-(steam_updates.py), the owned games (steam_owned.py) and the uninstall result (steam_notify.py) fire
-theirs with fire().
+(steam_updates.py), the owned games (steam_owned.py) and the uninstall and move results
+(steam_notify.py) fire theirs with fire(); a move result only when it came from the PC just now.
 """
 
 from __future__ import annotations
@@ -42,6 +45,7 @@ if TYPE_CHECKING:  # these import fire() from here
 
 EVENT_JOB_DONE = "steam_engine_job_done"
 EVENT_UNINSTALLED = "steam_engine_uninstalled"
+EVENT_MOVED = "steam_engine_moved"
 EVENT_UPDATES_FOUND = "steam_engine_updates_found"
 EVENT_PURCHASED = "steam_engine_purchased"
 EVENT_GAME_STARTED = "steam_engine_game_started"

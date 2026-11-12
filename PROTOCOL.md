@@ -1,6 +1,6 @@
 # MQTT protocol between the PC and Home Assistant
 
-The Windows side (Steam agent, `install.ps1`, `uninstall.ps1`, `report.ps1`) and the integration talk
+The Windows side (Steam agent, `install.ps1`, `uninstall.ps1`, `move.ps1`, `report.ps1`) and the integration talk
 over MQTT.
 
 Retained topics keep their last message, so Home Assistant has the state again after a restart.
@@ -19,15 +19,17 @@ Retained topics keep their last message, so Home Assistant has the state again a
 | `steam/depots` | yes | `report.ps1` | installed depots per game with their manifest IDs, `{"<appid>": {"<depot>": "<manifest id>"}}`; sent just before `steam/library`. The update check compares them with the public manifests, because an update of a single depot can keep the build ID. Not part of the library sensor (its attributes stay small) |
 | `steam/history` | yes | `report.ps1` | recent installs and updates |
 | `steam/uninstall` | no | `uninstall.ps1` | uninstall result |
+| `steam/move` | end states only, QoS 1 | `move.ps1` | progress and result of moving a game to another drive, see below |
 | `steam/launch_pending` | yes, QoS 1 | HA (set and clear), lock script (clear) | note that a game start from Home Assistant woke the PC, so the lock at logon is left out once, see below |
 
 ## Commands (`steam/agent/command`)
 
 | Command | Effect |
 |---|---|
-| `install:<appid>[@<letter>],<appid>[@<letter>]` | install or update these games with the Steam client (an app ID given twice counts once: its first part counts). `@<letter>` is the target drive of a first install, a lower-case letter like `install:440@e,570` (never a path): the game goes to the Steam library on that drive (several there: the same one `drives` names), never to another drive; a drive without a library gets a new one, `<letter>:\SteamLibrary` (see *New library* below); without `@<letter>` to Steam's default library. An installed game stays where it is and ignores the target. One job at a time: games the running job has, or a job that ended since the command came, are left out (so the same command sent again runs once); the others wait for a running install job, and up to 10 minutes for anything else (an uninstall). Nothing is sent on `steam/job` while they wait |
+| `install:<appid>[@<letter>],<appid>[@<letter>]` | install or update these games with the Steam client (an app ID given twice counts once: its first part counts). `@<letter>` is the target drive of a first install, a lower-case letter like `install:440@e,570` (never a path): the game goes to the Steam library on that drive (several there: the same one `drives` names), never to another drive; a drive without a library gets a new one, `<letter>:\SteamLibrary` (see *New library* below); without `@<letter>` to Steam's default library. An installed game stays where it is and ignores the target. One job at a time: games the running job has, or a job that ended since the command came, are left out (so the same command sent again runs once); the others wait for a running install job, and up to 10 minutes for anything else (an uninstall or a move; a longer move makes them fail with `job_running`). Nothing is sent on `steam/job` while they wait |
 | `library` | send the library again |
 | `uninstall:<appid>` | uninstall a game |
+| `move:<appid>@<letter>` | move an installed game to the Steam library on drive `<letter>` (a lower-case letter like `move:440@e`, never a path); a drive without a library gets a new one, `<letter>:\SteamLibrary`. See *Move* below |
 | `launch:<appid>` | start a game with `steam://rungameid/<appid>`; Steam starts first if it does not run |
 | `shutdown` | shut the PC down |
 | `restart` | restart the PC |
@@ -43,6 +45,7 @@ Retained topics keep their last message, so Home Assistant has the state again a
 | `steam_running` | `ON` / `OFF` |
 | `steam_downloading` | `ON` / `OFF` |
 | `downloading_appids` | list of app IDs |
+| `steam_moving` | `ON` / `OFF`: a move job (`move.ps1`) runs |
 | `game_running` | `ON` / `OFF` |
 | `game_appid` | app ID or 0 |
 | `free_gb` | most free space of all drives with a library |
@@ -54,6 +57,12 @@ Retained topics keep their last message, so Home Assistant has the state again a
 staging, committing), or while Steam wrote to `steamapps\downloading\<appid>` within the last 3
 minutes (15 minutes for a game whose update is only paused or queued). A paused or queued update
 alone does not count, so it does not block the shutdown for good.
+
+`steam_moving` is `ON` while `move.ps1` runs (it names itself in `jobs\move.lock`): the copy, the
+time the Steam client is closed and the deletion of the source. The binary sensor "Steam
+downloading" carries it as the attribute `moving` (`ON` / `OFF`). The integration follows a move by
+its messages on `steam/move` (see *Move*) and also counts it as running while `moving` is `ON` and
+the agent is online: after a restart of HA that is all it knows until the next `running` message.
 
 `drives` has one entry per drive letter: `{drive, free_gb, total_gb, library, default, bus, media}`.
 
@@ -213,15 +222,16 @@ space check use made-up free space in GB instead of the real one, to test what f
 
 Other lines are ignored; a drive without a value (and no plain number) uses its real free space. The
 log line of the space check ends in `(TEST VALUE from space_test_free_gb.txt)` when a value applied.
-Only the install job reads it: `free_gb` and `drives` in `steam/agent/state` stay real. Delete the
-file after the test.
+The install job and the move job (`move.ps1`, for the target drive) read it: `free_gb` and `drives`
+in `steam/agent/state` stay real. Delete the file after the test.
 
 ## Library (`steam/library`)
 
 | Field | Content |
 |---|---|
 | `count` | number of installed games |
-| `games[].appid`, `name`, `buildid`, `size_mb` | per game |
+| `games[].appid`, `name`, `buildid`, `size_mb` | per game (`size_mb`: `SizeOnDisk` of the appmanifest) |
+| `games[].workshop_mb` | size of the game's workshop content (`SizeOnDisk` of `steamapps\workshop\appworkshop_<appid>.acf`), 0 without it; missing from older PCs |
 | `games[].last_played` | `YYYY-MM-DD`, or an empty string when never played |
 | `games[].drive` | drive letter of the game's library in upper case with colon (`F:`), `null` when unknown (a library path without a drive letter); missing from older PCs |
 | `games[].unavailable` | `true` for a game on a library whose drive is not there (USB disk unplugged), listed with its last known data; the integration leaves it out of update checks and deletion suggestions |
@@ -244,11 +254,167 @@ file after the test.
 |---|---|
 | `appid`, `name` | the game |
 | `result` | `ok`, `error` |
-| `reason` | a code (`invalid_appid`, `job_running` (an install job runs, or another uninstall still runs after 3 minutes), `not_installed`, `drive_unavailable` (the game's library is on a drive that is not there), `library_unreadable` (libraryfolders.vdf could not be read), `steam_busy` (Steam works on the game right now; a paused or queued update does not count), `unexpected_folder`, `game_running`, `steam_did_not_exit`, `delete_failed`, `unexpected_error`), shown translated in HA |
+| `reason` | a code (`invalid_appid`, `job_running` (an install job runs, or another uninstall or a move still runs after 3 minutes), `not_installed`, `drive_unavailable` (the game's library is on a drive that is not there), `library_unreadable` (libraryfolders.vdf could not be read), `steam_busy` (Steam works on the game right now; a paused or queued update does not count), `unexpected_folder`, `game_running`, `steam_did_not_exit`, `delete_failed`, `unexpected_error`), shown translated in HA |
 | `free_gb` | free space on the drive afterwards |
 
 After a successful uninstall the agent notices the removed manifest in its next round (20 s) and runs
 `report.ps1`, so the library is up to date without waiting for the regular report.
+
+## Move (`steam/move`)
+
+`move:<appid>@<letter>` starts `jobs\move.ps1`, which moves an installed game to the Steam library on
+another drive (several libraries there: the one `drives` names; a drive without one gets
+`<letter>:\SteamLibrary` as in *New library* above). The source's files stay untouched until Steam has
+taken the game at the target:
+
+1. Checks: the game is installed (`appmanifest_<appid>.acf` in a library whose drive is there),
+   `StateFlags` is 4, or 6 (an update Steam put off: it stays put off in the target), and
+   `steamapps\downloading\<appid>` holds no files (else `steam_busy`), no game runs (Steam cannot be
+   closed then), the target is another drive, ready, and its library has neither the game folder nor
+   the manifest, the workshop content or `appworkshop_<appid>.acf` of the game; no folder on the way
+   to the staging folder is a junction or symbolic link (`unexpected_folder`). Staging folders other
+   moves left behind (`.se-move-<appid>` in `steamapps\common` and `steamapps\workshop\content` of
+   every library, `.se-move-<appid>` and `.se-move-<appid>-workshop` on the root of the drives) are
+   deleted. Space, the same as Home Assistant works it out from `steam/library`:
+   `size_mb + workshop_mb` plus the reserve of an install, max(5 GB, 10 % of `size_mb`). On the PC:
+   `SizeOnDisk` of the appmanifest (the files when it has none) plus `SizeOnDisk` of
+   `appworkshop_<appid>.acf` (the workshop folder when there is no such file) plus the reserve, less
+   what this move's staging folder holds already from an interrupted try. The test switch
+   `space_test_free_gb.txt` applies to the target drive.
+2. Copy while Steam runs: robocopy mirrors `steamapps\common\<installdir>` into the staging folder
+   `steamapps\common\.se-move-<appid>` of the target library (workshop content
+   `steamapps\workshop\content\<appid>` into `steamapps\workshop\content\.se-move-<appid>`); on a
+   drive without a library into `<letter>:\.se-move-<appid>` (and `...-workshop`), because the new
+   library folder must be empty when it is added. Links (junctions, symbolic links) are not copied;
+   a game folder with links is not moved. When the game starts or Steam starts working on it
+   meanwhile, the copy stops (`game_running`, `steam_busy`; a manifest Steam is rewriting counts
+   only when it cannot be read 3 times in a row) and the staging folder is deleted. This move's own
+   staging folder from an interrupted try is mirrored again, not counted as the game.
+3. The Steam client is closed (not while a game runs), the rest is copied (only what changed),
+   file count and bytes of source and copy are compared. A drive without a library gets it now.
+   Right before that and before the switch the client must still be closed and no game run (else
+   `steam_busy` or `game_running`, nothing is switched). The switch: the journal
+   `jobs\move_pending.json` is written (see below), the staging folder is renamed to `<installdir>`,
+   the manifest (and `appworkshop_<appid>.acf`) is written to the target `steamapps` and then removed
+   from the source. The source's files are still all there.
+4. The client is started (also when it did not run before the move: the check needs it). Within
+   180 s `content_log.txt` must show `Loaded <n> apps from install folder "<target library>\steamapps\..."`
+   (Steam may update itself first), then within 90 s the target manifest `StateFlags` 4 or 6 (for
+   5 s). Steam moves the game to the target library in `libraryfolders.vdf` by itself; nothing is
+   downloaded or validated.
+5. Only then the source folder, its workshop content and its `steamapps\shadercache\<appid>` are
+   deleted. An entry that cannot be deleted (a locked file) is passed over and tried once more; when
+   something is left the move still counts: `ok` with `warning: "source_not_deleted"`, and the rest
+   is deleted at the next start of the agent or a move.
+
+A failure before step 5 takes everything back (the client closed again when it runs): the source
+manifest is written back as it was, the copy and the staging folders are deleted, a new library
+Steam did not load (or after which it lost libraries) is taken back as for an install. The source's
+files are never changed before step 5; only its manifest is gone from the switch on and written back
+when the move is taken back. If the client does not exit for that: when Steam shows the game
+installed in the target by then, the move counts (`ok`, the source is deleted); else nothing is
+taken back (`rollback_failed`, `reason` says where the game is) and the journal finishes it later.
+The client is always started again when the job closed it.
+
+**Journal.** From the switch on until the move is finished or taken back, `jobs\move_pending.json`
+holds what the move did (app ID, install folder, both libraries, the manifests as they were). A move
+cut off there (PC off, job killed) or not taken back is dealt with by the next `move.ps1`, and by
+`move.ps1 -Recover`, which the agent starts at its own start when the file is there: when the target
+has the manifest and the game folder and the source no manifest, the game counts as moved and the
+rest of the source is deleted (end state `ok`); else the move is taken back as above (end state
+`error` with `interrupted`; the Steam client is closed for that when it could see the game in the
+target, not while a game runs). The end state carries the `started` of the cut-off move. A journal
+that cannot be dealt with yet (a drive missing, a game running) stays, and new moves are answered
+with `job_running` until it is done.
+
+One Steam job at a time: the job lock is shared with install and uninstall (an install job running
+gives `job_running` at once, another uninstall or move is waited for up to 3 minutes). The log is
+`jobs\move.log`, robocopy's own log `jobs\move_robocopy.log` (overwritten by every copy). After a
+successful move the agent sees the manifest gone from the source library and sends the library
+(20 s), where `games[].drive` then names the target drive.
+
+Every message is JSON with these fields:
+
+| Field | Content |
+|---|---|
+| `state` | `running`, then one end state: `ok` or `error` |
+| `started` | when the job started (ISO 8601 in UTC with `+00:00`); the same in all messages of one job, so an end state read again later (retained) is not taken for a newer move. A move finished or taken back by `-Recover` sends its end with the `started` of the interrupted run |
+| `appid`, `name` | the game (`name` is `null` before its manifest was read) |
+| `from` | the drive the game is on, like `"F:"` (`null` when not known) |
+| `drive` | the target drive, like `"E:"` |
+| `updated` | time of the message, ISO 8601 in UTC with `+00:00` |
+
+`running` (not retained, about every 5 s while the job runs, also while Steam is closed or starting;
+only while the Steam client exits there can be a gap of up to 2.5 minutes):
+
+| Field | Content |
+|---|---|
+| `phase` | `copy` (Steam runs), `sync` (Steam closed, copying what changed and comparing), `switch` (Steam closed, the game takes its place), `verify` (Steam starting), `cleanup` (deleting the source), `rollback` (taking the move back after a failure; the `error` end state follows) |
+| `percent` | copied part of the game and its workshop content, 0-99 while copying, 100 from `switch` on |
+| `copied_gb`, `total_gb` | copied and total size |
+
+`ok` (retained):
+
+| Field | Content |
+|---|---|
+| `library` | the target library |
+| `new_library` | `true` when the move added that library |
+| `source_free_gb`, `target_free_gb` | free space on both drives afterwards |
+| `warning` | `null`, or `source_not_deleted` (the old folder is partly left, `reason` names it) |
+| `reason` | `null`, or the English text of the warning |
+
+`error` (retained):
+
+| Field | Content |
+|---|---|
+| `reason_code` | see below |
+| `reason` | English text (with what was taken back, or what could not be) |
+| `needed_gb`, `target_free_gb` | only with `no_space`: the space needed (with the reserve) and free on the target |
+
+| `reason_code` | Meaning |
+|---|---|
+| `invalid_request` | the app ID or the drive letter is not valid (a hand start) |
+| `job_running` | an install job runs, another uninstall or move still runs after 3 minutes, or an interrupted move (journal) cannot be finished yet |
+| `library_unreadable` | `libraryfolders.vdf` cannot be read |
+| `not_installed` | the game is not installed (no manifest, or its folder is missing) |
+| `drive_unavailable` | the drive of the game's library, or the target drive, is not there |
+| `unexpected_folder` | the manifest's `installdir` is not a plain folder name, a folder on the way to the staging folder is a junction or symbolic link, or an old staging folder cannot be removed |
+| `steam_busy` | Steam works on the game: `StateFlags` not 4 or 6 (downloading, an update queued or paused, validating), files in `steamapps\downloading\<appid>`, also when that starts during the copy; or the Steam client was started while it had to stay closed |
+| `game_running` | a game runs (Steam cannot be closed), or a game was started during the copy or while the client was closed |
+| `same_drive` | the game is on the target drive already |
+| `drive_not_suitable` | the target drive cannot take a new library (not a fixed NTFS drive, `<letter>:\SteamLibrary` not empty or an old library, a library Steam lists there whose folder is gone) |
+| `library_not_created` | the new library could not be added, or Steam did not load it; `libraryfolders.vdf` was put back |
+| `library_config_lost` | after the start Steam no longer listed a library from before; `libraryfolders.vdf` was put back |
+| `no_space` | not enough space on the target drive (with `needed_gb`, `target_free_gb`) |
+| `target_exists` | the target library has the game's folder, manifest or workshop content already |
+| `copy_failed` | robocopy failed (exit code 8 or more), the copy differs from the source, the game folder has links or cannot be read, or the game could not be put in place |
+| `steam_did_not_exit` | the Steam client did not exit within 150 s |
+| `not_accepted` | Steam did not load the target library within 180 s, or did not show the game installed there (StateFlags 4 or 6) within 90 s after that |
+| `rollback_failed` | the move failed after the switch and could not be taken back (the Steam client did not exit): the game is in the target, its old folder in the source too; `reason` names the first failure. The journal finishes or takes it back later |
+| `interrupted` | a move cut off after its switch was taken back at the next start (see *Journal*) |
+| `unexpected_error` | anything else |
+
+A move interrupted by force (PC off) before the switch sends no end state: the staging folder stays
+(the next move of the game mirrors it again, other moves delete it), the source is untouched. From
+the switch on the journal finishes or takes it back.
+
+**In Home Assistant** (`steam_move.py`, `steam_jobs.async_move`): a move counts as running from the
+command until its first message (5 minutes at most), while `running` messages come and while the
+agent reports `steam_moving`; one without a `running` message for 5 minutes counts as ended (`running`
+comes also while folders are compared or deleted) and its progress push is cleared. Meanwhile Steam
+counts as busy (no shutdown), installs wait in the queue and games are not started (`launch` answers
+`moving`). Only an end delivered live (retain flag off) is told: the push (start and progress as kind
+"progress", the end as kind "result", tag `steam_engine_move`) and the event `steam_engine_moved`; a
+retained end read again after a restart of HA or a reconnect is only the last result, except for the
+end of the move whose progress was pushed (it came while the connection was down) and one answering
+the move just sent. An end is handled once by `started`, `state`, `reason_code` and `updated`, so the
+later end of a move finished by `-Recover` (after `rollback_failed`) is told too. The download progress sensor carries the running move (`move`) and the last end
+(`move_result`) for the card. Before sending, the action `steam_engine.move` answers without a command
+what HA knows already: `invalid_appid`, `invalid_drive`, `not_installed`, `drive_unavailable` (the
+game's drive or a target drive the PC does not report), `same_drive`, `job_running` (an install job
+or a move runs, an install is being handed over, or the queue is about to move on), `game_running`,
+`already_sent` (the same game within 2 minutes, until the PC answered), `agent_offline`,
+`publish_failed`.
 
 ## Game start without the lock (`steam/launch_pending`)
 

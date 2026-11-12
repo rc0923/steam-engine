@@ -274,6 +274,15 @@ what is free. It is a problem push, so it comes also when result pushes are not 
   itself (a first install to the drive it was meant for, an update as it was). If the uninstall
   fails or the space is still short, a short push says so. If no single game frees enough, the push
   says so instead.
+- **Move a game**, when one of those games also fits on another drive (its size and workshop
+  content plus the reserve of an install, as the PC counts it for a move): a push with up to two
+  such games follows (in the same order), tapping one shows up to two drives it fits on (drives
+  with a Steam library first, an SSD before others; *E: HDD*, *G: SSD USB*), tapping a drive moves
+  the game there at once (no question: a move deletes nothing before the game runs from its new
+  place). Its result push says what follows: once the move went well and the drive has enough space,
+  the game that did not fit goes out again by itself ("Cyberpunk 2077 is being installed now."); if
+  the move fails, the push says so ("So Cyberpunk 2077 is not installed.") and comes also when result
+  pushes are not chosen; if the space is still short, a short push says so.
 - **Other drive**, only for a game that is not installed yet, when it fits on another drive of the
   PC (its install size known, by the rule of the PC's space check; drives without a Steam library
   count, the install creates one): a push with up to two such drives follows ("E: HDD", "G: SSD
@@ -283,11 +292,30 @@ what is free. It is a problem push, so it comes also when result pushes are not 
 The pushes that follow have a **Back** button that brings the first push again; *Cancel* of the
 question does the same.
 
+At most three buttons (Android shows no more): *Free up space*, *Move a game*, *Other drive*.
 What these buttons start goes out at once, as asked for by hand, also outside the active hours.
 They are kept in memory only: a button whose game is no longer known (installed or sent again
-meanwhile, or Home Assistant was restarted) only says so, and *Yes, delete* then deletes nothing.
+meanwhile, or Home Assistant was restarted) only says so, *Yes, delete* then deletes nothing and a
+drive of *Move a game* moves nothing.
 An automatic update without space is not tried again by itself for the same update (it is
 listed in the update push like any other) until room is made through the push.
+
+**Moving a game to another drive** (the card's *Move* in a game's sheet, the push above, or the
+action `steam_engine.move`): the PC copies the game folder (and its workshop content) to the Steam
+library on the other drive while Steam runs, closes the Steam client for a moment to copy what
+changed and to compare, puts the game's manifest in the new library and starts Steam again; Steam
+then lists the game there by itself, nothing is downloaded or validated. Only then is the old folder
+deleted; a failure before takes everything back, the old folder is never touched until the game runs
+from its new place. A drive without a Steam library gets one (`<drive>:\SteamLibrary`). It needs
+the space of the game plus the reserve of an install on the target drive. Not while a game runs
+(Steam cannot be closed then), Steam works on the game (download, queued or paused update) or
+another Steam job runs; meanwhile Steam counts as busy (no shut down), installs wait in the queue
+and games are not started. Pushes: the start and the progress (kind *progress*), the result (kind
+*result*); the event `steam_engine_moved`. How it works on the PC: [PROTOCOL.md](PROTOCOL.md),
+*Move*.
+
+Games with their own launcher or anti-cheat (e.g. the EA app for Battlefield) may have to be told
+the new place in that launcher (or repair the game there) after a move; this is not tested.
 
 **Overflow drive** (*Steam* section of the settings, *None* by default, set per PC): a drive the PC
 reports (with its kind, free space and *new library* for a drive without a Steam library; the drive
@@ -439,7 +467,7 @@ that already exist keep theirs):
 | `sensor.steam_pc_history` | Update history |
 | `sensor.steam_pc_library_free` | Most free space of all libraries (attribute `drives`: each drive with its free space, its Steam library or none, which one new games go to, how the disk is attached (`bus`, e.g. `usb`) and whether it is an SSD or an HDD (`media`), see [PROTOCOL.md](PROTOCOL.md)); keeps the last known value while the PC is off |
 | `binary_sensor.steam_pc_steam_running` | Steam client running |
-| `binary_sensor.steam_pc_steam_downloading` | Steam downloading (attribute `appids`) |
+| `binary_sensor.steam_pc_steam_downloading` | Steam downloading (attribute `appids`; attribute `moving`: a move job runs) |
 | `binary_sensor.steam_pc_game_running` | A game runs (attribute `appid`) |
 | `sensor.steam_pc_last_input` | Last keyboard or mouse input at the PC |
 | `sensor.steam_pc_network` | Network throughput |
@@ -491,8 +519,8 @@ danger). From top to bottom:
     *Update* button, a mark for games with automatic updates, *Install all* and *Sync now*.
   - **Installed**: all installed games sorted by name, with size and drive (*31 GB on F:*), last played, a switch for
     automatic updates, *Start* and *Uninstall*. Tags show the state: running, downloading in the
-    job, waiting for the active hours, queued, update available. The running game has no *Start* and *Uninstall*; a game on
-    a drive that is not there is greyed out without buttons.
+    job, being moved, waiting for the active hours, queued, update available. The running game has no *Start* and *Uninstall*; a game on
+    a drive that is not there is greyed out without buttons. *Move* is in the library style's sheet.
   - **History** (`history`): the last 10 installs, updates and uninstalls the PC recorded, newest
     first, each with what happened (a coloured tag), date and time, the build change of an update and
     whether Steam Engine or the Steam client did it.
@@ -526,13 +554,15 @@ With `style: library` (the default) the card looks like a game library:
   *Space* are simple lists as in the tiles style.
 - A tap on a game opens its **sheet** from the bottom (a centred dialog on a wide screen): the
   header image, the state, size and drive (*31 GB on F:*), last played and the size of a pending update, and every action
-  the game has right now: *Start*, *Update*, the switch for automatic updates and *Uninstall*, or
-  *Install* for an owned game. For an owned game that is not installed the install size (what a
+  the game has right now: *Start*, *Update*, the switch for automatic updates, *Move* and
+  *Uninstall*, or *Install* for an owned game. *Move* shows where *Uninstall* does, when the PC
+  reports another drive and no Steam job or move runs; while a game is being moved no game is
+  started, and the game being moved has only its switch. For an owned game that is not installed the install size (what a
   first install without DLC writes to disk, see [Entities](#entities), `steam_engine/game_size`)
   stands right of its name: asked once when the sheet opens, `…` while it comes, nothing when it is
   unknown (asked again when the game is opened after 10 minutes). The sheet keeps the game that was tapped, checks again against the
   current state when you tap an action, and closes with *Close*, Escape, a tap beside it or when you
-  leave the page. *Uninstall* and *Install* ask first, as in the tiles style; *Start* and *Update*
+  leave the page. *Uninstall*, *Install* and *Move* ask first, as in the tiles style; *Start* and *Update*
   close the sheet so the card's message about the action is visible.
 
 The images come straight from Steam's CDN
@@ -597,7 +627,7 @@ actions_when_pc_off: false
 ### Actions
 
 Every game button carries the app ID of the game in its row and calls the integration's action
-(`steam_engine.install`, `uninstall`, `launch`, `set_auto_update`, `refresh`) for exactly that
+(`steam_engine.install`, `uninstall`, `move`, `launch`, `set_auto_update`, `refresh`) for exactly that
 game, so a list that changes in between (e.g. right after another uninstall) cannot hit the game
 next to it. A button stays locked until the action answers. In the library style the buttons are in
 the game's sheet, which keeps the app ID of the game tapped in the same way.
@@ -618,10 +648,18 @@ the game's sheet, which keeps the app ID of the game tapped in the same way.
   installing stays possible, the PC makes the final check. The drive picked is always sent with
   the install, also the default. *Update*, *Install all*, *Start* and the auto-update switch do
   not ask.
+- **Move** (library style, in the sheet of an installed game) asks in a dialog like the install
+  dialog: the game's size with its workshop content, then the other drives of the PC (not the one
+  it is on), each with its kind, free space, a *USB* badge, *new Steam library* for a drive without
+  one, and whether the game fits (size plus workshop content plus the reserve of an install, as the
+  PC counts it). The first drive it fits on is picked (libraries first, an SSD before an HDD),
+  otherwise the first one, with a warning when it probably does not fit. While the move runs the
+  card shows it like a job (*Moving Cyberpunk 2077*, the drives, the step and the percent of the
+  copy, a chip *Moving 42 %*), and its end as a message ("moved to E:", or why not).
 - The card says what happened, with the game's name: started or queued, rejected with the reason
   (e.g. a game is running, the agent cannot be reached, already in the job or the queue), and done
   (uninstalled once the game has left the library; installed or updated once the job has ended for
-  that game). These messages last only while the page stays open; failures the PC reports later
+  that game; moved, or why not, once the move has ended). These messages last only while the page stays open; failures the PC reports later
   still come as a push.
 - **Active hours** hold back only what Steam Engine starts by itself (automatic updates, new
   purchases, the retry). A game that waits for them is marked *waiting* and leaves the queue line;
@@ -799,6 +837,7 @@ views:
 |---|---|
 | `steam_engine.install` | Install or update games (`appid`, several allowed); queued if a job runs, a game the job or the queue has already is not added again. Optional `drive`: the letter of the drive for a first install, with a Steam library or without (the install creates one there; without or empty: Steam's default library); a queued game takes a new drive until the PC has started its job, an installed game stays where it is |
 | `steam_engine.uninstall` | Uninstall a game (`appid`, one) |
+| `steam_engine.move` | Move an installed game to another drive (`appid`, one; `drive`, a letter like `E`): to its Steam library, or a new one on a drive without one. Not while a game runs or another Steam job or move runs (the answer says why); see *Moving a game to another drive* under [Settings](#settings) |
 | `steam_engine.check_updates` | Check for updates now |
 | `steam_engine.check_owned` | Check for new purchases now |
 | `steam_engine.refresh` | Sync now: ask the PC for its game library (when the agent is online, up to 1 min), then check for updates and new purchases (the card's *Sync now*) |
@@ -821,6 +860,7 @@ pushes are set up or not. Every game is `{appid, name}`, and every event has `pc
 |---|---|
 | `steam_engine_job_done` | `result` (`done`, `done_with_errors`, `aborted`), `installed`, `updated`, `failed` (each with `reason`), `no_space` (each with `needed_gb`, `free_gb`, `drive`), `in_client` (left to the Steam client), `game_running` (skipped, the game ran), `open` (aborted: the games still to do; the job goes on by itself) |
 | `steam_engine_uninstalled` | `appid`, `name`, `success`, `reason` (on failure), `free_gb` |
+| `steam_engine_moved` | `appid`, `name`, `success`, `reason` (on failure, the `reason_code` of [PROTOCOL.md](PROTOCOL.md)), `warning` (`source_not_deleted`: the old folder is partly left), `from`, `drive` (like `F:`), `new_library`, `source_free_gb`, `target_free_gb` |
 | `steam_engine_updates_found` | `games` (updates new since the last check), `total` (all open updates) |
 | `steam_engine_purchased` | `games` (new purchases, not installed), `auto_install` |
 | `steam_engine_game_started` | `appid`, `name` |
@@ -886,7 +926,7 @@ Everything lives in `%LOCALAPPDATA%\SteamEngine`:
 | `settings.psd1` | MQTT address and port, the PC's name (all keys: `pc/setup/settings.example.psd1`) |
 | `mqtt_credentials.txt` | MQTT user and password, the password encrypted for your Windows user (DPAPI); use an MQTT user just for this |
 | `agent\` | `steam-agent.ps1`, `plugins.psd1`, `announced_plugins.txt` (plugin entities announced to Home Assistant), `steam-agent.log`, `lock-at-logon.ps1` and `lock-at-logon.log` (task "Steam Engine Lock", only with `-LockAtLogon on`), `task_backup\` (definitions of replaced or removed scheduled tasks, the newest three per task) |
-| `jobs\` | `install.ps1`, `uninstall.ps1`, `install.log`, `uninstall.log`, `install.lock` (names the running install job; left behind by an interrupted one), `install_last.txt` (the games of the last job, so a command sent again does not run them twice), `install_final.json` (an end state of a job that could not be sent yet), `pending_manifest_cleanup.txt` (manifests of failed first installs, removed by the next job) |
+| `jobs\` | `install.ps1`, `uninstall.ps1`, `move.ps1`, `install.log`, `uninstall.log`, `move.log` and `move_robocopy.log`, `move.lock` (names the running move), `move_pending.json` (a move between its switch and its end, finished or taken back by the next start), `install.lock` (names the running install job; left behind by an interrupted one), `install_last.txt` (the games of the last job, so a command sent again does not run them twice), `install_final.json` (an end state of a job that could not be sent yet), `pending_manifest_cleanup.txt` (manifests of failed first installs, removed by the next job) |
 | `library\` | `report.ps1`, `history.jsonl` (update history), `history_state.json`, `library_cache.json` (last known data of games on a drive that is not there), `report.log` |
 
 The logs are the first place to look when something does not work. They are UTF-8 and move to

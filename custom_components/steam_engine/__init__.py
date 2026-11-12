@@ -3,8 +3,8 @@
 The integration talks to a small agent on the PC over MQTT (see PROTOCOL.md). Its parts:
 presence.py (whether the PC is on), pc_power.py (wake, auto off, idle prompt, reminder, the PC
 switch), steam_progress.py (download state, Steam busy), plugin_busy.py (plugins that keep the PC
-busy), steam_updates.py (update check), steam_jobs.py (install, uninstall and launch jobs with a
-queue, automatic updates), active_hours.py (the time of day for automatic work), steam_owned.py
+busy), steam_updates.py (update check), steam_jobs.py (install, uninstall, move and launch jobs with a
+queue, automatic updates), steam_move.py (what a move to another drive reports), active_hours.py (the time of day for automatic work), steam_owned.py
 (owned games and new purchases), steam_images.py (the games' image URLs from the Steam store),
 steam_notify.py (pushes), steam_events.py (events for automations), game_choice.py with select.py, button.py
 and switch.py (pick a game to install, uninstall, start or update automatically) and issues.py
@@ -58,6 +58,7 @@ from .plugin_busy import PluginBusy
 from .presence import PcPresence
 from .steam_images import SteamImages, async_remove_store as async_remove_images
 from .steam_jobs import SteamJobs, parse_appids
+from .steam_move import SteamMove
 from .steam_events import SteamEvents
 from .steam_notify import SteamNotify
 from .steam_owned import SteamOwned
@@ -77,6 +78,7 @@ SERVICE_CHECK_UPDATES = "check_updates"
 SERVICE_CHECK_OWNED = "check_owned"
 SERVICE_INSTALL = "install"
 SERVICE_UNINSTALL = "uninstall"
+SERVICE_MOVE = "move"
 SERVICE_SET_AUTO_UPDATE = "set_auto_update"
 SERVICE_LAUNCH = "launch"
 SERVICE_REFRESH = "refresh"
@@ -106,6 +108,16 @@ INSTALL_SCHEMA = vol.Schema(
 )
 ONE_APPID = vol.All(cv.string, vol.Match(r"^\s*\d+\s*$", msg="appid must be one app ID"))
 ONE_APPID_SCHEMA = vol.Schema({**PC_FIELD, vol.Required("appid"): ONE_APPID})
+# move: one game and the drive to move it to (a letter, with or without the colon), sent in lower case
+MOVE_SCHEMA = vol.Schema(
+    {
+        **PC_FIELD,
+        vol.Required("appid"): ONE_APPID,
+        vol.Required("drive"): vol.All(
+            cv.string, str.strip, vol.Match(r"^[A-Za-z]:?$", msg="drive must be a drive letter"), lambda v: v[:1].lower()
+        ),
+    }
+)
 AUTO_UPDATE_SCHEMA = vol.Schema({**PC_FIELD, vol.Required("appid"): ONE_APPID, vol.Optional("enabled"): cv.boolean})
 PC_SHUTDOWN_SCHEMA = vol.Schema(
     {
@@ -128,6 +140,7 @@ class SteamEngineData:
     device: DeviceInfo
     choice: GameChoice
     images: SteamImages
+    move: SteamMove
     names: PcNames = UNNAMED
 
 
@@ -170,7 +183,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: SteamEngineConfigEntry) 
     power = PcPower(hass, options, agent, own, presence, progress, plugin_busy, names)
     updates = SteamUpdates(hass, entry, options, agent, progress, names)
     hours = ActiveHours(hass, options)
-    jobs = SteamJobs(hass, entry, options, power, progress, updates, agent, hours, names)
+    move = SteamMove(hass, entry, progress, names)
+    jobs = SteamJobs(hass, entry, options, power, progress, updates, agent, hours, move, names)
     await jobs.async_load()
     owned = SteamOwned(hass, entry, options, agent, own, jobs, names)
     images = SteamImages(hass, entry, agent, updates, owned, names)
@@ -190,13 +204,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: SteamEngineConfigEntry) 
         steam_engine_device(hass, entry, names),
         choice,
         images,
+        move,
         names,
     )
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
     # In this order: each part reads the ones before it
     parts: tuple[Part, ...] = (
-        presence, progress, plugin_busy, power, updates, hours, jobs, owned, images, notify, events, issues
+        presence, progress, plugin_busy, power, updates, hours, move, jobs, owned, images, notify, events, issues
     )
 
     # Start only when HA is running, so the watched entities have their states.
@@ -318,11 +333,18 @@ async def _uninstall(hass: HomeAssistant, entry: SteamEngineConfigEntry, call: S
     return await _respond_or_start(hass, entry, call, target, SERVICE_UNINSTALL)
 
 
+async def _move(hass: HomeAssistant, entry: SteamEngineConfigEntry, call: ServiceCall) -> ServiceResponse:
+    target = entry.runtime_data.jobs.async_move(call.data["appid"], call.data["drive"])
+    return await _respond_or_start(hass, entry, call, target, SERVICE_MOVE)
+
+
 async def _launch(hass: HomeAssistant, entry: SteamEngineConfigEntry, call: ServiceCall) -> ServiceResponse:
     jobs = entry.runtime_data.jobs
     if not call.return_response and jobs.game_running():
         # Said here: the answer of a job running on its own would be lost
         raise ServiceValidationError(translation_domain=DOMAIN, translation_key="game_running")
+    if not call.return_response and jobs.move.active:
+        raise ServiceValidationError(translation_domain=DOMAIN, translation_key="moving")
     return await _respond_or_start(hass, entry, call, jobs.async_launch(call.data["appid"]), SERVICE_LAUNCH)
 
 
@@ -341,6 +363,7 @@ SERVICES: tuple[tuple[str, ServiceHandler, vol.Schema], ...] = (
     (SERVICE_REFRESH, _refresh, NO_FIELDS_SCHEMA),
     (SERVICE_INSTALL, _install, INSTALL_SCHEMA),
     (SERVICE_UNINSTALL, _uninstall, ONE_APPID_SCHEMA),
+    (SERVICE_MOVE, _move, MOVE_SCHEMA),
     (SERVICE_LAUNCH, _launch, ONE_APPID_SCHEMA),
     (SERVICE_SET_AUTO_UPDATE, _set_auto_update, AUTO_UPDATE_SCHEMA),
 )

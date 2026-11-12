@@ -74,8 +74,8 @@ class SteamProgress(Part):
     """Knows whether Steam really works (and not only hangs) and how far it is.
 
     busy: the PC is on and our job runs with progress in the last 6 h (job_running), a job is being
-    handed to the agent or the queue is about to move on (handover), or the Steam client downloads
-    by itself.
+    handed to the agent or the queue is about to move on (handover), the Steam client downloads
+    by itself, or a game is being moved to another drive (moving, steam_move.py).
     """
 
     def __init__(self, hass: HomeAssistant, agent: AgentEntities, presence: PcPresence) -> None:
@@ -89,6 +89,7 @@ class SteamProgress(Part):
         self.job_running = False
         self.percent = 0
         self._handovers = 0
+        self._moving = False
         self._job_listeners: list[JobListener] = []
         self._rewritten = False  # the job state shown came from unavailable (HA's MQTT cache)
         self._hold_until: datetime | None = None
@@ -127,6 +128,12 @@ class SteamProgress(Part):
         """steam_jobs.py hands a job to the agent or moves the queue on: busy until the job reports
         (no shutdown meanwhile)."""
         self._handovers = max(0, self._handovers + (1 if active else -1))
+        self._evaluate()
+
+    @callback
+    def set_moving(self, active: bool) -> None:
+        """steam_move.py: a move job runs on the PC (or was just sent): busy, no shutdown."""
+        self._moving = active
         self._evaluate()
 
     @callback
@@ -227,7 +234,7 @@ class SteamProgress(Part):
         self._set_timer(until if until is not None and until > now else None)
         job_running = pc_on and until is not None and now < until
         busy = pc_on and (
-            job_running or self._handovers > 0 or (downloading is not None and downloading.state == "on")
+            job_running or self._handovers > 0 or self._moving or (downloading is not None and downloading.state == "on")
         )
         if busy != self.busy:
             self.busy_since = now

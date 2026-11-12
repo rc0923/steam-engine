@@ -31,7 +31,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "reminder_message": "Auto off for the PC has been switched off for more than {hours} hours. "
         "Download done? Then it can be switched on again.",
         "reminder_button": "Switch on again",
-        "lock_steam": "Steam is downloading or installing",
+        "lock_steam": "Steam is downloading, installing or moving a game",
         "lock_plugin": "Busy: {names}",
         "lock_title": "PC stays on",
         "lock_message": "{reason} – the PC was not shut down. To force it, use the PC's shut down button.",
@@ -94,6 +94,20 @@ TEXTS: dict[str, dict[str, str]] = {
         "other_message": "{name} needs {needed} GB with reserve and fits on: {drives}. Tap a drive to install "
         "it there.",
         "other_none": "{name} fits on no other drive right now.",
+        "button_move": "Move a game",
+        "move_suggest": "Moving one of these games to another drive frees enough as well: {names}.",
+        "move_games_title": "Steam: move a game off {drive}",
+        "move_games_message": "Moving one of these games to another drive frees enough on {drive} for {name}: "
+        "{items}. Tap a game to choose the drive.",
+        "move_games_none": "No game on {drive} can be moved to another drive right now.",
+        "move_to_title": "Steam: move {game}",
+        "move_to_message": "{game} needs {needed} GB with reserve and fits on: {drives}. Tap a drive to move it "
+        "there (nothing is deleted).",
+        "move_to_none": "{game} fits on no other drive right now.",
+        "move_room_failed_install": "{name} is not installed: moving {game} failed ({reason}).",
+        "move_room_failed_update": "{name} is not updated: moving {game} failed ({reason}).",
+        "move_then_not_install": " So {name} is not installed.",
+        "move_then_not_update": " So {name} is not updated.",
         "uninstall_then_install": " Then {name} will be installed on {drive}.",
         "uninstall_then_update": " Then {name} will be updated.",
         "uninstalled_then_install": " {name} is being installed now.",
@@ -172,6 +186,39 @@ TEXTS: dict[str, dict[str, str]] = {
         "reason_steam_not_running": "the Steam client is not running",
         "reason_no_progress": "no progress any more",
         "reason_job_failed": "the job stopped unexpectedly",
+        # move (move.ps1's reason_code, PROTOCOL.md, and steam_jobs.async_move); the others as above
+        "reason_invalid_request": "invalid app ID or drive",
+        "reason_invalid_drive": "invalid drive",
+        "reason_same_drive": "the game is on that drive already",
+        "reason_target_exists": "the target drive has files of the game already",
+        "reason_copy_failed": "copying failed",
+        "reason_not_accepted": "Steam did not take the game on the new drive",
+        "reason_rollback_failed": "the move could not be taken back",
+        "reason_interrupted": "the move was interrupted and taken back",
+        "reason_already_sent": "sent just now",
+        "reason_moving": "a game is being moved",
+        "move_reason_drive_unavailable": "the drive of the game or the target drive is not available",
+        "move_reason_job_running": "another Steam job is running",
+        "move_started_title": "Steam: moving {name}",
+        "move_started_message": "From {source} to {target}{size}. Steam closes for a moment near the end.",
+        "move_size": " ({size} GB)",
+        "move_progress": "{phase} – {pct} %",
+        "move_phase_copy": "Copying",
+        "move_phase_sync": "Steam closed, copying the rest",
+        "move_phase_switch": "Steam closed, switching over",
+        "move_phase_verify": "Steam is starting with the new drive",
+        "move_phase_cleanup": "Deleting the old folder",
+        "move_phase_rollback": "Taking the move back",
+        "moved_title": "Steam: moved",
+        "moved_message": "{name} is now on {target}.",
+        "moved_new_library": " A new Steam library was set up there.",
+        "moved_free": " Free: {target} {target_free} GB, {source} {source_free} GB.",
+        "moved_source_left": " The old folder on {source} could not be deleted completely; the rest is deleted at the next start of the agent.",
+        "move_failed_title": "Steam: move failed",
+        "move_failed_message": "{name} was not moved: {reason}.",
+        "move_rollback_failed_message": "{name}: the move failed and could not be taken back yet. The game is on {target}, "
+        "its old folder still on {source}; Steam Engine finishes this at the next start of the agent.",
+        "move_no_space": " ({needed} GB needed, {free} GB free on {target})",
         "uninstall_ask_title": "Really uninstall?",
         "uninstall_ask_message": "{game} will be deleted from the PC.",
         "uninstall_yes": "Yes, delete",
@@ -218,7 +265,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "reminder_message": "Die automatische Abschaltung des PCs ist seit über {hours} Stunden "
         "deaktiviert. Download durch? Dann darf sie wieder an.",
         "reminder_button": "Wieder einschalten",
-        "lock_steam": "Steam lädt oder installiert gerade",
+        "lock_steam": "Steam lädt, installiert oder verschiebt gerade",
         "lock_plugin": "Belegt: {names}",
         "lock_title": "PC bleibt an",
         "lock_message": "{reason} – der PC wurde nicht heruntergefahren. "
@@ -280,6 +327,20 @@ TEXTS: dict[str, dict[str, str]] = {
         "other_message": "{name} braucht {needed} GB mit Reserve und passt auf: {drives}. Platte antippen = "
         "dort installieren.",
         "other_none": "{name} passt gerade auf keine andere Platte.",
+        "button_move": "Spiel verschieben",
+        "move_suggest": "Auch das Verschieben eines dieser Spiele auf eine andere Platte reicht: {names}.",
+        "move_games_title": "Steam: Spiel von {drive} verschieben",
+        "move_games_message": "Verschieben eines dieser Spiele auf eine andere Platte schafft auf {drive} genug "
+        "Platz für {name}: {items}. Spiel antippen = Platte wählen.",
+        "move_games_none": "Gerade lässt sich kein Spiel von {drive} auf eine andere Platte verschieben.",
+        "move_to_title": "Steam: {game} verschieben",
+        "move_to_message": "{game} braucht {needed} GB mit Reserve und passt auf: {drives}. Platte antippen = "
+        "dorthin verschieben (nichts wird gelöscht).",
+        "move_to_none": "{game} passt gerade auf keine andere Platte.",
+        "move_room_failed_install": "{name} wird nicht installiert: Verschieben von {game} ist fehlgeschlagen ({reason}).",
+        "move_room_failed_update": "{name} wird nicht aktualisiert: Verschieben von {game} ist fehlgeschlagen ({reason}).",
+        "move_then_not_install": " Deshalb wird {name} nicht installiert.",
+        "move_then_not_update": " Deshalb wird {name} nicht aktualisiert.",
         "uninstall_then_install": " Danach wird {name} auf {drive} installiert.",
         "uninstall_then_update": " Danach wird {name} aktualisiert.",
         "uninstalled_then_install": " {name} wird jetzt installiert.",
@@ -352,6 +413,38 @@ TEXTS: dict[str, dict[str, str]] = {
         "reason_steam_not_running": "der Steam-Client läuft nicht",
         "reason_no_progress": "kein Fortschritt mehr",
         "reason_job_failed": "der Auftrag ist unerwartet abgebrochen",
+        "reason_invalid_request": "ungültige App-ID oder ungültiges Laufwerk",
+        "reason_invalid_drive": "ungültiges Laufwerk",
+        "reason_same_drive": "das Spiel liegt schon auf diesem Laufwerk",
+        "reason_target_exists": "auf dem Ziellaufwerk liegen schon Dateien des Spiels",
+        "reason_copy_failed": "Kopieren fehlgeschlagen",
+        "reason_not_accepted": "Steam hat das Spiel auf dem neuen Laufwerk nicht übernommen",
+        "reason_rollback_failed": "das Verschieben ließ sich nicht zurücknehmen",
+        "reason_interrupted": "das Verschieben wurde unterbrochen und zurückgenommen",
+        "reason_already_sent": "eben erst gesendet",
+        "reason_moving": "es wird gerade ein Spiel verschoben",
+        "move_reason_drive_unavailable": "das Laufwerk des Spiels oder das Ziellaufwerk ist nicht verfügbar",
+        "move_reason_job_running": "es läuft gerade ein anderer Steam-Auftrag",
+        "move_started_title": "Steam: {name} wird verschoben",
+        "move_started_message": "Von {source} nach {target}{size}. Steam wird gegen Ende kurz geschlossen.",
+        "move_size": " ({size} GB)",
+        "move_progress": "{phase} – {pct} %",
+        "move_phase_copy": "Kopieren",
+        "move_phase_sync": "Steam geschlossen, Rest kopieren",
+        "move_phase_switch": "Steam geschlossen, umstellen",
+        "move_phase_verify": "Steam startet mit dem neuen Laufwerk",
+        "move_phase_cleanup": "Alten Ordner löschen",
+        "move_phase_rollback": "Verschieben wird zurückgenommen",
+        "moved_title": "Steam: Verschoben",
+        "moved_message": "{name} liegt jetzt auf {target}.",
+        "moved_new_library": " Dort wurde eine neue Steam-Bibliothek angelegt.",
+        "moved_free": " Frei: {target} {target_free} GB, {source} {source_free} GB.",
+        "moved_source_left": " Der alte Ordner auf {source} ließ sich nicht ganz löschen; der Rest wird beim nächsten Start des Agenten gelöscht.",
+        "move_failed_title": "Steam: Verschieben fehlgeschlagen",
+        "move_failed_message": "{name} wurde nicht verschoben: {reason}.",
+        "move_rollback_failed_message": "{name}: Verschieben fehlgeschlagen und noch nicht zurückgenommen. Das Spiel liegt auf "
+        "{target}, sein alter Ordner noch auf {source}; Steam Engine erledigt das beim nächsten Start des Agenten.",
+        "move_no_space": " ({needed} GB nötig, {free} GB frei auf {target})",
         "uninstall_ask_title": "Wirklich deinstallieren?",
         "uninstall_ask_message": "{game} wird vom PC gelöscht.",
         "uninstall_yes": "Ja, löschen",
@@ -401,11 +494,14 @@ class Texts:
         """Singular or plural form: key_one for exactly one, key_other otherwise."""
         return self(f"{key}_{'one' if count == 1 else 'other'}", count=count, **values)
 
-    def reason(self, code: Any) -> str:
-        """Text for a reason code from the PC; an unknown code is shown as it is."""
+    def reason(self, code: Any, prefix: str = "") -> str:
+        """Text for a reason code from the PC; an unknown code is shown as it is. prefix: a text of
+        its own for some codes first (<prefix>reason_<code>, e.g. move_ for a move)."""
         text = str(code or "")
-        key = f"reason_{text}"
-        return self(key) if key in TEXTS["en"] else text
+        for key in (f"{prefix}reason_{text}", f"reason_{text}") if prefix else (f"reason_{text}",):
+            if key in TEXTS["en"]:
+                return self(key)
+        return text
 
     def date(self, iso_date: str) -> str:
         """YYYY-MM-DD as the language writes it."""

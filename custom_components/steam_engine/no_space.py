@@ -9,6 +9,11 @@ others are named in its text. Its buttons, at most three:
 - "Free up space" (ROOM), when removing one installed game on the full drive frees enough
   (space.deletion_candidates): a push with up to two such games follows, a game's button asks
   first (ASK), "Yes, delete" (YES) uninstalls it;
+- "Move a game" (MOVE), when one of those games also fits on another drive (space.move_targets:
+  its size and workshop content from the library plus the reserve, as move.ps1 counts it): a push
+  with up to two such games follows (the same order), a game's button (MOVE_GAME) a push with up
+  to two drives it fits on, a drive's button (MOVE_TO) moves it there at once (moving deletes
+  nothing, so no question);
 - "Other drive" (OTHER), only for a first install, when the game fits on another drive of the PC
   (its install size from game_size.py, the free space from the agent's drives, the rule of the
   install job): a push with up to two such drives follows, a drive's button (DRIVE) installs the
@@ -23,12 +28,16 @@ so in the text. Each push that follows replaces the one before (same tag). After
 space is remembered, in memory only, until the result of that uninstall: when it went well and the
 drive has enough free space by then (or the PC did not say), the game goes out again, a first
 install to the drive it was meant for, an update as it was; otherwise a short push says why not.
+The same after a move started here: its result push (steam_notify.py) says that the game goes out
+again, or that it does not as the move failed (that push then comes whatever kinds are chosen); a
+move that went well but left too little space brings the short push.
 Everything a button starts goes out at once, as asked for by hand (also outside the active hours).
 A button whose game is no longer known (installed or sent again meanwhile, or Home Assistant was
 restarted: it is kept in memory only) does nothing but say so; "Yes, delete" then deletes nothing.
 
-Action names: <prefix><appid>... with a prefix per kind (ACTION_ROOM, ACTION_OTHER, ACTION_DRIVE,
-ACTION_BACK, ACTION_UNINSTALL); a named PC's pushes carry @<id> after them (push.for_pc, PcNames.action_of).
+Action names: <prefix><appid>... with a prefix per kind (ACTION_ROOM, ACTION_MOVE, ACTION_MOVE_GAME,
+ACTION_MOVE_TO, ACTION_OTHER, ACTION_DRIVE, ACTION_BACK, ACTION_UNINSTALL); a named PC's pushes carry
+@<id> after them (push.for_pc, PcNames.action_of).
 """
 
 from __future__ import annotations
@@ -47,14 +56,18 @@ from .game_size import MB, async_game_sizes
 from .parts import start_task
 from .push import TAG_NO_SPACE, TAG_UNINSTALL_ASK
 from .space import (
+    SUGGEST_LIMIT,
     deletion_candidates,
     drive_label,
     drive_letter,
+    drive_rank,
     drive_short,
     drives_of,
     fits,
     frees_enough_alone,
     missing_whole_gb,
+    move_needed_gb,
+    move_targets,
     needed_gb,
 )
 
@@ -73,6 +86,9 @@ ACTION_ROOM = "STEAM_ENGINE_ROOM_"  # <blocked>: the deletion candidates for it
 ACTION_OTHER = "STEAM_ENGINE_OTHER_"  # <blocked>: the other drives it fits on
 ACTION_DRIVE = "STEAM_ENGINE_DRIVE_"  # <blocked>_<letter>: install it on that drive
 ACTION_BACK = "STEAM_ENGINE_BACK_"  # <blocked>: the first push again
+ACTION_MOVE = "STEAM_ENGINE_MOVE_"  # <blocked>: the games to move off its drive
+ACTION_MOVE_GAME = "STEAM_ENGINE_MOVEGAME_"  # <game>_<blocked>: the drives that game fits on
+ACTION_MOVE_TO = "STEAM_ENGINE_MOVETO_"  # <game>_<blocked>_<letter>: move it there
 
 
 def _num(value: Any) -> float:
@@ -115,6 +131,8 @@ class NoSpace:
         self._blocked: dict[str, Blocked] = {}
         # Uninstalls confirmed for a game without space: uninstalled appid -> blocked appid
         self._after: dict[str, str] = {}
+        # Moves started for a game without space: moved appid -> blocked appid
+        self._after_move: dict[str, str] = {}
 
     # --- helpers ---------------------------------------------------------------------------
 
@@ -155,7 +173,9 @@ class NoSpace:
         source = self.n._name_source()  # noqa: SLF001
         return self.n._name(source, appid) or self.tx("game_fallback", appid=appid)  # noqa: SLF001
 
-    def _candidates(self, blocked: Blocked, done: frozenset[str] = frozenset()) -> list[dict[str, Any]]:
+    def _candidates(
+        self, blocked: Blocked, done: frozenset[str] = frozenset(), *, limit: int | None = SUGGEST_LIMIT
+    ) -> list[dict[str, Any]]:
         """Installed games on the full drive whose removal alone frees enough for this game
         (space.deletion_candidates): never the running game, a game the job, the queue or
         after_game holds, nor a game without space of the same result. done: the games the job
@@ -170,7 +190,19 @@ class NoSpace:
             exclude=held | {jobs._playing()} | blocked.group | {blocked.appid},  # noqa: SLF001
             recent_since=(dt_util.now() - timedelta(days=SUGGEST_RECENT_DAYS)).strftime("%Y-%m-%d"),
             auto_pending=set(jobs.auto_update) & outdated,
+            limit=limit,
         )
+
+    def _move_candidates(
+        self, blocked: Blocked, drives: list[dict[str, Any]], done: frozenset[str] = frozenset()
+    ) -> list[dict[str, Any]]:
+        """The games to move off the full drive for this game: the deletion candidates (all of
+        them, in their order) that fit on another drive (space.move_targets), at most
+        CHOICES_LIMIT."""
+        if not blocked.drive:
+            return []
+        found = [g for g in self._candidates(blocked, done, limit=None) if move_targets(g, drives)]
+        return found[:CHOICES_LIMIT]
 
     def _candidate_items(self, candidates: list[dict[str, Any]]) -> str:
         listed = []
@@ -203,8 +235,7 @@ class NoSpace:
         if size is None:
             return [], None
         fitting = [d for d in others if fits(size, d.get("free_gb"))]
-        rank = lambda d: (0 if d.get("library") else 2) + (0 if str(d.get("media") or "").lower() == "ssd" else 1)  # noqa: E731
-        return sorted(fitting, key=rank), size
+        return sorted(fitting, key=drive_rank), size
 
     def _drives_text(self, drives: list[dict[str, Any]], all_drives: list[dict[str, Any]]) -> str:
         return ", ".join(
@@ -265,6 +296,9 @@ class NoSpace:
             parts.append(self.tx("suggest", drive=label, name=first.name, items=self._candidate_items(candidates)))
         elif first.drive:
             parts.append(self._no_candidates_text(first, label))
+        movable = self._move_candidates(first, drives, done)
+        if movable:
+            parts.append(self.tx("move_suggest", names=", ".join(str(g.get("name")) for g in movable)))
         fitting, _size = await self._fitting_drives(first, drives)
         if fitting:
             parts.append(self.tx("fits_on", drives=self._drives_text(fitting, drives)))
@@ -273,6 +307,8 @@ class NoSpace:
         actions = []
         if candidates:
             actions.append({"action": f"{ACTION_ROOM}{first.appid}", "title": self.tx("button_room")})
+        if movable:
+            actions.append({"action": f"{ACTION_MOVE}{first.appid}", "title": self.tx("button_move")})
         if fitting:
             actions.append({"action": f"{ACTION_OTHER}{first.appid}", "title": self.tx("button_other")})
         self._push(kind, title, " ".join(parts), actions or self._view())
@@ -283,6 +319,15 @@ class NoSpace:
         """A button of these pushes (the PC's own, without @<id>); False for any other action."""
         if action.startswith(ACTION_ROOM):
             self._room(action.removeprefix(ACTION_ROOM))
+        elif action.startswith(ACTION_MOVE):
+            self._move_games(action.removeprefix(ACTION_MOVE))
+        elif action.startswith(ACTION_MOVE_GAME):
+            game, _, blocked = action.removeprefix(ACTION_MOVE_GAME).partition("_")
+            self._move_drives(game, blocked)
+        elif action.startswith(ACTION_MOVE_TO):
+            game, _, rest = action.removeprefix(ACTION_MOVE_TO).partition("_")
+            blocked, _, letter = rest.partition("_")
+            self._move_to(game, blocked, letter)
         elif action.startswith(ACTION_OTHER):
             self._start(self._other(action.removeprefix(ACTION_OTHER)), "other drive push")
         elif action.startswith(ACTION_BACK):
@@ -376,6 +421,87 @@ class NoSpace:
             actions = []
         actions.append(self._back(blocked))
         self._push(None, self.tx("other_title", name=blocked.name), message, actions)
+
+    def _move_games(self, appid: str) -> None:
+        """"Move a game": the games whose move to another drive frees enough, a button each."""
+        blocked = self._known(appid)
+        if blocked is None:
+            return
+        drives = drives_of(self.hass, self.n.names)
+        label = drive_label(blocked.drive, drives)
+        movable = self._move_candidates(blocked, drives)
+        if movable:
+            message = self.tx("move_games_message", drive=label, name=blocked.name, items=self._candidate_items(movable))
+            actions = [
+                {"action": f"{ACTION_MOVE_GAME}{g.get('appid')}_{blocked.appid}", "title": str(g.get("name"))}
+                for g in movable
+            ]
+        else:
+            message = self.tx("move_games_none", drive=label)
+            actions = []
+        actions.append(self._back(blocked))
+        self._push(None, self.tx("move_games_title", drive=label), message, actions, icon="mdi:folder-move-outline")
+
+    def _move_drives(self, game_id: str, blocked_id: str) -> None:
+        """A game to move was tapped: the drives it fits on, a button each, naming what follows."""
+        blocked = self._known(blocked_id)
+        if blocked is None or not game_id.isdigit():
+            return
+        drives = drives_of(self.hass, self.n.names)
+        game = next((g for g in self.n._library() if str(g.get("appid")) == game_id), None)  # noqa: SLF001
+        name = str(game.get("name")) if game is not None and game.get("name") else self._game_name(game_id)
+        targets = move_targets(game, drives)[:CHOICES_LIMIT] if game is not None else []
+        needed = move_needed_gb(game) if game is not None else None
+        if targets and needed is not None:
+            message = self.tx(
+                "move_to_message", game=name, needed=math.ceil(round(needed, 3)), drives=self._drives_text(targets, drives)
+            )
+            if blocked.update:
+                message += self.tx("uninstall_then_update", name=blocked.name)
+            else:
+                message += self.tx("uninstall_then_install", name=blocked.name, drive=drive_label(blocked.drive, drives))
+            actions = [
+                {
+                    "action": f"{ACTION_MOVE_TO}{game_id}_{blocked.appid}_{d['drive'][0].lower()}",
+                    "title": drive_short(d.get("drive"), drives),
+                }
+                for d in targets
+            ]
+        else:
+            message = self.tx("move_to_none", game=name)
+            actions = []
+        actions.append(self._back(blocked))
+        self._push(None, self.tx("move_to_title", game=name), message, actions, icon="mdi:folder-move-outline")
+
+    def _move_to(self, game_id: str, blocked_id: str, letter: str) -> None:
+        """A drive picked: move the game there at once (it deletes nothing); the game without
+        space waits for the result of the move."""
+        if not game_id.isdigit() or int(game_id) <= 0 or not protocol.valid_drive(letter):
+            return
+        if self._known(blocked_id) is None:
+            return  # the game it was for is not known any more: nothing is moved
+        self.n._clear(TAG_NO_SPACE)  # noqa: SLF001
+        self._after_move[game_id] = blocked_id
+        _LOGGER.info("Move of %s to drive %s for %s without space (push)", game_id, letter, blocked_id)
+        self._start(self._move(game_id, letter), "move from push")
+
+    async def _move(self, appid: str, letter: str) -> None:
+        result = await self.n.jobs.async_move(appid, letter)
+        if result.get("sent") or result.get("reason") == "already_sent":
+            return  # the result comes from the PC (a move sent before as well)
+        blocked_id = self._after_move.pop(appid, None)
+        blocked = self._blocked.get(blocked_id) if blocked_id else None
+        # agent_offline: steam_jobs.py has pushed "Steam agent unreachable" already
+        if blocked is not None and result.get("reason") != "agent_offline":
+            key = "move_room_failed_update" if blocked.update else "move_room_failed_install"
+            reason = self.tx.reason(result.get("reason"), "move_")
+            self._push(
+                None,
+                self.tx("move_failed_title"),
+                self.tx(key, name=blocked.name, game=self._game_name(appid), reason=reason),
+                self._view(),
+                icon="mdi:folder-alert-outline",
+            )
 
     def _drive(self, appid: str, letter: str) -> None:
         """A drive picked: install the game there, as asked for by hand (at once)."""
@@ -483,3 +609,40 @@ class NoSpace:
             await jobs.async_retry_auto(blocked.appid)
         target = blocked.target if protocol.valid_drive(blocked.target) else None
         await jobs.async_install([blocked.appid], drive=None if blocked.update else target)
+
+    # --- the move result -------------------------------------------------------------------
+
+    def moved(self, data: dict[str, Any]) -> str:
+        """The end of a move (live, steam_notify.py). If a game without space waits for it: when
+        the move went well and the drive it left has enough free space now (source_free_gb; not
+        known: the PC decides), the game goes out again as after an uninstall; too little space: a
+        short push. Returns what the move's result push adds (" Cyberpunk 2077 is being installed
+        now.", after a failure " So Cyberpunk 2077 is not installed."), "" when nothing follows."""
+        blocked_id = self._after_move.pop(str(data.get("appid") or ""), None)
+        blocked = self._blocked.get(blocked_id) if blocked_id else None
+        if blocked is None:
+            return ""
+        if data.get("state") != "ok":
+            return self.tx("move_then_not_update" if blocked.update else "move_then_not_install", name=blocked.name)
+        free_gb = data.get("source_free_gb")
+        if drive_letter(data.get("from")) not in ("", blocked.drive):
+            free_gb = None  # not the full drive that was freed: only the PC can tell
+        needed = _num(blocked.entry.get("needed_gb"))
+        if free_gb is not None and _num(free_gb) < needed:
+            drives = drives_of(self.hass, self.n.names)
+            self._push(
+                None,
+                self.tx("still_no_space_title"),
+                self.tx(
+                    "still_no_space",
+                    name=blocked.name,
+                    drive=drive_label(blocked.drive, drives),
+                    missing=math.ceil(round(needed - _num(free_gb), 3)),
+                ),
+                self._view(),
+            )
+            return ""
+        self._blocked.pop(blocked.appid, None)
+        _LOGGER.info("Space freed for %s by a move, sending it again", blocked.appid)
+        self._start(self._again(blocked), "install after move")
+        return self.tx("uninstalled_then_update" if blocked.update else "uninstalled_then_install", name=blocked.name)

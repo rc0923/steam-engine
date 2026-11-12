@@ -71,6 +71,8 @@ STORAGE_KEY = UNNAMED.store_key
 STORAGE_VERSION = 1
 AGENT_COMMAND_TOPIC = UNNAMED.agent_command_topic
 UNINSTALL_RESULT_TOPIC = UNNAMED.uninstall_result_topic
+# Progress and result of moving a game to another drive (move.ps1; end states retained, steam_move.py)
+MOVE_TOPIC = UNNAMED.move_topic
 # Installed depots per game with their manifest IDs (report.ps1, retained): {"<appid>": {"<depot>": "<id>"}}.
 # Not in the library sensor, so its attributes stay small for the recorder.
 DEPOTS_TOPIC = UNNAMED.depots_topic
@@ -81,7 +83,8 @@ LIBRARY_TOPIC = UNNAMED.library_topic
 LAUNCH_PENDING_TOPIC = UNNAMED.launch_pending_topic
 # How long the note is valid (its "until"); the integration clears it after this time at the latest
 LAUNCH_PENDING_VALID = timedelta(minutes=10)
-# A second uninstall of the same game within this time is ignored (the list in the dashboard lags behind)
+# A second uninstall of the same game within this time is ignored (the list in the dashboard lags behind);
+# the same for a second move of a game
 UNINSTALL_GUARD = timedelta(minutes=2)
 # A Steam job without progress this long no longer keeps the PC on (and the stall push says so)
 BUSY_STALL_LIMIT = timedelta(hours=6)
@@ -96,8 +99,8 @@ CONF_QUIET_AUTO_UPDATES = "quiet_auto_updates"  # jobs of automatic updates only
 NOTIFY_NONE = "none"
 # Kinds of pushes, in the order of the settings page. Pushes that answer a button of a push are sent
 # whatever is chosen.
-PUSH_PROGRESS = "progress"  # a job started, its progress
-PUSH_RESULT = "result"  # the end of a job
+PUSH_PROGRESS = "progress"  # a job started, its progress (also the start of a move)
+PUSH_RESULT = "result"  # the end of a job (also of a move)
 PUSH_UPDATES = "updates"  # new updates found
 PUSH_PURCHASES = "purchases"  # new purchases
 PUSH_UNINSTALL = "uninstall"  # result of an uninstall

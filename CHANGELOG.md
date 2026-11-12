@@ -60,6 +60,15 @@
 - Test switch `space_test_free_gb.txt` next to `install.ps1`: besides a plain number for every drive
   it takes one value per drive, one per line (`F:=20`); a plain number then applies to the drives not
   named (see PROTOCOL.md).
+- Moving a game to another drive: the command `move:<appid>@<letter>` starts the new job
+  `jobs\move.ps1` (job lock shared with install and uninstall): it copies the game folder and its
+  workshop content with robocopy to a staging folder in the target library while Steam runs, closes
+  the Steam client for the rest and a comparison, renames the copy, moves the manifest and starts
+  Steam, which lists the game in the new library by itself (nothing is downloaded); only then the old
+  folder is deleted. A drive without a library gets one (`New-SteamLibrary`). Any failure before
+  takes it back, a journal (`move_pending.json`) finishes or takes back a move cut off after its
+  switch. Progress and result on `steam/move`, the agent reports `steam_moving`, the library has
+  `workshop_mb` per game. See PROTOCOL.md, *Move*.
 
 ### Changes (integration)
 
@@ -171,6 +180,28 @@
   until an end other than game_running). No space there either: the push "not enough space"
   as for any game, with a line that it was meant for the overflow drive. The button of the purchase
   push now installs as a purchase (`async_install(..., purchase=True)`).
+- Moving a game to another drive: the action `steam_engine.move` (`appid`, `drive`) wakes the PC and
+  sends `move:<appid>@<letter>`; it answers without a command what HA knows already (not installed,
+  same drive, a drive the PC does not report, a game or a Steam job running, `already_sent`). The
+  move (`steam_move.py`) keeps Steam busy, installs wait in the queue and games are not started
+  (`launch` answers `moving`) while it runs. Pushes for its start, progress and result (tag
+  `steam_engine_move`), the event `steam_engine_moved`, and the attributes `move` and `move_result`
+  of the download progress sensor for the card.
+- Dashboard card: *Move* in the sheet of an installed game (library style, `mdi:folder-move-outline`)
+  when the PC reports another drive and no Steam job or move runs. Its dialog lists the other drives
+  like the install dialog (kind, free space, *USB*, *new Steam library*, fits or how much is missing
+  by the rule of `move.ps1`: size plus workshop content plus the reserve of an install), the first
+  fitting drive picked (libraries first, an SSD before others). While a move runs the card shows it
+  like a job (route, step, percent; chip *Moving 42 %*; the game tagged *moving*), no game is started
+  and no other move offered; its end is a message. A move counts as a job in the PC area.
+- Not enough space: a third way, *Move a game*, when a game on the full drive frees enough alone
+  and fits on another drive (`space.move_targets`): a push with up to two such games (the order of
+  *Free up space*) and *Back*, a game's button a push with up to two drives it fits on and *Back*,
+  a drive's button starts the move at once. After a successful move with enough space the game that
+  did not fit is sent again by itself, as after *Free up space*; the move's result push says so, or
+  after a failure that it is not installed (then also when result pushes are not chosen). New push
+  actions `STEAM_ENGINE_MOVE_<appid>`, `STEAM_ENGINE_MOVEGAME_<appid>_<waiting appid>` and
+  `STEAM_ENGINE_MOVETO_<appid>_<waiting appid>_<letter>`. Texts en and de.
 
 ## 0.8.0 – 2026-11-10
 

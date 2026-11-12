@@ -88,6 +88,25 @@ uninstall:
       example: "440"
       selector:
         text:
+move:
+  fields:
+    pc:
+      required: false
+      example: "Kids PC"
+      selector:
+        text:
+    appid:
+      required: true
+      example: "440"
+      selector:
+        text:
+          multiline: false
+    drive:
+      required: true
+      example: "E"
+      selector:
+        text:
+          multiline: false
 launch:
   fields:
     pc:

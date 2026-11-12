@@ -813,6 +813,112 @@ function Test-SteamLibraryConfig([string]$Text, $OldBlocks, $New) {
     return $have.ContainsKey(('{0}|{1}|{2}' -f $New.Index, $New.Path.ToLowerInvariant(), $New.ContentId))
 }
 
+# --- space and Steam logs (install.ps1, move.ps1) -------------------------------------------------
+
+# The reserve a job keeps free on a drive besides a game of $SizeBytes: 10 % of the game size, at
+# least 5 GB. The integration (space.py) and the card use the same rule.
+function Get-SteamSpaceReserve([int64]$SizeBytes) {
+    return [math]::Max([int64]5GB, [int64]($SizeBytes * 0.10))
+}
+
+# The test value of the test switch $TestFile (space_test_free_gb.txt next to the jobs, see
+# PROTOCOL.md) for the drive of $Path, or $null: one value per line, 'F:=20' for one drive (also
+# 'f=20'), a plain number for every drive not named; anything else is ignored. No file, or nothing
+# for this drive: $null (the real free space counts).
+function Get-SteamTestFreeGb([string]$TestFile, [string]$Path) {
+    if (-not $TestFile) { return $null }
+    $t = Read-SharedTextFile $TestFile
+    if (-not $t) { return $null }
+    $letter = Get-SteamDriveLetter $Path
+    $all = $null
+    foreach ($line in ($t -split "`r?`n")) {
+        $l = $line.Trim()
+        if ($l -match '^(\d+)$') { $all = [int64]$matches[1]; continue }
+        if ($l -match '^([A-Za-z]):?\s*=\s*(\d+)$' -and ($matches[1].ToUpperInvariant() + ':') -eq $letter) { return [int64]$matches[2] }
+    }
+    return $all
+}
+
+# The free bytes on the drive of $Path, or the test value of $TestFile (Get-SteamTestFreeGb)
+function Get-SteamFreeBytes([string]$TestFile, [string]$Path) {
+    $test = Get-SteamTestFreeGb $TestFile $Path
+    if ($null -ne $test) { return $test * 1GB }
+    return [System.IO.DriveInfo]::new([System.IO.Path]::GetPathRoot($Path)).AvailableFreeSpace
+}
+
+# Complete lines appended to a Steam log since $Offset (bytes). Moves $Offset only past the last
+# complete line, so a line Steam is still writing comes whole with the next call. A log shorter than
+# $Offset was started anew and is read from its beginning.
+function Read-SteamLogLines([string]$Path, [ref]$Offset) {
+    if (-not (Test-Path -LiteralPath $Path)) { return @() }
+    $text = ''
+    try {
+        $fs = [System.IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite,Delete')
+        try {
+            $len = $fs.Length
+            if ($len -lt $Offset.Value) { $Offset.Value = 0 }
+            $count = [int][Math]::Min(16MB, $len - $Offset.Value)
+            if ($count -le 0) { return @() }
+            [void]$fs.Seek($Offset.Value, 'Begin')
+            $buf = New-Object byte[] $count
+            $n = $fs.Read($buf, 0, $count)
+            if ($n -le 0) { return @() }
+            $last = [Array]::LastIndexOf($buf, [byte]10, $n - 1)
+            if ($last -lt 0) { return @() }
+            $text = [System.Text.Encoding]::UTF8.GetString($buf, 0, $last + 1)
+            $Offset.Value += $last + 1
+        } finally { $fs.Close() }
+    } catch { return @() }
+    return @($text -split "`r?`n" | Where-Object { $_ })
+}
+
+# The length of content_log.txt of $SteamRoot right now (0 when there is none): the
+# offset to read Steam's lines after a client start from (Read-SteamLogLines)
+function Get-SteamContentLogOffset([string]$SteamRoot) {
+    $f = [System.IO.Path]::Combine($SteamRoot, 'logs', 'content_log.txt')
+    try { if ([System.IO.File]::Exists($f)) { return ([System.IO.FileInfo]::new($f)).Length } } catch { }
+    return [int64]0
+}
+
+# After a client start: did Steam take the library New-SteamLibrary added ($Library)? Reads
+# content_log of $SteamRoot from $Offset (taken before the start) for
+#   Loaded <n> apps from install folder "<library>\steamapps\..."  (also for 0 apps)
+#   Triggered async write of Steam library folders configuration   (Steam writes the vdf back)
+# then reads config\libraryfolders.vdf. $OnWait (optional) runs every 2 s while it waits (progress).
+# Returns State 'ok', 'refused' (no such line within $TimeoutSec) or 'lost' (Steam reset its
+# libraries, or a library from before is missing), and Note: a line for the caller's log or ''.
+function Wait-SteamLibraryAccepted([string]$SteamRoot, $Library, [int64]$Offset, [int]$TimeoutSec = 90, [scriptblock]$OnWait = $null) {
+    $log = [System.IO.Path]::Combine($SteamRoot, 'logs', 'content_log.txt')
+    $loadedRe = '(?i)Loaded \d+ apps from install folder "' + [regex]::Escape($Library.Path + '\steamapps')
+    $loaded = $false; $written = $false; $reset = $false
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($sw.Elapsed.TotalSeconds -lt $TimeoutSec -and -not $reset -and -not ($loaded -and $written)) {
+        Start-Sleep -Seconds 2
+        if ($OnWait) { & $OnWait }
+        foreach ($line in (Read-SteamLogLines $log ([ref]$Offset))) {
+            if ($line -match $loadedRe) { $loaded = $true }
+            elseif ($line -match 'Triggered async write of Steam library folders configuration') { if ($loaded) { $written = $true } }
+            elseif ($line -match 'library folders configuration will be reset|Load failed: .*libraryfolders\.vdf') { $reset = $true }
+        }
+    }
+    if ($reset) { return [pscustomobject]@{ State = 'lost'; Note = 'Steam could not load libraryfolders.vdf and reset its libraries.' } }
+    # the async write lands a moment after its log line
+    Start-Sleep -Seconds 3
+    $file = [System.IO.Path]::Combine($SteamRoot, 'config', 'libraryfolders.vdf')
+    $blocks = $null
+    for ($try = 1; $try -le 5 -and $null -eq $blocks; $try++) {
+        $blocks = Get-SteamLibraryBlocks (Read-SharedTextFile $file)
+        if ($null -eq $blocks) { Start-Sleep -Seconds 1 }
+    }
+    if ($null -eq $blocks) { return [pscustomobject]@{ State = 'lost'; Note = 'libraryfolders.vdf not readable after the start of the Steam client.' } }
+    $now = @($blocks | ForEach-Object { "$($_.Path)".TrimEnd('\') })
+    $missing = @($Library.OldPaths | Where-Object { $p = $_; -not ($now | Where-Object { $_ -ieq $p }) })
+    if ($missing.Count -gt 0) { return [pscustomobject]@{ State = 'lost'; Note = "Steam dropped libraries from libraryfolders.vdf: $($missing -join ', ')." } }
+    if (-not $loaded) { return [pscustomobject]@{ State = 'refused'; Note = '' } }
+    $note = if (-not $written) { "Note: Steam loaded the new library $($Library.Path), no write of libraryfolders.vdf seen." } else { '' }
+    return [pscustomobject]@{ State = 'ok'; Note = $note }
+}
+
 # --- Steam client --------------------------------------------------------------------------------
 # Never closed by force: -shutdown asks the client to exit. A job that closed it must start it again,
 # also when it exits only after the wait (Start-SteamClient -WaitExitSec), so it never stays closed.
@@ -861,7 +967,7 @@ function Start-SteamClient([int]$WaitExitSec = 0) {
 }
 
 # --- Job lock ------------------------------------------------------------------------------------
-# One Steam job at a time: install.ps1 and uninstall.ps1 hold the named mutex Local\SteamEngineJob
+# One Steam job at a time: install.ps1, uninstall.ps1 and move.ps1 hold the named mutex Local\SteamEngineJob
 # while they work. Windows frees it when the process ends, also when it is killed. install.ps1 also
 # writes jobs\install.lock (Write-SteamInstallMarker) and removes it at its end: a lock file while the
 # mutex is free means the job was interrupted (report.ps1 then reports 'aborted').
@@ -1306,6 +1412,7 @@ function Get-SteamEngineNames([string]$PcName = '') {
             Depots         = "$base/depots"            # report.ps1
             History        = "$base/history"           # report.ps1
             Uninstall      = "$base/uninstall"         # uninstall.ps1, not retained
+            Move           = "$base/move"              # move.ps1: progress, the result retained
             LaunchPending  = "$base/launch_pending"    # set by HA, read and cleared by lock-at-logon.ps1
         }
     }
@@ -1340,7 +1447,7 @@ $SteamEngineTopic = if ($SteamEngineNames) { $SteamEngineNames.Topic } else { $n
 # The retained state topics (cleared by the uninstall)
 function Get-SteamEngineRetainedTopics($Names = $SteamEngineNames) {
     $t = $Names.Topic
-    return @($t.AgentState, $t.AgentStatus, $t.AgentInfo, $t.Job, $t.Library, $t.Depots, $t.History)
+    return @($t.AgentState, $t.AgentStatus, $t.AgentInfo, $t.Job, $t.Library, $t.Depots, $t.History, $t.Move)
 }
 
 # What the agent says about itself on steam/.../agent/info (retained): the computer it runs on, so
@@ -1378,7 +1485,7 @@ function Get-SteamEngineDiscovery($Names = $SteamEngineNames) {
     }
     # key: the state field, also the end of the entity ID (binary_sensor.steam_pc_<key>)
     $sensors = @(
-        @{ key = 'steam_downloading'; name = 'Steam downloading'; icon = 'mdi:download';        attrs = '{{ {"appids": value_json.downloading_appids} | tojson }}' },
+        @{ key = 'steam_downloading'; name = 'Steam downloading'; icon = 'mdi:download';        attrs = '{{ {"appids": value_json.downloading_appids, "moving": value_json.steam_moving | default(''OFF'')} | tojson }}' },
         @{ key = 'steam_running';     name = 'Steam running';     icon = 'mdi:steam';           attrs = $null },
         @{ key = 'game_running';      name = 'Game running';      icon = 'mdi:gamepad-variant'; attrs = '{{ {"appid": value_json.game_appid} | tojson }}' }
     )

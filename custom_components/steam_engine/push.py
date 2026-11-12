@@ -23,6 +23,7 @@ TAG_STALLED = UNNAMED.tag("steam_engine_stalled")  # shared by the stalled and t
 TAG_AGENT = UNNAMED.tag("steam_engine_agent")
 TAG_UNINSTALL = UNNAMED.tag("steam_engine_uninstall")
 TAG_UNINSTALL_ASK = UNNAMED.tag("steam_engine_uninstall_ask")
+TAG_MOVE = UNNAMED.tag("steam_engine_move")  # start and result of moving a game to another drive
 # "not enough space" with its buttons and the pushes that follow them (no_space.py)
 TAG_NO_SPACE = UNNAMED.tag("steam_engine_no_space")
 TAG_LAUNCH = UNNAMED.tag("steam_engine_launch")

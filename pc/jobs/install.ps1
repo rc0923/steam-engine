@@ -23,9 +23,7 @@ $finalFile     = Join-Path $PSScriptRoot 'install_final.json'
 $reportScript  = Join-Path $seRoot 'library\report.ps1'
 # Test switch: this file next to the script pretends free space in GB (Get-TestFreeGb, PROTOCOL.md)
 $spaceTestFile = Join-Path $PSScriptRoot 'space_test_free_gb.txt'
-# Reserve for the space check: 10 % of the game size, at least 5 GB
-$spaceReserveShare = 0.10
-$spaceReserveMin   = 5GB
+# Reserve for the space check: 10 % of the game size, at least 5 GB (Get-SteamSpaceReserve)
 # Manifests a job could not take back (see Add-PendingCleanup)
 $pendingCleanupFile = Join-Path $PSScriptRoot 'pending_manifest_cleanup.txt'
 # The games of the last job that ended (PID and app IDs like install.lock), written before it frees
@@ -294,27 +292,10 @@ function Test-DriveReady($path) {
     try { return ([System.IO.DriveInfo]::new([System.IO.Path]::GetPathRoot($path))).IsReady } catch { return $false }
 }
 
-# The test value of space_test_free_gb.txt for the drive of $root, or $null: one value per line,
-# 'F:=20' for one drive (also 'f=20'), a plain number for every drive not named; anything else is
-# ignored. No file, or nothing for this drive: $null (the real free space counts).
-function Get-TestFreeGb($root) {
-    $t = Read-SharedTextFile $spaceTestFile
-    if (-not $t) { return $null }
-    $letter = Get-SteamDriveLetter $root
-    $all = $null
-    foreach ($line in ($t -split "`r?`n")) {
-        $l = $line.Trim()
-        if ($l -match '^(\d+)$') { $all = [int64]$matches[1]; continue }
-        if ($l -match '^([A-Za-z]):?\s*=\s*(\d+)$' -and ($matches[1].ToUpperInvariant() + ':') -eq $letter) { return [int64]$matches[2] }
-    }
-    return $all
-}
+# The test value of space_test_free_gb.txt for the drive of $root, or $null (Get-SteamTestFreeGb)
+function Get-TestFreeGb($root) { return (Get-SteamTestFreeGb $spaceTestFile $root) }
 
-function Get-FreeBytes($root) {
-    $test = Get-TestFreeGb $root
-    if ($null -ne $test) { return $test * 1GB }
-    return [System.IO.DriveInfo]::new([System.IO.Path]::GetPathRoot($root)).AvailableFreeSpace
-}
+function Get-FreeBytes($root) { return (Get-SteamFreeBytes $spaceTestFile $root) }
 
 function ConvertTo-Hashtable($o) {
     # JSON objects from Invoke-RestMethod to hashtables (Get-DepotSize expects the VDF shape)
@@ -395,29 +376,8 @@ function Wait-SteamLoggedOn($since, $timeoutSec) {
 }
 
 function Read-NewLogLines($path, [ref]$offset) {
-    # Complete lines appended to a Steam log since $offset (bytes). Moves $offset only past the last
-    # complete line, so a line Steam is still writing comes whole with the next call.
-    if (-not (Test-Path -LiteralPath $path)) { return @() }
-    $text = ''
-    try {
-        $fs = [System.IO.File]::Open($path, 'Open', 'Read', 'ReadWrite,Delete')
-        try {
-            $len = $fs.Length
-            # Steam started a new log file
-            if ($len -lt $offset.Value) { $offset.Value = 0 }
-            $count = [int][Math]::Min(16MB, $len - $offset.Value)
-            if ($count -le 0) { return @() }
-            [void]$fs.Seek($offset.Value, 'Begin')
-            $buf = New-Object byte[] $count
-            $n = $fs.Read($buf, 0, $count)
-            if ($n -le 0) { return @() }
-            $last = [Array]::LastIndexOf($buf, [byte]10, $n - 1)
-            if ($last -lt 0) { return @() }
-            $text = [System.Text.Encoding]::UTF8.GetString($buf, 0, $last + 1)
-            $offset.Value += $last + 1
-        } finally { $fs.Close() }
-    } catch { return @() }
-    return @($text -split "`r?`n" | Where-Object { $_ })
+    # Complete lines appended to a Steam log since $offset (Read-SteamLogLines in mqtt_publish.ps1)
+    return (Read-SteamLogLines $path $offset)
 }
 
 function Get-SteamIo {
@@ -553,40 +513,12 @@ function Get-ManifestOwner([string]$steamapps) {
     return ''
 }
 
-# After the client start: did Steam take the library New-SteamLibrary added ($Library)? Reads
-# content_log from $Offset (taken before the start; a copy, the caller keeps its own) for
-#   Loaded <n> apps from install folder "<library>\steamapps\..."  (also for 0 apps)
-#   Triggered async write of Steam library folders configuration   (Steam writes the vdf back)
-# then reads config\libraryfolders.vdf. Returns 'ok', 'refused' (no such line within
-# $libraryAcceptSec) or 'lost' (Steam reset its libraries, or a library from before is missing).
+# After the client start: did Steam take the library New-SteamLibrary added ($Library)? Returns
+# 'ok', 'refused' or 'lost' (Wait-SteamLibraryAccepted in mqtt_publish.ps1; $Offset is a copy).
 function Wait-NewLibraryAccepted($Library, [int64]$Offset) {
-    $loadedRe = '(?i)Loaded \d+ apps from install folder "' + [regex]::Escape($Library.Path + '\steamapps')
-    $loaded = $false; $written = $false; $reset = $false
-    $sw = [System.Diagnostics.Stopwatch]::StartNew()
-    while ($sw.Elapsed.TotalSeconds -lt $libraryAcceptSec -and -not $reset -and -not ($loaded -and $written)) {
-        Start-Sleep -Seconds 2
-        foreach ($line in (Read-NewLogLines $steamContentLog ([ref]$Offset))) {
-            if ($line -match $loadedRe) { $loaded = $true }
-            elseif ($line -match 'Triggered async write of Steam library folders configuration') { if ($loaded) { $written = $true } }
-            elseif ($line -match 'library folders configuration will be reset|Load failed: .*libraryfolders\.vdf') { $reset = $true }
-        }
-    }
-    if ($reset) { Write-Log "Steam could not load libraryfolders.vdf and reset its libraries."; return 'lost' }
-    # the async write lands a moment after its log line
-    Start-Sleep -Seconds 3
-    $file = [System.IO.Path]::Combine($seCfg.SteamRoot, 'config', 'libraryfolders.vdf')
-    $blocks = $null
-    for ($try = 1; $try -le 5 -and $null -eq $blocks; $try++) {
-        $blocks = Get-SteamLibraryBlocks (Read-SharedTextFile $file)
-        if ($null -eq $blocks) { Start-Sleep -Seconds 1 }
-    }
-    if ($null -eq $blocks) { Write-Log "libraryfolders.vdf not readable after the start of the Steam client."; return 'lost' }
-    $now = @($blocks | ForEach-Object { "$($_.Path)".TrimEnd('\') })
-    $missing = @($Library.OldPaths | Where-Object { $p = $_; -not ($now | Where-Object { $_ -ieq $p }) })
-    if ($missing.Count -gt 0) { Write-Log "Steam dropped libraries from libraryfolders.vdf: $($missing -join ', ')."; return 'lost' }
-    if (-not $loaded) { return 'refused' }
-    if (-not $written) { Write-Log "Note: Steam loaded the new library $($Library.Path), no write of libraryfolders.vdf seen." }
-    return 'ok'
+    $r = Wait-SteamLibraryAccepted $seCfg.SteamRoot $Library $Offset $libraryAcceptSec
+    if ($r.Note) { Write-Log $r.Note }
+    return $r.State
 }
 
 # Takes back a new library Steam did not take ($State 'refused') or after which Steam lost libraries
@@ -1032,7 +964,7 @@ function Install-Game([string]$appId) {
         } else {
             $total = [int64]$sizeBytes
             $missing = [math]::Max([int64]0, $total - (Get-InstalledSize $manifestPath))
-            $reserve = [math]::Max([int64]$spaceReserveMin, [int64]($total * $spaceReserveShare))
+            $reserve = Get-SteamSpaceReserve $total
             $neededBytes = $missing + $reserve
             $freeBytes = Get-FreeBytes $gameLibrary
             $test = if ($null -ne (Get-TestFreeGb $gameLibrary)) { ' (TEST VALUE from space_test_free_gb.txt)' } else { '' }

@@ -91,6 +91,43 @@ def needed_gb(size_bytes: float) -> float:
     return size_gb + max(RESERVE_MIN_GB, size_gb * RESERVE_SHARE)
 
 
+def move_needed_gb(game: dict[str, Any]) -> float | None:
+    """Space moving an installed game needs on the target drive, as move.ps1 counts it (PROTOCOL.md
+    "Move"): size_mb + workshop_mb of the library plus the reserve of an install, max(5 GB, 10 % of
+    size_mb); None when the size is not known."""
+    size_gb = _num(game.get("size_mb")) / 1024
+    if size_gb <= 0:
+        return None
+    return size_gb + max(0.0, _num(game.get("workshop_mb"))) / 1024 + max(RESERVE_MIN_GB, size_gb * RESERVE_SHARE)
+
+
+def drive_rank(drive: dict[str, Any]) -> tuple[int, int]:
+    """The order in which drives are offered: those with a Steam library before those without one
+    (the PC creates one there), an SSD before others; sorted stably, so the PC's order stays next."""
+    return (0 if drive.get("library") else 1, 0 if str(drive.get("media") or "").lower() == "ssd" else 1)
+
+
+def move_targets(game: dict[str, Any], drives: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The drives an installed game fits on when moved (move_needed_gb), not its own drive, in the
+    order of drive_rank; [] when its size or its drive is not known or it is on a drive that is
+    not there."""
+    needed = move_needed_gb(game)
+    own = drive_letter(game.get("drive"))
+    if needed is None or not own or game.get("unavailable"):
+        return []
+    fitting = []
+    for drive in drives:
+        free = drive.get("free_gb")
+        if drive.get("drive") == own or free is None:
+            continue
+        try:
+            if float(free) >= needed:
+                fitting.append(drive)
+        except (TypeError, ValueError):
+            continue
+    return sorted(fitting, key=drive_rank)
+
+
 def fits(size_bytes: float | None, free_gb: Any) -> bool | None:
     """Whether a first install of this size fits into free_gb (install.ps1 refuses when free is less
     than needed); None when the size or the free space is not known."""
@@ -127,14 +164,16 @@ def deletion_candidates(
     exclude: Iterable[str] = (),
     recent_since: str = "",
     auto_pending: Iterable[str] = (),
+    limit: int | None = SUGGEST_LIMIT,
 ) -> list[dict[str, Any]]:
     """Installed games whose removal alone frees enough on the drive of a no_space entry: only games
     on that drive (upper-case letters compared), each at least as big as what lacks. The largest
     first; games last played on or after recent_since (YYYY-MM-DD) after them, games with an
     automatic update pending last. Never a game of exclude (the running game, those a job, the
     queue or after_game holds, the games without space), nor one on a drive that is not there
-    (unavailable). At most SUGGEST_LIMIT; [] when none frees enough alone (no combinations), or the
-    entry has no drive."""
+    (unavailable). At most limit (None: all); [] when none frees enough alone (no combinations), or
+    the entry has no drive. The games to move off the drive instead are the same in the same order,
+    those that fit on another drive (move_targets)."""
     letter = drive_letter(no_space.get("drive"))
     if not letter:
         return []
@@ -152,7 +191,7 @@ def deletion_candidates(
         recent = bool(recent_since) and str(game.get("last_played") or "") >= recent_since
         found.append(((appid in pending, recent, -size_gb), game))
     found.sort(key=lambda pair: pair[0])
-    return [game for _, game in found[:SUGGEST_LIMIT]]
+    return [game for _, game in (found if limit is None else found[:limit])]
 
 
 def frees_enough_alone(library: Iterable[dict[str, Any]], no_space: dict[str, Any]) -> bool | None:

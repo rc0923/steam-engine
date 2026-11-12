@@ -1,5 +1,5 @@
-"""Steam jobs: install/update, uninstall and launch through the Steam agent, with a queue, and the
-automatic updates.
+"""Steam jobs: install/update, uninstall, move and launch through the Steam agent, with a queue, and
+the automatic updates.
 
 The lists live in the integration's store (.storage/steam_engine.lists): job (games handed to the
 PC whose end was not seen yet), queue (games waiting for the running job), after_game (games not
@@ -55,6 +55,12 @@ by the result push, which leaves these games out), the games sent there are reme
 until their next end that is not 'a game was running' (overflowed: the result push says where they
 went and why, whatever the result). If the overflow drive has no room either, the push "not enough
 space" follows as for any game.
+
+Moves (async_move): one game to another drive, by hand only. The PC runs one Steam job at a time, so
+installs wait in the queue while a move runs (steam_move.py tells), and a move is not sent while an
+install job runs or is being handed over, or a game runs (Steam cannot be closed then). After a
+successful move the agent sends the library by itself; if it still shows the game on the old drive
+after MOVE_LIBRARY_CHECK, it is asked for once.
 """
 
 from __future__ import annotations
@@ -92,8 +98,9 @@ from .game_size import known_game_bytes
 from .parts import Part, start_task, wait_until
 from .pc_power import PcPower
 from .pc import UNNAMED, PcNames
-from .push import TAG_LAUNCH, TAG_PROGRESS, TAG_UNINSTALL, send_push
+from .push import TAG_LAUNCH, TAG_MOVE, TAG_PROGRESS, TAG_UNINSTALL, send_push
 from .space import drive_letter, drives_of, find_drive, needed_gb
+from .steam_move import SteamMove
 from .steam_progress import SteamProgress
 from .steam_updates import EVENT_CHECK_DONE, SteamUpdates
 from .texts import Texts
@@ -107,6 +114,8 @@ SEND_WAIT = timedelta(seconds=60)  # per try: the agent must report a state of t
 LAUNCH_NOTE_RETRY = timedelta(minutes=1)
 QUEUE_DELAY = 20  # seconds after the end of a job before the queue moves on (unless a job starts)
 AUTO_TRIES = 2  # automatic jobs per game and public state (a second try after a failed one)
+# After a successful move: the library is asked for if it does not show the game on its new drive by then
+MOVE_LIBRARY_CHECK = timedelta(seconds=90)
 # Lists in the store
 JOB = "job"
 QUEUE = "queue"
@@ -164,11 +173,13 @@ class SteamJobs(Part):
         updates: SteamUpdates,
         agent: AgentEntities,
         hours: ActiveHours,
+        move: SteamMove,
         names: PcNames = UNNAMED,
     ) -> None:
         super().__init__(hass)
         self.names = names
         self._entry = entry
+        self.move = move
         self.tx = Texts(hass)
         self.agent = agent
         self.hours = hours
@@ -202,6 +213,9 @@ class SteamJobs(Part):
         self._targets: dict[str, str] = {}
         self._draining = False  # _install_waiting runs
         self._uninstall_sent: dict[str, datetime] = {}
+        self._move_sent: dict[str, datetime] = {}  # against a double tap; dropped once the PC answers
+        self._move_was_active = False
+        self._library_timer: CALLBACK_TYPE | None = None
         # The reason code of each game of the running job that failed (live error states)
         self._fail_codes: dict[str, str] = {}
         # The games of the end just seen that go to the overflow drive (set before the pushes of
@@ -245,6 +259,10 @@ class SteamJobs(Part):
         self._unsubs.append(self.hours.async_add_listener(self._on_hours))
         self._unsubs.append(self._cancel_queue_timer)
         self._unsubs.append(self._cancel_note_timer)
+        self._unsubs.append(self.move.async_add_listener(self._on_move_change))
+        self._unsubs.append(self.move.async_add_move_listener(self._on_move))
+        self._unsubs.append(self._cancel_library_timer)
+        self._move_was_active = self.move.active
         # A note for the lock script left by an earlier run (restart or reload during a game start,
         # or the option switched off since): nothing of this run set it
         start_task(self.hass, self._entry, self._clear_launch_note(at_start=True), "launch note")
@@ -664,7 +682,7 @@ class SteamJobs(Part):
         _schedule_queue."""
         try:
             async with self._lock:
-                if self.job_running() or not self._has_open():
+                if self.job_running() or self.move.active or not self._has_open():
                     return
                 if not self._agent_online():
                     _LOGGER.info("Steam job waits for the agent: %s", self._list(JOB) + self._sendable_queue())
@@ -717,7 +735,8 @@ class SteamJobs(Part):
                 await self._leave_waiting(appids)
                 _LOGGER.info("Outside the active hours, waiting for them: %s", new)
                 return {"queued": bool(new), "sent": False, "deferred": True}
-            if self.job_running():
+            if self.job_running() or self.move.active:
+                # A move runs: the PC would hold the job back and fail it after 10 minutes
                 open_ids = set(self._list(JOB)) | set(self._list(QUEUE))
                 new = [i for i in appids if i not in open_ids]
                 await self._set_list(QUEUE, self._list(QUEUE) + new)
@@ -832,7 +851,7 @@ class SteamJobs(Part):
         the queue; games waiting for a game to close go once it is closed (_drain_waiting)."""
         async with self._lock:
             held = [i for i in self._held() if i in self._lists[QUEUE]]
-            if not held or not self.hours.is_open() or self.job_running():
+            if not held or not self.hours.is_open() or self.job_running() or self.move.active:
                 return
             drop = self._no_longer_needed(held)
             if drop:
@@ -960,6 +979,104 @@ class SteamJobs(Part):
             return {"sent": False, "reason": "publish_failed"}
         return {"sent": True}
 
+    # --- move ------------------------------------------------------------------------------
+
+    def _move_check(self, appid: str, letter: str) -> str:
+        """What speaks against moving this game to this drive as far as HA knows (the PC checks it
+        all again): a reason code, "" when nothing does. Unknown library or drives: the PC decides."""
+        games = library_games(self.hass, self.agent)
+        if games is not None:
+            found = next((g for g in games if str(g.get("appid")) == appid), None)
+            if found is None:
+                return "not_installed"
+            if found.get("unavailable"):
+                return "drive_unavailable"
+            if drive_letter(found.get("drive")) == drive_letter(letter):
+                return "same_drive"
+        drives = drives_of(self.hass, self.names)
+        if drives and find_drive(drives, letter) is None:
+            return "drive_unavailable"
+        return ""
+
+    def _move_blocked(self) -> str:
+        """What keeps a move from starting on a PC that is on: a reason code or ""."""
+        if self.move.active or self.job_running() or self._queue_timer is not None or self._lock.locked():
+            # One Steam job at a time; the queue is about to move on, or a job is being handed over
+            # (waking the PC, waiting for the agent to accept it)
+            return "job_running"
+        if self.game_running():
+            return "game_running"  # Steam cannot be closed while a game runs
+        return ""
+
+    async def async_move(self, appid: str, drive: str) -> dict[str, Any]:
+        """Move an installed game to the Steam library on another drive (a lower-case letter; one
+        without a library gets a new one). Wakes the PC like an uninstall. The progress and the
+        result arrive on steam/move (steam_move.py; push from steam_notify.py)."""
+        appid = str(appid).strip()
+        letter = str(drive or "").strip()[:1].lower()
+        if not appid.isdigit():
+            return {"sent": False, "reason": "invalid_appid"}
+        if not protocol.valid_drive(letter):
+            return {"sent": False, "reason": "invalid_drive"}
+        if reason := self._move_check(appid, letter) or self._move_blocked():
+            return {"sent": False, "reason": reason}
+        now = dt_util.utcnow()
+        last = self._move_sent.get(appid)
+        if last is not None and now - last < UNINSTALL_GUARD:
+            _LOGGER.info("Move of %s ignored, sent %s s ago", appid, int((now - last).total_seconds()))
+            return {"sent": False, "reason": "already_sent"}
+        self._move_sent[appid] = now
+        if not await self._agent_ready("move_failed_title", TAG_MOVE, "mdi:folder-alert-outline"):
+            self._move_sent.pop(appid, None)  # a retry once the PC is on goes through
+            return {"sent": False, "reason": "agent_offline"}
+        # After a wake the library and the state of the PC are fresh only now
+        if reason := self._move_check(appid, letter) or self._move_blocked():
+            self._move_sent.pop(appid, None)
+            return {"sent": False, "reason": reason}
+        self.move.expect(appid, letter)
+        if not await self._try_publish(f"move:{appid}@{letter}"):
+            self.move.not_sent()
+            self._move_sent.pop(appid, None)
+            return {"sent": False, "reason": "publish_failed"}
+        _LOGGER.info("Move of %s to %s sent", appid, drive_letter(letter))
+        return {"sent": True}
+
+    @callback
+    def _on_move_change(self) -> None:
+        """A move ended (or counts as ended): the queue that waited for it moves on."""
+        was, self._move_was_active = self._move_was_active, self.move.active
+        if was and not self.move.active and self._has_open():
+            self._schedule_queue()
+
+    @callback
+    def _on_move(self, kind: str, data: dict[str, Any], live: bool) -> None:
+        """The PC answered a move (or it counts as ended): it may be asked for again at once, also
+        to another drive after a refusal. A successful one: the library must show the game on its
+        new drive soon."""
+        if kind in ("ended", "silent"):
+            self._move_sent.pop(str(data.get("appid")), None)
+        if kind != "ended" or not live or data.get("state") != "ok":
+            return
+        self._cancel_library_timer()
+        appid, target = str(data.get("appid")), drive_letter(data.get("drive"))
+
+        @callback
+        def check(_now: datetime) -> None:
+            self._library_timer = None
+            games = library_games(self.hass, self.agent) or []
+            found = next((g for g in games if str(g.get("appid")) == appid), None)
+            if found is not None and target and drive_letter(found.get("drive")) != target:
+                _LOGGER.info("The library still shows %s on %s after its move: asked for again", appid, found.get("drive"))
+                start_task(self.hass, self._entry, self.updates.async_refresh_library(), "library after move")
+
+        self._library_timer = async_call_later(self.hass, MOVE_LIBRARY_CHECK, check)
+
+    @callback
+    def _cancel_library_timer(self) -> None:
+        if self._library_timer is not None:
+            self._library_timer()
+            self._library_timer = None
+
     # --- launch ----------------------------------------------------------------------------
 
     async def async_launch(self, appid: str) -> dict[str, Any]:
@@ -975,6 +1092,8 @@ class SteamJobs(Part):
             return {"sent": False, "reason": "invalid_appid"}
         if self.game_running():
             return {"sent": False, "reason": "game_running"}
+        if self.move.active:
+            return {"sent": False, "reason": "moving"}  # Steam is closed for a moment during a move
         noted = False
 
         async def leave_note() -> None:

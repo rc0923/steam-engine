@@ -436,6 +436,24 @@
         }
       }
     },
+    "move": {
+      "name": "Move game",
+      "description": "Moves an installed game to the Steam library on another drive through the Steam agent, waking the PC if needed. A drive without a Steam library gets a new one. Steam is closed for a moment near the end; the old folder is deleted only once Steam has the game on the new drive. Not while a game runs or another Steam job runs. Without a response variable the caller does not wait. Response: sent, reason.",
+      "fields": {
+        "appid": {
+          "name": "App ID",
+          "description": "Steam app ID of an installed game."
+        },
+        "drive": {
+          "name": "Drive",
+          "description": "The letter of the drive to move the game to (e.g. E)."
+        },
+        "pc": {
+          "name": "PC",
+          "description": "Only with several PCs on one Home Assistant: the name of the PC (as set on the PC). Empty: the only PC, or the PC without a name."
+        }
+      }
+    },
     "refresh": {
       "name": "Sync now",
       "description": "Asks the PC for its game library (when the agent is online), then checks for updates and new purchases. Response: library_refreshed, games (updates), skipped, new_purchases, owned_skipped.",
@@ -574,6 +592,9 @@
     },
     "game_running": {
       "message": "A game is already running on the PC."
+    },
+    "moving": {
+      "message": "A game is being moved to another drive on the PC; Steam is closed for a moment then. Try again when it is done."
     },
     "no_wake_entity": {
       "message": "No entity to switch the PC on is chosen (Steam Engine > Configure > PC)."

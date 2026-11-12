@@ -219,6 +219,13 @@ try {
             $name = if ($c -match '"name"\s+"([^"]*)"') { $matches[1] } else { '' }
             $buildid = if ($c -match '"buildid"\s+"(\d+)"') { $matches[1] } else { '' }
             $sizeOnDisk = if ($c -match '"SizeOnDisk"\s+"(\d+)"') { [int64]$matches[1] } else { 0 }
+            # Workshop content: SizeOnDisk of appworkshop_<appid>.acf (moving a game needs this space too)
+            $workshopMb = 0
+            $wsAcf = [System.IO.Path]::Combine($acf.DirectoryName, 'workshop', ('appworkshop_{0}.acf' -f $appid))
+            if ([System.IO.File]::Exists($wsAcf)) {
+                $wc = Read-SharedTextFile $wsAcf
+                if ($wc -and $wc -match '"SizeOnDisk"\s+"(\d+)"') { $workshopMb = [math]::Round([int64]$matches[1] / 1MB) }
+            }
             # the first manifest of a game wins, like for the library entry and the depots
             if ($c -match '"LastUpdated"\s+"(\d+)"' -and [int64]$matches[1] -gt 0 -and -not $lastUpdated.ContainsKey([string]$appid)) {
                 $lastUpdated[[string]$appid] = [DateTimeOffset]::FromUnixTimeSeconds([int64]$matches[1]).LocalDateTime
@@ -241,6 +248,7 @@ try {
                 name        = $name
                 buildid     = [string]$buildid
                 size_mb     = [math]::Round($sizeOnDisk / 1MB)
+                workshop_mb = $workshopMb
                 drive       = $libDrive
                 last_played = if ($lp -gt 0) { [DateTimeOffset]::FromUnixTimeSeconds($lp).LocalDateTime.ToString('yyyy-MM-dd', $inv) } else { '' }
             }
@@ -258,7 +266,8 @@ try {
             foreach ($g in @($raw)) {
                 $cache[[string]$g.appid] = [ordered]@{
                     appid = [string]$g.appid; name = [string]$g.name; buildid = [string]$g.buildid
-                    size_mb = $g.size_mb; drive = $null; last_played = [string]$g.last_played
+                    size_mb = $g.size_mb; workshop_mb = $(if ($null -ne $g.workshop_mb) { $g.workshop_mb } else { 0 })
+                    drive = $null; last_played = [string]$g.last_played
                 }
             }
         } catch {

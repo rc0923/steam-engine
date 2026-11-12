@@ -182,10 +182,14 @@ class SteamNotInstalledSensor(_SourceSensor[SteamOwned], RestoreEntity):
 
 
 class SteamDownloadProgressSensor(_SourceSensor[SteamProgress]):
-    """Percentage of the running Steam job (0 when none runs), attributes job and queue."""
+    """Percentage of the running Steam job (0 when none runs), attributes job and queue, and for the
+    card move (the move to another drive that runs) and move_result (the last one's end), see
+    SteamMove.attributes."""
 
     _attr_icon = "mdi:progress-download"
     _attr_native_unit_of_measurement = "%"
+    # The move changes every few seconds while it runs; the card reads it live, the history needs it not
+    _unrecorded_attributes = frozenset({"move", "move_result"})
 
     def __init__(self, entry: ConfigEntry, progress: SteamProgress, jobs: SteamJobs) -> None:
         super().__init__(entry, progress, KEY_DOWNLOAD_PROGRESS, ENTITY_DOWNLOAD_PROGRESS)
@@ -193,6 +197,7 @@ class SteamDownloadProgressSensor(_SourceSensor[SteamProgress]):
 
     async def async_added_to_hass(self) -> None:
         self.async_on_remove(self._jobs.async_add_listener(self._on_update))
+        self.async_on_remove(self._jobs.move.async_add_listener(self._on_update))
         await super().async_added_to_hass()
 
     @property
@@ -201,7 +206,7 @@ class SteamDownloadProgressSensor(_SourceSensor[SteamProgress]):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        return {"job": self._jobs.job, "queue": self._jobs.queue}
+        return {"job": self._jobs.job, "queue": self._jobs.queue, **self._jobs.move.attributes}
 
 
 # The old fixed CDN path, for a game the Steam store has not answered for yet (steam_images.py)

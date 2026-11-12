@@ -1636,3 +1636,173 @@ test('the tab Space opens a drive to list its games, a button with aria-expanded
   const oldHtml = card.RENDERERS.tiles.free({ lang: 'en', locale: 'en', m: old, config, openDrive: 'f' });
   assert.doesNotMatch(oldHtml, /dhead|dgames|\d games/);
 });
+
+// --- moving a game to another drive ---------------------------------------------------------
+
+const OLD_F = { appid: '20', name: 'Old F', size_mb: 60 * 1024, workshop_mb: 2048, last_played: '', unavailable: false, drive: 'F:' };
+// F: (the game's drive) and C: with a library, E: (HDD) and G: (USB SSD) without one
+const moveDrives = () => card.freeSpace(freeState([
+  { ...F, free_gb: 42, media: 'ssd', bus: 'nvme' },
+  { ...C, free_gb: 50, media: 'ssd', bus: 'nvme' },
+  { ...D, drive: 'E:', free_gb: 812, media: 'hdd', bus: 'sata' },
+  { ...D, drive: 'G:', free_gb: 230, media: 'ssd', bus: 'usb' },
+]));
+const moveModel = (extra = {}) => ({
+  pcOn: true, playing: '', job: { active: false }, open: new Set(), updates: [], autoUpdate: new Set(),
+  library: [OLD_F], notInstalled: { known: true, games: [] }, names: new Map(), free: moveDrives(), move: null, ...extra,
+});
+
+test('the move and its last end come from the download progress sensor', () => {
+  const progress = state('0', {
+    job: [], queue: [],
+    move: { appid: 20, name: null, from: 'f:', drive: 'E:', phase: 'copy', percent: 41.6, copied_gb: 25, total_gb: 62 },
+    move_result: { appid: '10', name: 'Ten', from: 'E:', drive: 'F:', result: 'error', reason_code: 'no_space', warning: null, updated: '2026-11-11T18:05:00+00:00' },
+  });
+  assert.deepEqual(card.moveInfo(progress), { appid: '20', name: '', from: 'F:', drive: 'E:', phase: 'copy', percent: 42 });
+  assert.deepEqual(card.moveResultOf(progress), {
+    appid: '10', name: 'Ten', from: 'E:', drive: 'F:', ok: false, reason: 'no_space', warning: '', updated: '2026-11-11T18:05:00+00:00',
+  });
+  assert.equal(card.moveInfo(state('0', { move: null })), null);
+  assert.equal(card.moveInfo(undefined), null);
+  assert.equal(card.moveResultOf(state('0', {})), null);
+  assert.equal(card.moveMark(null), '');
+  assert.equal(card.moveMark(card.moveResultOf(progress)), '10|false|no_space|2026-11-11T18:05:00+00:00');
+  // The workshop content is kept per game (0 without)
+  const library = card.libraryGames(state('1', { games: [{ appid: '20', size_mb: 100, workshop_mb: 30 }, { appid: '21' }] }));
+  assert.deepEqual(library.map((g) => g.workshop_mb), [30, 0]);
+
+  // The model: a move counts as a job (the PC section), not as Steam downloading by itself
+  const ids = { entities: { download_progress: 'sensor.p', steam_busy: 'binary_sensor.busy' }, agent: {} };
+  const m = card.buildModel({ 'sensor.p': progress, 'binary_sensor.busy': state('on') }, ids);
+  assert.equal(m.move.appid, '20');
+  assert.equal(m.moveResult.reason, 'no_space');
+  assert.deepEqual([m.jobRunning, m.steamDownloading], [true, false]);
+  assert.equal(card.pcHold('en', { ...m, pcOn: true }), card.t('en', 'hold', { reasons: 'job running' }));
+  const chips = card.statusChips('en', { ...m, updates: [] }, 'en').filter((c) => c.key === 'move' || c.key === 'download');
+  assert.deepEqual(chips.map((c) => [c.key, c.icon, c.text]), [['move', 'mdi:folder-move-outline', 'Moving 42 %']]);
+  assert.deepEqual(card.moveDetails('de', m.move), ['F: → E:', 'kopieren']);
+  assert.deepEqual(card.moveDetails('en', { from: '', drive: 'E:', phase: 'requested' }), ['waiting for the PC']);
+});
+
+test('the sheet offers Move where Uninstall is, when the PC reports another drive', () => {
+  const config = card.normalizeConfig({ style: 'library' });
+  const actions = (m, appid = '20') => card.sheetActions(card.gameDetail('en', appid, m), m, config);
+  assert.deepEqual(actions(moveModel()), ['launch', 'auto', 'move', 'uninstall']);
+  // The drives it may go to: all others, also one alone; none without the game's drive
+  assert.deepEqual(card.moveChoices(moveModel(), OLD_F).map((d) => [d.letter, d.newLibrary]), [['c', false], ['e', true], ['g', true]]);
+  const two = moveModel({ free: card.freeSpace(freeState([{ ...F }, { ...D, drive: 'E:' }])) });
+  assert.deepEqual(card.moveChoices(two, OLD_F).map((d) => d.letter), ['e']);
+  assert.deepEqual(actions(two), ['launch', 'auto', 'move', 'uninstall']);
+  const alone = moveModel({ free: card.freeSpace(freeState([{ ...F }])) });
+  assert.deepEqual(actions(alone), ['launch', 'auto', 'uninstall']);
+  const older = moveModel({ library: [{ ...OLD_F, drive: '' }] });
+  assert.deepEqual(actions(older), ['launch', 'auto', 'uninstall']);
+  assert.deepEqual(card.moveChoices(moveModel(), { ...OLD_F, unavailable: true }), []);
+  assert.deepEqual(actions(moveModel({ free: null })), ['launch', 'auto', 'uninstall']);
+  // Not while a Steam job runs, nor for the running game
+  assert.deepEqual(actions(moveModel({ job: { active: true, appid: '9' } })), ['launch', 'auto', 'uninstall']);
+  assert.deepEqual(actions(moveModel({ playing: '20' })), ['auto']);
+  // While a move runs: no other move and no game start; the game being moved only has its switch
+  const moving = moveModel({ library: [OLD_F, { ...OLD_F, appid: '21', name: 'Other' }], move: { appid: '21', phase: 'copy', percent: 5 } });
+  assert.deepEqual(actions(moving), ['auto', 'uninstall']);
+  assert.deepEqual(actions(moving, '21'), ['auto']);
+  const detail = card.gameDetail('en', '21', moving);
+  assert.equal(detail.moving, true);
+  assert.deepEqual(card.sheetFlags('en', detail).map((f) => f.key), ['tag_moving']);
+  assert.deepEqual(card.rowState('installed', moving.library[1], moving).tags.map((x) => x.key), ['tag_moving']);
+  const tile = card.gridTile('en', 'en', 'installed', moving.library[1], moving);
+  assert.deepEqual([tile.flags.map((f) => f.key), JSON.stringify(tile).includes('5 %')], [['tag_moving'], false]);
+  // The button in the sheet, before Uninstall
+  const view = { lang: 'en', locale: 'en', config, m: moveModel(), busy: () => false, failed: () => false };
+  const html = card.RENDERERS.library.sheet(view, card.gameDetail('en', '20', view.m), actions(view.m));
+  assert.match(html, /data-action="move" data-appid="20"[\s\S]*mdi:folder-move-outline[\s\S]*<span>Move<\/span>/);
+  assert.ok(html.indexOf('data-action="move"') < html.indexOf('data-action="uninstall"'));
+});
+
+test('the move dialog: the other drives with their fit, the first fitting one preselected', () => {
+  const config = card.normalizeConfig({ show_images: false });
+  const request = { action: 'move', appid: '20', name: 'Old F' };
+  const m = moveModel();
+  // 60 GB + 2 GB workshop content + the reserve of 6 GB: 68 GB
+  assert.equal(card.neededGb(60 * 1024, 2048), 68);
+  assert.equal(card.neededGb(60 * 1024), 66);
+  const c = card.confirmContent('en', request, m, config, 'en');
+  assert.equal(c.title, 'Move Old F?');
+  assert.equal(c.text, `The game (${card.formatSize(62 * 1024, 'en')}) is copied from F: to the drive picked; Steam closes for a moment near the end. Nothing is downloaded again, the old folder is deleted at the end.`);
+  assert.deepEqual([c.ok, c.okIcon, c.tone, c.driveLabel, c.driveHint], ['Move', 'mdi:folder-move-outline', 'blue', 'Move to', '']);
+  // The game's own drive is not offered; C: (library, SSD) is too small, so the SSD without a
+  // library before the HDD without one
+  assert.deepEqual(c.drives.map((d) => [d.letter, d.media, d.fits, d.fit, d.note, d.checked]), [
+    ['c', 'SSD', false, 'does not fit (18 GB missing)', '', false],
+    ['e', 'HDD', true, 'fits', 'new Steam library', false],
+    ['g', 'SSD', true, 'fits', 'new Steam library', true],
+  ]);
+  assert.deepEqual(c.warnings, []);
+  const html = card.RENDERERS.tiles.dialog({ lang: 'en' }, c);
+  assert.match(html, /<legend>Move to<\/legend>/);
+  assert.match(html, /G:<span class="dm"> · SSD<\/span><span class="usb"/);
+  assert.match(html, /<span class="df nofit">50 GB free · does not fit \(18 GB missing\)<\/span>/);
+  // A drive picked: kept, with the warning when it does not fit
+  const picked = card.confirmContent('en', { ...request, drive: 'c' }, m, config, 'en');
+  assert.equal(picked.drives.find((d) => d.checked).letter, 'c');
+  assert.deepEqual(picked.warnings, ['Probably not enough space on C: (18 GB missing: needs 68 GB, 50 GB free).']);
+  // A library drive it fits on comes first
+  const roomy = moveModel({ free: card.freeSpace(freeState([{ ...F, media: 'ssd' }, { ...C, free_gb: 300, media: 'hdd' }, { ...D, drive: 'G:', media: 'ssd' }])) });
+  assert.equal(card.confirmContent('en', request, roomy, config, 'en').drives.find((d) => d.checked).letter, 'c');
+  // Fits nowhere: the first drive, with the warning; German; PC off
+  const full = moveModel({ free: card.freeSpace(freeState([{ ...F }, { ...C, free_gb: 10 }])) });
+  const de = card.confirmContent('de', request, { ...full, pcOn: false }, config, 'de');
+  assert.equal(de.drives.find((d) => d.checked).letter, 'c');
+  assert.deepEqual(de.warnings, ['Auf C: ist voraussichtlich nicht genug Platz (fehlen 58 GB: braucht 68 GB, frei 10 GB).']);
+  assert.equal(de.title, 'Old F verschieben?');
+  assert.ok(de.text.endsWith(card.t('de', 'confirm_pc_off')));
+  assert.equal(de.driveLabel, 'Verschieben nach');
+  // The game left the library meanwhile: no drives, the text without a size
+  const gone = card.confirmContent('en', request, moveModel({ library: [] }), config, 'en');
+  assert.deepEqual([gone.drives, gone.warnings], [[], []]);
+  assert.equal(gone.text, card.t('en', 'confirm_move_text', { drive: '?' }));
+});
+
+test('a move: its answer, its end as a message and its row while it runs', () => {
+  assert.deepEqual(card.responseMessage('en', 'move', 'Old F', { sent: true }),
+    { type: 'success', text: 'Moving Old F started', track: true });
+  assert.deepEqual(card.responseMessage('de', 'move', 'Old F', { sent: false, reason: 'same_drive' }),
+    { type: 'error', text: 'Old F: nicht ausgeführt, das Spiel liegt schon auf diesem Laufwerk', track: false });
+  assert.equal(card.responseMessage('en', 'launch', 'Raft', { sent: false, reason: 'moving' }).text, 'Raft: not done, a game is being moved');
+  assert.equal(card.reasonText('en', 'job_running'), 'another Steam job is running');
+
+  const end = (fields) => state('0', { move_result: { appid: '20', from: 'F:', drive: 'E:', updated: '2026-11-11T18:05:00+00:00', ...fields } });
+  const before = card.moveMark(card.moveResultOf(end({ result: 'ok', updated: '2026-11-10T10:00:00+00:00' })));
+  const tracked = { action: 'move', appid: '20', name: 'Old F', mark: before };
+  assert.deepEqual(card.completionMessage('en', tracked, undefined, undefined, end({ result: 'ok' })),
+    { type: 'success', text: 'Old F moved to E:' });
+  assert.match(card.completionMessage('en', tracked, undefined, undefined, end({ result: 'ok', warning: 'source_not_deleted' })).text,
+    /^Old F moved to E:; the old folder could not be deleted completely/);
+  assert.deepEqual(card.completionMessage('de', tracked, undefined, undefined, end({ result: 'error', reason_code: 'copy_failed' })),
+    { type: 'error', text: 'Old F: nicht verschoben, Kopieren fehlgeschlagen' });
+  // The end seen when it was sent, another game's end, none: not done yet
+  assert.equal(card.completionMessage('en', tracked, undefined, undefined, end({ result: 'ok', updated: '2026-11-10T10:00:00+00:00' })), null);
+  assert.equal(card.completionMessage('en', tracked, undefined, undefined, end({ appid: '21', result: 'ok' })), null);
+  assert.equal(card.completionMessage('en', tracked, undefined, undefined, undefined), null);
+
+  // While it runs: a row like a job in both styles, the percent in it, the route and the phase
+  const m = {
+    ...moveModel({ move: { appid: '20', name: 'Old F', from: 'F:', drive: 'E:', phase: 'sync', percent: 97 } }),
+    job: card.jobInfo(undefined, undefined),
+    images: {},
+  };
+  const view = { lang: 'en', locale: 'en', config: card.normalizeConfig({ show_images: false }), m, busy: () => false, failed: () => false };
+  const tile = card.RENDERERS.tiles.move(view);
+  assert.match(tile, /Moving Old F/);
+  assert.match(tile, /F: → E: · Steam closed, copying the rest/);
+  assert.match(tile, /<div class="big">97 %<\/div>/);
+  assert.match(tile, /aria-valuenow="97"/);
+  const row = card.RENDERERS.library.move(view);
+  assert.match(row, /<span class="pct">97 %<\/span>/);
+  assert.match(row, /data-k="d">F: → E: · Steam closed, copying the rest</);
+  const parts = card.RENDERERS.library.parts({ ...view, config: card.normalizeConfig({ sections: ['status'] }), tab: '' });
+  assert.ok(parts.some(([key]) => key === 'move'));
+  // Its name before the PC sent it: from the names of the model
+  const early = { ...m, move: { appid: '20', name: '', from: '', drive: 'E:', phase: 'requested', percent: 0 }, names: new Map([['20', 'Old F']]) };
+  assert.match(card.RENDERERS.library.move({ ...view, m: early }), /Moving Old F[\s\S]*waiting for the PC/);
+});

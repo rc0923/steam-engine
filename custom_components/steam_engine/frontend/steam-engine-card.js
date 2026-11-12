@@ -47,6 +47,7 @@ const REFETCH_MS = 60 * 1000; // at most one steam_engine/entities request per m
 // answer of steam_engine/entities
 export const IMAGES_RETRY_MS = [5000, 15000, 60000];
 const UNINSTALL_WATCH_MS = 15 * 60 * 1000; // watch for the game to leave the library
+const MOVE_WATCH_MS = 6 * 60 * 60 * 1000; // watch for the end of a move to another drive
 const JOB_WATCH_MS = 12 * 60 * 60 * 1000; // watch for the end of an install or update job
 const MESSAGE_MS = { success: 10000, info: 10000, error: 30000 };
 const MAX_MESSAGES = 4;
@@ -237,6 +238,47 @@ export const TEXTS = {
     reason_already_sent: 'sent a moment ago already',
     reason_publish_failed: 'the command could not be sent over MQTT',
     reason_unknown: 'no answer from the PC',
+    action_move: 'Move',
+    confirm_move_title: 'Move {name}?',
+    confirm_move_text: 'The game is copied from {drive} to the drive picked; Steam closes for a moment near the end. Nothing is downloaded again, the old folder is deleted at the end.',
+    confirm_move_text_size: 'The game ({size}) is copied from {drive} to the drive picked; Steam closes for a moment near the end. Nothing is downloaded again, the old folder is deleted at the end.',
+    move_to: 'Move to',
+    job_move: 'Moving {name}',
+    chip_moving: 'Moving {percent} %',
+    tag_moving: 'moving',
+    move_route: '{from} → {to}',
+    move_phase_requested: 'waiting for the PC',
+    move_phase_copy: 'copying',
+    move_phase_sync: 'Steam closed, copying the rest',
+    move_phase_switch: 'Steam closed, switching over',
+    move_phase_verify: 'Steam starting with the new drive',
+    move_phase_cleanup: 'deleting the old folder',
+    move_phase_rollback: 'taking the move back',
+    msg_move_sent: 'Moving {name} started',
+    msg_moved: '{name} moved to {drive}',
+    msg_moved_left: '{name} moved to {drive}; the old folder could not be deleted completely (the rest goes at the next start of the agent)',
+    msg_move_failed: '{name}: not moved, {reason}',
+    reason_job_running: 'another Steam job is running',
+    reason_moving: 'a game is being moved',
+    reason_not_installed: 'not installed',
+    reason_invalid_drive: 'invalid drive',
+    reason_invalid_request: 'invalid app ID or drive',
+    reason_drive_unavailable: 'the drive of the game or the target drive is not available',
+    reason_same_drive: 'the game is on that drive already',
+    reason_steam_busy: 'Steam is working on the game right now',
+    reason_drive_not_suitable: 'the drive cannot take a new Steam library',
+    reason_library_not_created: 'the new Steam library could not be set up',
+    reason_library_config_lost: 'Steam lost its list of libraries, the old list was put back',
+    reason_library_unreadable: 'the list of Steam libraries could not be read',
+    reason_unexpected_folder: 'unexpected install folder',
+    reason_no_space: 'not enough space on the target drive',
+    reason_target_exists: 'the target drive has files of the game already',
+    reason_copy_failed: 'copying failed',
+    reason_steam_did_not_exit: 'the Steam client did not exit',
+    reason_not_accepted: 'Steam did not take the game on the new drive',
+    reason_rollback_failed: 'the move could not be taken back yet (see the notification)',
+    reason_interrupted: 'the move was interrupted and taken back',
+    reason_unexpected_error: 'an unexpected error',
     game_fallback: 'Game {appid}',
     editor_title: 'Title (empty: none)',
     editor_pc: 'PC',
@@ -455,6 +497,47 @@ export const TEXTS = {
     reason_already_sent: 'wurde gerade erst gesendet',
     reason_publish_failed: 'der Befehl konnte nicht über MQTT gesendet werden',
     reason_unknown: 'keine Antwort vom PC',
+    action_move: 'Verschieben',
+    confirm_move_title: '{name} verschieben?',
+    confirm_move_text: 'Das Spiel wird von {drive} auf das gewählte Laufwerk kopiert; Steam wird gegen Ende kurz geschlossen. Nichts wird neu geladen, der alte Ordner wird am Ende gelöscht.',
+    confirm_move_text_size: 'Das Spiel ({size}) wird von {drive} auf das gewählte Laufwerk kopiert; Steam wird gegen Ende kurz geschlossen. Nichts wird neu geladen, der alte Ordner wird am Ende gelöscht.',
+    move_to: 'Verschieben nach',
+    job_move: '{name} wird verschoben',
+    chip_moving: 'Verschiebt {percent} %',
+    tag_moving: 'wird verschoben',
+    move_route: '{from} → {to}',
+    move_phase_requested: 'wartet auf den PC',
+    move_phase_copy: 'kopieren',
+    move_phase_sync: 'Steam geschlossen, Rest kopieren',
+    move_phase_switch: 'Steam geschlossen, umstellen',
+    move_phase_verify: 'Steam startet mit dem neuen Laufwerk',
+    move_phase_cleanup: 'alten Ordner löschen',
+    move_phase_rollback: 'Verschieben wird zurückgenommen',
+    msg_move_sent: 'Verschieben von {name} gestartet',
+    msg_moved: '{name} nach {drive} verschoben',
+    msg_moved_left: '{name} nach {drive} verschoben; der alte Ordner ließ sich nicht ganz löschen (der Rest folgt beim nächsten Start des Agenten)',
+    msg_move_failed: '{name}: nicht verschoben, {reason}',
+    reason_job_running: 'es läuft gerade ein anderer Steam-Auftrag',
+    reason_moving: 'es wird gerade ein Spiel verschoben',
+    reason_not_installed: 'nicht installiert',
+    reason_invalid_drive: 'ungültiges Laufwerk',
+    reason_invalid_request: 'ungültige App-ID oder ungültiges Laufwerk',
+    reason_drive_unavailable: 'das Laufwerk des Spiels oder das Ziellaufwerk ist nicht verfügbar',
+    reason_same_drive: 'das Spiel liegt schon auf diesem Laufwerk',
+    reason_steam_busy: 'Steam bearbeitet das Spiel gerade',
+    reason_drive_not_suitable: 'das Laufwerk kann keine neue Steam-Bibliothek aufnehmen',
+    reason_library_not_created: 'die neue Steam-Bibliothek ließ sich nicht anlegen',
+    reason_library_config_lost: 'Steam hat seine Bibliotheksliste verloren, die alte wurde zurückgespielt',
+    reason_library_unreadable: 'die Liste der Steam-Bibliotheken war nicht lesbar',
+    reason_unexpected_folder: 'unerwarteter Installationsordner',
+    reason_no_space: 'zu wenig Platz auf dem Ziellaufwerk',
+    reason_target_exists: 'auf dem Ziellaufwerk liegen schon Dateien des Spiels',
+    reason_copy_failed: 'Kopieren fehlgeschlagen',
+    reason_steam_did_not_exit: 'der Steam-Client hat sich nicht beendet',
+    reason_not_accepted: 'Steam hat das Spiel auf dem neuen Laufwerk nicht übernommen',
+    reason_rollback_failed: 'das Verschieben ließ sich noch nicht zurücknehmen (siehe Benachrichtigung)',
+    reason_interrupted: 'das Verschieben wurde unterbrochen und zurückgenommen',
+    reason_unexpected_error: 'unerwarteter Fehler',
     game_fallback: 'Spiel {appid}',
     editor_title: 'Titel (leer: keiner)',
     editor_pc: 'PC',
@@ -946,7 +1029,9 @@ export function driveOf(value) {
   return /^[A-Za-z]:?$/.test(text) ? `${text[0].toUpperCase()}:` : '';
 }
 
-/** Installed games from the agent's library sensor, sorted by name; null while the PC never reported. */
+/** Installed games from the agent's library sensor, sorted by name; null while the PC never reported.
+ * workshop_mb: the size of the game's workshop content (0 without, or from an older PC); a move
+ * copies it along. */
 export function libraryGames(state) {
   const games = attrs(state).games;
   if (!Array.isArray(games)) return null;
@@ -956,6 +1041,7 @@ export function libraryGames(state) {
       appid: String(g.appid).trim(),
       name: String(g.name || ''),
       size_mb: Number(g.size_mb) || 0,
+      workshop_mb: Math.max(0, Number(g.workshop_mb) || 0),
       last_played: typeof g.last_played === 'string' ? g.last_played : '',
       unavailable: g.unavailable === true,
       drive: driveOf(g.drive),
@@ -1047,6 +1133,54 @@ export function jobInfo(progress, status, waiting) {
     count: Number(sa.count) || 0,
     show: active || job.length > 0 || queue.length > 0,
   };
+}
+
+/** The move of a game to another drive that runs, or was sent and has no answer yet (attribute move
+ * of the download progress sensor, steam_move.py): { appid, name ('' before the PC named it), from
+ * and drive ("F:", '' unknown), phase ('requested' until the PC's first message, then copy, sync,
+ * switch, verify, cleanup or rollback), percent (0-100) }; null while none runs. */
+export function moveInfo(progress) {
+  const a = attrs(progress).move;
+  if (!a || typeof a !== 'object' || !validAppid(a.appid)) return null;
+  return {
+    appid: String(a.appid).trim(),
+    name: String(a.name || ''),
+    from: driveOf(a.from),
+    drive: driveOf(a.drive),
+    phase: String(a.phase || ''),
+    percent: percentOf(a.percent),
+  };
+}
+
+/** The last end of a move (attribute move_result): { appid, name, from, drive, ok, reason (the
+ * reason_code of a failure, '' else), warning ('source_not_deleted' or ''), updated }; null
+ * without one. */
+export function moveResultOf(progress) {
+  const a = attrs(progress).move_result;
+  if (!a || typeof a !== 'object' || !validAppid(a.appid)) return null;
+  return {
+    appid: String(a.appid).trim(),
+    name: String(a.name || ''),
+    from: driveOf(a.from),
+    drive: driveOf(a.drive),
+    ok: a.result === 'ok',
+    reason: a.result === 'ok' ? '' : String(a.reason_code || ''),
+    warning: a.warning ? String(a.warning) : '',
+    updated: String(a.updated || ''),
+  };
+}
+
+/** A fingerprint of the last move end, taken when a move is sent: an end equal to it is older. */
+export function moveMark(result) {
+  return result ? `${result.appid}|${result.ok}|${result.reason}|${result.updated}` : '';
+}
+
+/** The phase of a running move and where it goes, as texts ("F: → E:", "copying"). */
+export function moveDetails(lang, move) {
+  const details = [];
+  if (move.from && move.drive) details.push(t(lang, 'move_route', { from: move.from, to: move.drive }));
+  if (move.phase && `move_phase_${move.phase}` in TEXTS.en) details.push(t(lang, `move_phase_${move.phase}`));
+  return details;
 }
 
 const CLOCK = /^([01]?\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?$/;
@@ -1200,15 +1334,27 @@ export function installData(appid, drive) {
  * without a library (newLibrary true: the PC creates a Steam library there), one per letter. Only
  * with at least two (one drive is no choice); [] otherwise. */
 export function driveChoices(m) {
+  const choices = allDrives(m);
+  return choices.length >= 2 ? choices : [];
+}
+
+function allDrives(m) {
   const free = m && m.free;
   const drives = free && Array.isArray(free.drives) ? free.drives : [];
   const others = free && Array.isArray(free.noLibrary) ? free.noLibrary : [];
   const seen = new Set();
-  const choices = [
+  return [
     ...drives.map((d) => ({ ...d, newLibrary: false })),
     ...others.map((d) => ({ ...d, newLibrary: true })),
   ].filter((d) => d.letter && !seen.has(d.letter) && seen.add(d.letter));
-  return choices.length >= 2 ? choices : [];
+}
+
+/** The drives an installed game may be moved to: those of driveChoices but its own (also a single
+ * one); [] when its drive is not known (an older PC) or not there. */
+export function moveChoices(m, game) {
+  const own = game ? driveOf(game.drive) : '';
+  if (!own || game.unavailable) return [];
+  return allDrives(m).filter((d) => d.letter !== own[0].toLowerCase());
 }
 
 /** The reserve of the space check before an install: 10 % of the game size, at least 5 GB. Must
@@ -1217,19 +1363,21 @@ export const SPACE_RESERVE_SHARE = 0.1;
 export const SPACE_RESERVE_MIN_GB = 5;
 
 /** The space in GB a first install of a game needs, as install.ps1 counts it: its install size (in
- * MB) plus the reserve. 0 when the size is unknown. */
-export function neededGb(sizeMb) {
+ * MB) plus the reserve. 0 when the size is unknown. extraMb: what comes on top without a reserve of
+ * its own (the workshop content a move copies along; move.ps1 counts it so). */
+export function neededGb(sizeMb, extraMb = 0) {
   const size = Number(sizeMb);
   if (!Number.isFinite(size) || size <= 0) return 0;
   const gb = size / 1024;
-  return gb + Math.max(SPACE_RESERVE_MIN_GB, gb * SPACE_RESERVE_SHARE);
+  const extra = Math.max(0, Number(extraMb) || 0) / 1024;
+  return gb + extra + Math.max(SPACE_RESERVE_MIN_GB, gb * SPACE_RESERVE_SHARE);
 }
 
 /** Whether a game of sizeMb fits on a drive with freeGb free, by the rule of install.ps1 (it stops
  * when the free space is below the size plus the reserve): { fits, needed (GB), missing (GB, 0
  * when it fits) }; null when the size or the free space is unknown (no check, as on the PC). */
-export function driveFit(sizeMb, freeGb) {
-  const needed = neededGb(sizeMb);
+export function driveFit(sizeMb, freeGb, extraMb = 0) {
+  const needed = neededGb(sizeMb, extraMb);
   const free = Number(freeGb);
   if (!needed || !Number.isFinite(free) || free < 0) return null;
   return free >= needed ? { fits: true, needed, missing: 0 } : { fits: false, needed, missing: needed - free };
@@ -1245,10 +1393,10 @@ export function installDrive(m) {
 /** The first drive of choices a game of sizeMb fits on: the drives with a library before those
  * without one, an SSD before others, otherwise in the order of choices; null when none fits or the
  * size is unknown. */
-export function firstFittingDrive(choices, sizeMb) {
+export function firstFittingDrive(choices, sizeMb, extraMb = 0) {
   const rank = (d) => (d.newLibrary ? 2 : 0) + (d.media === 'ssd' ? 0 : 1);
   const fitting = (choices || []).filter((d) => {
-    const fit = driveFit(sizeMb, d.free_gb);
+    const fit = driveFit(sizeMb, d.free_gb, extraMb);
     return fit && fit.fits;
   });
   return fitting.map((d, i) => [d, i]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).map((x) => x[0])[0] || null;
@@ -1257,8 +1405,8 @@ export function firstFittingDrive(choices, sizeMb) {
 /** The warning of an install dialog when the game probably does not fit on the drive it goes to;
  * '' when it fits or that is not known. Needed and missing rounded up like the drive rows (the PC
  * sends free_gb rounded down), so the numbers can never look equal. */
-function noSpaceWarning(lang, locale, drive, sizeMb) {
-  const fit = drive ? driveFit(sizeMb, drive.free_gb) : null;
+function noSpaceWarning(lang, locale, drive, sizeMb, extraMb = 0) {
+  const fit = drive ? driveFit(sizeMb, drive.free_gb, extraMb) : null;
   if (!fit || fit.fits) return '';
   return t(lang, 'warn_no_space', {
     drive: drive.label,
@@ -1340,16 +1488,17 @@ export function buildModel(states, ids, timeZone = '', images = null) {
   const network = st(agent.network);
   const steamBusySensor = isOn(own.steam_busy);
   const steamDownloading = isOn(agent.steam_downloading);
+  const move = moveInfo(st(own.download_progress));
   return {
     pcOn: !!pc && pc.state === 'on',
     agentOnline: isOn(agent.agent_online),
     steamBusy: job.active || steamBusySensor || steamDownloading,
     gameRunning: !!current || isOn(agent.game_running),
     // What keeps the PC busy, for the status lines and the warnings of a forced shut down: a job of
-    // the integration, or Steam downloading by itself (Steam busy without our job is that, or a job
-    // being handed over)
-    jobRunning: job.active,
-    steamDownloading: steamDownloading || (steamBusySensor && !job.active),
+    // the integration (also a move to another drive), or Steam downloading by itself (Steam busy
+    // without our job is that, or a job being handed over)
+    jobRunning: job.active || !!move,
+    steamDownloading: steamDownloading || (steamBusySensor && !job.active && !move),
     pluginBusy: isOn(own.plugin_busy),
     pluginBusyBy: asIds(attrs(st(own.plugin_busy)).busy_by),
     steamRunning: onOff(agent.steam_running),
@@ -1382,6 +1531,9 @@ export function buildModel(states, ids, timeZone = '', images = null) {
     notInstalled,
     job,
     open: new Set([...job.job, ...job.queue]),
+    // A move to another drive that runs (null when none) and the last one's end
+    move,
+    moveResult: moveResultOf(st(own.download_progress)),
     current,
     playing: current ? current.appid : '',
     purchasesEntity: own.auto_install_purchases || '',
@@ -1581,9 +1733,10 @@ export function statusChips(lang, m, locale) {
     : { key: 'pc', tone: 'neutral', icon: 'mdi:power-off', text: t(lang, 'pc_off') });
   if (m.job && m.job.appid) {
     chips.push({ key: 'download', tone: 'blue', icon: 'mdi:download', text: t(lang, 'chip_downloading', { percent: m.job.percent }) });
-  } else if (m.steamDownloading) {
+  } else if (m.steamDownloading && !m.move) {
     chips.push({ key: 'download', tone: 'blue', icon: 'mdi:download', text: t(lang, 'chip_steam_downloading') });
   }
+  if (m.move) chips.push({ key: 'move', tone: 'blue', icon: 'mdi:folder-move-outline', text: t(lang, 'chip_moving', { percent: m.move.percent }) });
   chips.push(m.updates.length
     ? { key: 'updates', tone: 'blue', icon: 'mdi:update', text: tn(lang, 'updates_count', m.updates.length) }
     : { key: 'updates', tone: 'green', icon: 'mdi:check-circle-outline', text: t(lang, 'all_up_to_date') });
@@ -1610,6 +1763,11 @@ export function rowState(list, game, m) {
   if (list === 'installed' && m && game.appid === m.playing) {
     tone = 'green';
     tag('badge_playing', 'green');
+  }
+  if (list === 'installed' && m && m.move && m.move.appid === game.appid) {
+    // No percent either (see below)
+    if (tone === 'neutral') tone = 'blue';
+    tag('tag_moving', 'blue');
   }
   if (running) {
     if (tone === 'neutral') tone = 'blue';
@@ -1662,6 +1820,7 @@ export function confirmContent(lang, request, m, config, locale) {
       ...texts, cancel, tone: 'red', icon: PC_ICONS[pc], okTone: 'danger', okIcon: PC_ICONS[pc], image: '', drives: [], driveLabel: '', driveHint: '',
     };
   }
+  if (request.action === 'move') return moveConfirm(lang, request, m, config, locale);
   const uninstall = request.action === 'uninstall';
   const size = formatSize(request.size, locale);
   let text;
@@ -1676,23 +1835,7 @@ export function confirmContent(lang, request, m, config, locale) {
   const preselected = better || star;
   const picked = choices.find((d) => request.drive && d.letter === request.drive) || preselected;
   const driveHint = better && picked === better ? t(lang, 'drive_preselected', { full: star.label, drive: better.label }) : '';
-  const drives = choices.map((d) => {
-    const fit = driveFit(sizeMb, d.free_gb);
-    let fitText = '';
-    if (fit) fitText = fit.fits ? t(lang, 'drive_fits') : t(lang, 'drive_no_fit', { missing: formatGb(Math.ceil(fit.missing), locale) });
-    return {
-      letter: d.letter,
-      label: d.label,
-      free: Number.isFinite(d.free_gb) ? t(lang, 'free_most', { free: formatGb(d.free_gb, locale) }) : '',
-      note: d.newLibrary ? t(lang, 'drive_new_library') : '',
-      usb: d.bus === 'usb',
-      media: d.media ? t(lang, `drive_${d.media}`) : '',
-      fits: fit ? fit.fits : null,
-      fit: fitText,
-      default: d.default,
-      checked: d === picked,
-    };
-  });
+  const drives = choices.map((d) => driveOption(lang, locale, d, d === picked, sizeMb));
   const warning = uninstall ? '' : noSpaceWarning(lang, locale, choices.length ? picked : installDrive(m), sizeMb);
   return {
     title: t(lang, uninstall ? 'confirm_uninstall_title' : 'confirm_install_title', { name: request.name }),
@@ -1711,12 +1854,69 @@ export function confirmContent(lang, request, m, config, locale) {
   };
 }
 
+/** One drive row of the install or move dialog (see confirmContent). */
+function driveOption(lang, locale, d, checked, sizeMb, extraMb = 0) {
+  const fit = driveFit(sizeMb, d.free_gb, extraMb);
+  let fitText = '';
+  if (fit) fitText = fit.fits ? t(lang, 'drive_fits') : t(lang, 'drive_no_fit', { missing: formatGb(Math.ceil(fit.missing), locale) });
+  return {
+    letter: d.letter,
+    label: d.label,
+    free: Number.isFinite(d.free_gb) ? t(lang, 'free_most', { free: formatGb(d.free_gb, locale) }) : '',
+    note: d.newLibrary ? t(lang, 'drive_new_library') : '',
+    usb: d.bus === 'usb',
+    media: d.media ? t(lang, `drive_${d.media}`) : '',
+    fits: fit ? fit.fits : null,
+    fit: fitText,
+    default: d.default,
+    checked,
+  };
+}
+
+/** The confirmation of a move ({ action: 'move', appid, name, drive? }): the game is looked up in
+ * the library for its drive and its size with the workshop content; the drives are the others
+ * (moveChoices), with the fit by the rule of move.ps1 (the size of the game and its workshop content
+ * plus the reserve of an install). Checked is the drive picked, else the first one the game fits on
+ * (drives with a library first, an SSD before others), else the first one; the warning when it
+ * probably does not fit on the drive checked. */
+function moveConfirm(lang, request, m, config, locale) {
+  const library = m && Array.isArray(m.library) ? m.library : [];
+  const game = library.find((g) => g.appid === String(request.appid)) || null;
+  const sizeMb = game ? game.size_mb : 0;
+  const extraMb = game ? game.workshop_mb || 0 : 0;
+  const size = formatSize(sizeMb + extraMb, locale);
+  const from = game ? driveOf(game.drive) : '';
+  let text = t(lang, size ? 'confirm_move_text_size' : 'confirm_move_text', { size, drive: from || '?' });
+  if (m && !m.pcOn) text += ` ${t(lang, 'confirm_pc_off')}`;
+  const choices = moveChoices(m, game);
+  const picked = choices.find((d) => request.drive && d.letter === request.drive)
+    || firstFittingDrive(choices, sizeMb, extraMb) || choices[0] || null;
+  const drives = choices.map((d) => driveOption(lang, locale, d, d === picked, sizeMb, extraMb));
+  const warning = noSpaceWarning(lang, locale, picked, sizeMb, extraMb);
+  return {
+    title: t(lang, 'confirm_move_title', { name: request.name }),
+    text,
+    warnings: warning ? [warning] : [],
+    ok: t(lang, 'action_move'),
+    cancel: t(lang, 'cancel'),
+    tone: 'blue',
+    icon: 'mdi:folder-move-outline',
+    okTone: 'fill',
+    okIcon: 'mdi:folder-move-outline',
+    image: config && config.show_images && request.appid ? steamImageUrl(m && m.images, request.appid, 'header') : '',
+    drives,
+    driveLabel: drives.length ? t(lang, 'move_to') : '',
+    driveHint: '',
+  };
+}
+
 // --- library style: grid tiles and the game sheet ---------------------------------------------
 
 /** The icon of each state flag on a capsule of the library style. */
 export const FLAG_ICONS = {
   badge_playing: 'mdi:play',
   tag_downloading: 'mdi:download',
+  tag_moving: 'mdi:folder-move-outline',
   badge_queued: 'mdi:timer-sand',
   badge_deferred: 'mdi:clock-outline',
   tag_update: 'mdi:update',
@@ -1739,7 +1939,7 @@ export function gridTile(lang, locale, list, game, m) {
   const name = game.name || gameName(lang, m && m.names, game.appid);
   const state = rowState(list, game, m);
   const flags = state.tags.filter((tag) => tag.key !== 'badge_auto').map((tag) => flag(lang, tag.key, tag.tone));
-  const busy = flags.some((f) => ['tag_downloading', 'badge_queued', 'badge_deferred'].includes(f.key));
+  const busy = flags.some((f) => ['tag_downloading', 'tag_moving', 'badge_queued', 'badge_deferred'].includes(f.key));
   if (list === 'updates' && !busy) flags.push(flag(lang, 'tag_update', 'amber'));
   const off = list === 'installed' && game.unavailable === true;
   if (off) flags.push(flag(lang, 'tag_drive_missing', 'neutral'));
@@ -1789,6 +1989,7 @@ export function gameDetail(lang, appid, m) {
     owned,
     playing: !!m && !!id && id === m.playing,
     running,
+    moving: !!m && !!m.move && m.move.appid === id,
     queued: open.has(id) && !running && !deferred,
     deferred,
     auto: !!m && !!m.autoUpdate && m.autoUpdate.has(id),
@@ -1797,10 +1998,13 @@ export function gameDetail(lang, appid, m) {
 }
 
 /** The actions of a game's sheet, in this order: launch, update, auto (the automatic updates
- * switch), uninstall for an installed game; install for an owned game that is not installed. The
- * same rules as the rows of the tiles style (rowActions): nothing for the running game but its
+ * switch), move, uninstall for an installed game; install for an owned game that is not installed.
+ * The same rules as the rows of the tiles style (rowActions): nothing for the running game but its
  * switch, nothing on a missing drive, no update or install while the game is in the job or the
- * queue, and only the switch while the PC is off with actions_when_pc_off off. */
+ * queue, and only the switch while the PC is off with actions_when_pc_off off. Move only where
+ * uninstall is offered, while no Steam job and no other move runs, and when the PC reports another
+ * drive for it (moveChoices). While a move runs no game is started (Steam closes for a moment), and
+ * the game being moved has only its switch. */
 export function sheetActions(detail, m, config) {
   if (!detail || !m) return [];
   const base = {
@@ -1811,11 +2015,14 @@ export function sheetActions(detail, m, config) {
   };
   const actions = [];
   const lib = detail.installed ? rowActions({ ...base, list: 'installed', game: detail.installed }) : null;
-  if (lib && lib.launch) actions.push('launch');
+  if (detail.moving) return lib && lib.autoUpdate ? ['auto'] : [];
+  if (lib && lib.launch && !m.move) actions.push('launch');
   if (detail.update && !detail.unavailable && rowActions({ ...base, list: 'updates', game: detail.update }).update) {
     actions.push('update');
   }
   if (lib && lib.autoUpdate) actions.push('auto');
+  const jobActive = !!m.job && !!m.job.active;
+  if (lib && lib.uninstall && !m.move && !jobActive && moveChoices(m, detail.installed).length) actions.push('move');
   if (lib && lib.uninstall) actions.push('uninstall');
   if (!detail.installed && !detail.update && detail.owned
     && rowActions({ ...base, list: 'not_installed', game: detail.owned }).install) {
@@ -1829,6 +2036,7 @@ export function sheetActions(detail, m, config) {
 export function sheetFlags(lang, detail) {
   const flags = [];
   if (detail.playing) flags.push(flag(lang, 'badge_playing', 'green'));
+  if (detail.moving) flags.push(flag(lang, 'tag_moving', 'blue'));
   if (detail.running) flags.push(flag(lang, 'tag_downloading', 'blue'));
   else if (detail.deferred) flags.push(flag(lang, 'badge_deferred', 'neutral'));
   else if (detail.queued) flags.push(flag(lang, 'badge_queued', 'neutral'));
@@ -1890,6 +2098,7 @@ const SENT_KEYS = {
   update: 'msg_update_sent',
   uninstall: 'msg_uninstall_sent',
   launch: 'msg_launch_sent',
+  move: 'msg_move_sent',
 };
 
 /** The message for an action's answer (return_response). track: watch for the end of the job.
@@ -1963,8 +2172,15 @@ const OUTCOME_MESSAGES = {
 };
 
 /** The message when a watched job is done: an uninstalled game left the library, an install or
- * update job ended for the game. null while it is not done. */
-export function completionMessage(lang, tracked, libraryState, status) {
+ * update job ended for the game, a move of the game ended (an end of the download progress sensor's
+ * move_result other than the one when it was sent, tracked.mark). null while it is not done. */
+export function completionMessage(lang, tracked, libraryState, status, progressState) {
+  if (tracked.action === 'move') {
+    const end = moveResultOf(progressState);
+    if (!end || end.appid !== String(tracked.appid) || moveMark(end) === tracked.mark) return null;
+    if (end.ok) return { type: 'success', text: t(lang, end.warning ? 'msg_moved_left' : 'msg_moved', { name: tracked.name, drive: end.drive || '?' }) };
+    return { type: 'error', text: t(lang, 'msg_move_failed', { name: tracked.name, reason: reasonText(lang, end.reason) }) };
+  }
   if (tracked.action === 'uninstall') {
     const library = libraryGames(libraryState);
     if (library && !library.some((g) => g.appid === tracked.appid)) {
@@ -2641,6 +2857,7 @@ const TILES = {
     parts.push(`<div class="chips">${chips.join('')}</div>`);
     const job = m.job;
     if (job.show) parts.push(TILES.job(view));
+    if (m.move) parts.push(TILES.move(view));
     parts.push(deferredRow(view, 'tile'));
     if (!m.library) parts.push(hint(t(lang, 'agent_never')));
     if (checkInStatus(view.config, m)) parts.push(`<div class="toolbar">${checkButton(view)}</div>`);
@@ -2678,6 +2895,20 @@ const TILES = {
       lines.push(`<div class="mini">${icon('mdi:tray-full')}<span>${escapeHtml(t(lang, 'queue', { names }))}</span></div>`);
     }
     return `<div class="tile job">${lines.join('')}</div>`;
+  },
+
+  // A move to another drive, like a running job: the game, where it goes, the phase and the percent
+  move(view) {
+    const { lang, m } = view;
+    const move = m.move;
+    const name = move.name || gameName(lang, m.names, move.appid);
+    const details = moveDetails(lang, move);
+    return `<div class="tile job move"><div class="trow">${bubble('blue', 'mdi:folder-move-outline')}
+      <div class="info"><div class="p">${escapeHtml(t(lang, 'job_move', { name }))}</div>
+      ${details.length ? `<div class="s">${details.map(escapeHtml).join(' · ')}</div>` : ''}</div>
+      <div class="big">${move.percent} %</div></div>
+      <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${move.percent}"
+        aria-label="${escapeHtml(t(lang, 'progress_label', { name }))}"><i style="width:${move.percent}%"></i></div></div>`;
   },
 
   pc(view) {
@@ -3110,6 +3341,7 @@ const LIBRARY = {
       if (section === 'status') {
         if (m.current || heroJob) parts.push(['hero', LIBRARY.hero(view, heroJob)]);
         if (m.job.show && !heroJob) parts.push(['job', LIBRARY.job(view)]);
+        if (m.move) parts.push(['move', LIBRARY.move(view)]);
         parts.push(['status', LIBRARY.status(view, top.includes('pc'), heroJob)]);
       } else if (section === 'pc') {
         parts.push(['pc', LIBRARY.pc(view)]);
@@ -3170,11 +3402,27 @@ const LIBRARY = {
       <div class="jb"><div class="p wrap">${escapeHtml(text)}</div>${queueLine(view)}</div>` : `<div class="jb">${queueLine(view)}</div>`}</div>`;
   },
 
+  // A move to another drive, as the job row: its capsule, name, percent, bar, route and phase,
+  // updated in place on each tick
+  move(view) {
+    const { lang, m } = view;
+    const move = m.move;
+    const name = move.name || gameName(lang, m.names, move.appid);
+    const details = moveDetails(lang, move);
+    return `<div class="ljob" data-morph>
+      <span class="thumb ph-bg" data-k="th" data-morph${hueStyle(move.appid)} aria-hidden="true">${gameImage(view, steamImageUrl(m.images, move.appid, 'capsule'))}</span>
+      <div class="jb" data-k="jb" data-morph>
+        <div class="r1" data-k="r1"><div class="p">${escapeHtml(t(lang, 'job_move', { name }))}</div>
+        <span class="pct">${move.percent} %</span></div>
+        ${progressBar(view, name, move.percent)}
+        ${details.length ? `<div class="s" data-k="d">${details.map(escapeHtml).join(' · ')}</div>` : ''}</div></div>`;
+  },
+
   status(view, pcShown, heroJob) {
     const { lang, locale, m } = view;
-    // The PC bar says on or off; the job's percent is in the hero or the job row
+    // The PC bar says on or off; the job's percent is in the hero or the job row, the move's in its row
     const chips = statusChips(lang, m, locale)
-      .filter((c) => !(c.key === 'pc' && pcShown) && !(c.key === 'download' && m.job.appid))
+      .filter((c) => !(c.key === 'pc' && pcShown) && !(c.key === 'download' && m.job.appid) && c.key !== 'move')
       .map((c) => `<span class="chip ${c.tone}">${icon(c.icon)}${escapeHtml(c.text)}</span>`);
     const parts = [];
     if (chips.length) parts.push(`<div class="chips">${chips.join('')}</div>`);
@@ -3297,6 +3545,7 @@ const LIBRARY = {
         ${switchButton(view, 'auto', d.appid, d.auto, t(lang, 'auto_update_for', { name: d.name }), t(lang, 'auto_update'),
           { attrs: ` data-name="${escapeHtml(d.name)}" data-k="sw" data-morph` })}</div>`);
     }
+    if (actions.includes('move')) rows.push(button('move', 'quiet', 'mdi:folder-move-outline', 'action_move'));
     if (actions.includes('uninstall')) {
       const size = d.installed ? d.installed.size_mb : 0;
       rows.push(button('uninstall', 'danger-quiet', 'mdi:delete-outline', 'action_uninstall', ` data-size="${escapeHtml(size)}"`));
@@ -3745,7 +3994,7 @@ function defineElements() {
         root.addEventListener('change', (ev) => {
           const target = ev.target;
           const request = this._confirm;
-          if (!target || target.name !== 'drive' || !request || request.action !== 'install') return;
+          if (!target || target.name !== 'drive' || !request || !['install', 'move'].includes(request.action)) return;
           request.drive = target.value;
           this._refreshDialog();
         });
@@ -4014,13 +4263,15 @@ function defineElements() {
       for (const sending of this._sending) {
         for (const appid of sending.appids) if (jobRunsFor(appid, status)) sending.ran.add(appid);
       }
+      const progress = this._state('entities', 'download_progress');
+      const watch = { uninstall: UNINSTALL_WATCH_MS, move: MOVE_WATCH_MS };
       for (const [key, tracked] of [...this._tracked]) {
-        if (tracked.action !== 'uninstall' && jobRunsFor(tracked.appid, status)) tracked.ran = true;
-        const message = completionMessage(lang, tracked, library, status);
+        if (!watch[tracked.action] && jobRunsFor(tracked.appid, status)) tracked.ran = true;
+        const message = completionMessage(lang, tracked, library, status, progress);
         if (message) {
           this._tracked.delete(key);
           this._addMessage(message.type, message.text);
-        } else if (now - tracked.since > (tracked.action === 'uninstall' ? UNINSTALL_WATCH_MS : JOB_WATCH_MS)) {
+        } else if (now - tracked.since > (watch[tracked.action] || JOB_WATCH_MS)) {
           this._tracked.delete(key);
         }
       }
@@ -4062,7 +4313,7 @@ function defineElements() {
       // and uninstall ask first (see _closeDialog)
       const sheet = this._sheetDialog();
       const fromSheet = !!sheet && sheet.contains(target);
-      if (fromSheet && ['launch', 'update', 'uninstall', 'install', 'auto'].includes(action)) {
+      if (fromSheet && ['launch', 'update', 'uninstall', 'install', 'move', 'auto'].includes(action)) {
         if (!this._sheetAllows(action, appid)) {
           this._lastSheet = '';
           this._renderSheet();
@@ -4094,6 +4345,7 @@ function defineElements() {
           break;
         case 'uninstall':
         case 'install':
+        case 'move':
           this._openDialog({ action, appid, name, size: Number(target.dataset.size) || 0, fromSheet });
           break;
         case 'update':
@@ -4244,6 +4496,8 @@ function defineElements() {
       const games = [{ appid: request.appid, name: request.name }];
       if (request.action === 'uninstall') {
         this._run(`uninstall:${request.appid}`, 'uninstall', 'uninstall', { appid: request.appid }, games);
+      } else if (request.action === 'move') {
+        if (drive) this._run(`move:${request.appid}`, 'move', 'move', { appid: request.appid, drive }, games);
       } else {
         // With a choice the drive is always sent, also Steam's default: that one is then fixed even
         // if the star moves before the job runs, and it replaces a drive picked before
@@ -4259,10 +4513,13 @@ function defineElements() {
       this._lastBody = '';
       this._renderBody();
       let waking = 0;
-      if (this._model && !this._model.pcOn && ['install', 'update', 'uninstall', 'launch'].includes(action)) {
+      if (this._model && !this._model.pcOn && ['install', 'update', 'uninstall', 'launch', 'move'].includes(action)) {
         waking = this._addMessage('info', t(lang, 'msg_waking', { name }), 0);
       }
-      const mark = statusSignature(this._state('agent', 'install_status'));
+      // A move's end is told by the download progress sensor, a job's by the job state
+      const mark = action === 'move'
+        ? moveMark(moveResultOf(this._state('entities', 'download_progress')))
+        : statusSignature(this._state('agent', 'install_status'));
       const sending = { appids: games.map((g) => g.appid), ran: new Set() };
       if (action === 'install' || action === 'update') this._sending.add(sending);
       try {

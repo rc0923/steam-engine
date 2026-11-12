@@ -1,6 +1,7 @@
 """Space on the PC's drives (space.py): drive letters and labels for pushes, the fit rule of the
 install job's space check, the drives from the agent's free space sensor, the deletion candidates
-for a game without space (the pushes that use them: test_no_space.py)."""
+for a game without space and the drives a game can be moved to (the pushes that use them:
+test_no_space.py)."""
 
 from __future__ import annotations
 
@@ -20,6 +21,8 @@ from custom_components.steam_engine.space import (
     frees_enough_alone,
     missing_gb,
     missing_whole_gb,
+    move_needed_gb,
+    move_targets,
     needed_gb,
 )
 
@@ -138,6 +141,33 @@ def test_frees_enough_alone_ignores_the_exclusions() -> None:
     assert frees_enough_alone([], no_space) is None
     assert frees_enough_alone([_game("10", 30), _game("14", 0)], no_space) is None
     assert frees_enough_alone(library, {"appid": "1", "needed_gb": 73, "free_gb": 42}) is None
+
+
+def test_move_needed_and_targets() -> None:
+    """A move needs the game and its workshop content plus the reserve of an install (of the game
+    alone), as move.ps1 counts it; the drives it fits on are the others, those with a library first,
+    then an SSD, otherwise in the PC's order."""
+    assert move_needed_gb(_game("20", 60)) == 66
+    assert move_needed_gb(_game("20", 60, workshop_mb=2048)) == 68
+    assert move_needed_gb(_game("20", 200)) == 220
+    assert move_needed_gb(_game("20", 0)) is None
+    assert [d["drive"] for d in move_targets(_game("20", 60), DRIVES)] == ["E:", "G:", "H:"]
+    # 99 GB: H: (90 GB free) is too small; C: is never big enough here
+    assert [d["drive"] for d in move_targets(_game("30", 90), DRIVES)] == ["E:", "G:"]
+    # From E: the F: library (42 GB free) is too small for 66 GB
+    assert [d["drive"] for d in move_targets(_game("20", 60, drive="E:"), DRIVES)] == ["G:", "H:"]
+    # Its drive unknown or not there, its size unknown: nowhere
+    assert move_targets(_game("20", 60, drive=""), DRIVES) == []
+    assert move_targets(_game("20", 60, unavailable=True), DRIVES) == []
+    assert move_targets(_game("20", 0), DRIVES) == []
+    assert move_targets(_game("20", 60), [{"drive": "E:", "free_gb": None}, {"drive": "G:", "free_gb": "x"}]) == []
+
+
+def test_all_candidates_without_the_limit() -> None:
+    library = [_game(str(i), 100 + i) for i in range(5)]
+    no_space = {"appid": "40", "needed_gb": 66, "free_gb": 42, "drive": "F:"}
+    assert len(deletion_candidates(library, no_space)) == 3
+    assert [g["appid"] for g in deletion_candidates(library, no_space, limit=None)] == ["4", "3", "2", "1", "0"]
 
 
 async def test_drives_of(hass: HomeAssistant) -> None:

@@ -14,7 +14,7 @@ Layout on the PC (%LOCALAPPDATA%\SteamEngine):
   settings.psd1, mqtt_credentials.txt, mqtt_publish.ps1   shared (the MQTT password encrypted)
   agent\    steam-agent.ps1, plugins.psd1                  scheduled task "Steam Engine Agent"
             lock-at-logon.ps1                              scheduled task "Steam Engine Lock" (optional)
-  jobs\     install.ps1, uninstall.ps1
+  jobs\     install.ps1, uninstall.ps1, move.ps1
   library\  report.ps1, update history                     started by the agent every 30 minutes
 
 What it does:
@@ -260,6 +260,7 @@ $copies = @(
     @('agent\lock-at-logon.ps1', $dirAgent),
     @('jobs\install.ps1', $dirJobs),
     @('jobs\uninstall.ps1', $dirJobs),
+    @('jobs\move.ps1', $dirJobs),
     @('library\report.ps1', $dirLibrary))
 foreach ($c in $copies) {
     if (-not (Test-Path (Join-Path $repoPc $c[0]))) { throw "Source missing: $(Join-Path $repoPc $c[0]). Start the script from the repository folder pc\setup." }

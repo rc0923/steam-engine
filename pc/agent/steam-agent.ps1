@@ -1,6 +1,6 @@
 # Steam agent: reports the state of the Steam client and the PC to Home Assistant over MQTT and takes
-# commands from it (see PROTOCOL.md): install:<appids>, uninstall:<appid>, launch:<appid>, library,
-# shutdown, restart, lock, close_games, ping and run:<plugin>[:<arg>].
+# commands from it (see PROTOCOL.md): install:<appids>, uninstall:<appid>, move:<appid>@<letter>,
+# launch:<appid>, library, shutdown, restart, lock, close_games, ping and run:<plugin>[:<arg>].
 # Runs in the background, started by the scheduled task "Steam Engine Agent" at logon. Also starts the
 # library report (library\report.ps1) regularly.
 # Lives in %LOCALAPPDATA%\SteamEngine\agent (see pc/setup/Install-SteamEngine.ps1).
@@ -15,6 +15,11 @@ $logFile         = Join-Path $PSScriptRoot 'steam-agent.log'
 $reportScript    = Join-Path $seRoot 'library\report.ps1'
 $installScript   = Join-Path $seRoot 'jobs\install.ps1'
 $uninstallScript = Join-Path $seRoot 'jobs\uninstall.ps1'
+$moveScript      = Join-Path $seRoot 'jobs\move.ps1'
+# move.ps1 names itself here while it runs (steam_moving), and leaves the journal of a move cut off
+# after its switch (finished or taken back by "move.ps1 -Recover" at the agent's start)
+$moveLockFile    = Join-Path $seRoot 'jobs\move.lock'
+$moveJournalFile = Join-Path $seRoot 'jobs\move_pending.json'
 $intervalSec     = 20
 # Library report: a minute after the agent's start, then every 30 minutes; one still running after
 # 5 minutes hangs and is stopped (checked every round)
@@ -395,6 +400,8 @@ function Get-SteamState($scan, $reg) {
         steam_running      = if ($running) { 'ON' } else { 'OFF' }
         steam_downloading  = if ($scan.Downloading.Count -gt 0) { 'ON' } else { 'OFF' }
         downloading_appids = @($scan.Downloading)
+        # A move job runs (copying, Steam closed, deleting the source): the shutdown waits for it
+        steam_moving       = if ((Read-SteamInstallMarker $moveLockFile).Running) { 'ON' } else { 'OFF' }
         game_running       = if ($runningAppId -ne 0) { 'ON' } else { 'OFF' }
         game_appid         = $runningAppId
         # Most free space of all drives with a library
@@ -735,6 +742,16 @@ function Invoke-AgentCommand([string]$command) {
         Start-Script $uninstallScript (' -AppId ' + $appId) | Out-Null
         return
     }
+    if ($command -match '^move:(\d{1,10})@([a-z])$') {
+        # move.ps1 checks everything by itself (job lock, running game, space) and reports on
+        # steam/move. Only a drive letter, never a path. The library goes out once this agent
+        # notices the manifest is gone from the old library.
+        $appId = $matches[1]
+        $letter = $matches[2]
+        Write-Log "Command move: move.ps1 started for appid=$appId to ${letter}:."
+        Start-Script $moveScript (' -AppId ' + $appId + ' -Drive ' + $letter) | Out-Null
+        return
+    }
     if ($command -match '^launch:(\d+)$') {
         # Steam starts the game, and itself first if it does not run; HA sends this only while no
         # game runs. A locked screen stays locked (the game runs behind it, e.g. for Steam Remote Play).
@@ -845,6 +862,11 @@ try {
     if ($seCfg.ConfigProblem) { Write-Log "Warning: $($seCfg.ConfigProblem)." }
     $script:plugins = Get-Plugins
     Write-Log ("Plugins: commands [{0}], busy [{1}]" -f (@($script:plugins.Commands.Keys) -join ', '), (@($script:plugins.Busy.Keys) -join ', '))
+    if (Test-Path -LiteralPath $moveJournalFile) {
+        # A move was cut off after its switch (PC off): finish it or take it back now
+        Write-Log 'An interrupted move is left: move.ps1 -Recover started.'
+        Start-Script $moveScript ' -Recover' | Out-Null
+    }
     $lastJson = ''
     $lastSent = [datetime]::MinValue
     $knownByLib = $null

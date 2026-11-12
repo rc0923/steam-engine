@@ -82,6 +82,10 @@ class PcNames:
         return self.topic("uninstall")
 
     @property
+    def move_topic(self) -> str:
+        return self.topic("move")
+
+    @property
     def depots_topic(self) -> str:
         return self.topic("depots")
 

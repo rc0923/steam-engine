@@ -1,7 +1,8 @@
 """The push "not enough space" (no_space.py): its content and buttons for a first install and for an
 update, the pushes its buttons lead to (deletion candidates, the confirmation naming the game that
-waits, other drives) with at most two choices and "Back" to the first push, the game sent again
-after a successful uninstall, the short push when the uninstall fails or the space is still short,
+waits, games to move off the drive and the drives they fit on, other drives) with at most two
+choices and "Back" to the first push, the game sent again after a successful uninstall or move, the
+short push when the uninstall or the move fails or the space is still short,
 several games without space in one job, no result push for a job that ended only with games without
 space, the push with result pushes not chosen, automatic updates that stop after no space until
 room is made, and a named PC's buttons."""
@@ -37,6 +38,7 @@ from custom_components.steam_engine.space import GB
 from custom_components.steam_engine.steam_updates import BUILD_URL
 
 from .test_jobs_power import (  # noqa: F401 (setup_entry is a fixture)
+    GAME_RUNNING,
     LIBRARY,
     PHONE,
     STATUS,
@@ -56,6 +58,10 @@ OPTIONS = {SECTION_NOTIFY: {CONF_NOTIFY_SERVICE: PHONE}, SECTION_STEAM: {CONF_ST
 TAG = "steam_engine_no_space"
 VIEW = [{"action": "URI", "title": "View", "uri": LINK}]
 BACK_40 = {"action": "STEAM_ENGINE_BACK_40", "title": "Back"}
+ROOM_40 = {"action": "STEAM_ENGINE_ROOM_40", "title": "Free up space"}
+MOVE_40 = {"action": "STEAM_ENGINE_MOVE_40", "title": "Move a game"}
+OTHER_40 = {"action": "STEAM_ENGINE_OTHER_40", "title": "Other drive"}
+MOVE_TAG = "steam_engine_move"
 # Game 40 (not installed, 60 GB to install: 66 GB with the reserve) did not fit on F: (42 GB free)
 NO_SPACE_40 = {"appid": "40", "needed_gb": 66, "free_gb": 42, "drive": "F:"}
 
@@ -98,6 +104,10 @@ def _results(calls: list[ServiceCall]) -> list[dict[str, Any]]:
 
 def _uninstalls(calls: list[ServiceCall]) -> list[str]:
     return [str(c.data["payload"]) for c in calls if str(c.data.get("payload", "")).startswith("uninstall:")]
+
+
+def _moves(calls: list[ServiceCall]) -> list[str]:
+    return [str(c.data["payload"]) for c in calls if str(c.data.get("payload", "")).startswith("move:")]
 
 
 async def _run(hass: HomeAssistant, times: int = 4) -> None:
@@ -148,12 +158,27 @@ def _uninstall_result(hass: HomeAssistant, appid: str, name: str, ok: bool, free
     async_fire_mqtt_message(hass, "steam/uninstall", json.dumps(payload))
 
 
+def _move_result(hass: HomeAssistant, ok: bool, **fields: Any) -> None:
+    """The end of a move of Old F (20) from F: to E: as move.ps1 sends it (live)."""
+    payload = {
+        "state": "ok" if ok else "error",
+        "started": "2026-11-11T18:00:00+00:00",
+        "appid": "20",
+        "name": "Old F",
+        "from": "F:",
+        "drive": "E:",
+        "updated": "2026-11-11T18:05:00+00:00",
+        **fields,
+    }
+    async_fire_mqtt_message(hass, "steam/move", json.dumps(payload))
+
+
 async def test_first_install_push_and_result_push(
     hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup
 ) -> None:
-    """A first install without space: a push of its own with "Free up space" and "Other drive";
-    the result push only names the game (no buttons to delete). Game 30, updated in the job that
-    ends, is a candidate already (the job list still holds it then)."""
+    """A first install without space: a push of its own with "Free up space", "Move a game" and
+    "Other drive"; the result push only names the game (no buttons to delete). Game 30, updated in
+    the job that ends, is a candidate already (the job list still holds it then)."""
     _entry, pushes, _publishes = await _job_without_space(hass, hass_storage, setup_entry, [NO_SPACE_40])
     [push] = _pushes(pushes)
     assert push["title"] == "Steam: not enough space on F: (SSD)"
@@ -161,12 +186,10 @@ async def test_first_install_push_and_result_push(
         "Game 40 needs 66 GB (with reserve), 42 GB are free. "
         "Removing one of these games on F: (SSD) frees enough for Game 40: G30 (90 GB, never played), "
         "Old F (60 GB, never played). "
+        "Moving one of these games to another drive frees enough as well: G30, Old F. "
         "Fits on: E: (HDD) with 812 GB free, G: (SSD, USB) with 230 GB free, H: (USB) with 90 GB free."
     )
-    assert push["data"]["actions"] == [
-        {"action": "STEAM_ENGINE_ROOM_40", "title": "Free up space"},
-        {"action": "STEAM_ENGINE_OTHER_40", "title": "Other drive"},
-    ]
+    assert push["data"]["actions"] == [ROOM_40, MOVE_40, OTHER_40]
     assert push["data"]["notification_icon"] == "mdi:harddisk-remove"
     [result] = _pushes(pushes, TAG_PROGRESS)[-1:]
     assert "Not enough space: Game 40 (needs 66 GB, 42 GB free on F: (SSD))." in result["message"]
@@ -235,7 +258,7 @@ async def test_cancel_and_failed_uninstall(
     await _press(hass, "STEAM_ENGINE_UNINSTALL_ASK_20_40")
     await _press(hass, "STEAM_ENGINE_UNINSTALL_NO_0_40")
     assert _pushes(pushes)[-1] == first
-    assert [a["action"] for a in first["data"]["actions"]] == ["STEAM_ENGINE_ROOM_40", "STEAM_ENGINE_OTHER_40"]
+    assert first["data"]["actions"] == [ROOM_40, MOVE_40, OTHER_40]
     assert _uninstalls(publishes) == []
 
     await _press(hass, "STEAM_ENGINE_UNINSTALL_YES_20_40")
@@ -262,6 +285,113 @@ async def test_still_not_enough_space(
     assert _installs(publishes) == []
     done = _pushes(pushes, "steam_engine_uninstall")[-1]
     assert done["message"] == "Old F was removed. Free on the drive: 50 GB."
+
+
+# The move result comes over MQTT; its client keeps a periodic timer past the time jumps
+@pytest.mark.parametrize("expected_lingering_timers", [True])
+async def test_move_a_game_and_install_again(
+    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup, mqtt_mock: Any
+) -> None:
+    """Move a game -> the games that free enough and fit on another drive (in the order of "Free up
+    space") -> the drives one fits on -> moved at once, without a question (it deletes nothing) ->
+    the game without space goes out again once the move went well, the move's result push says so."""
+    _entry, pushes, publishes = await _job_without_space(
+        hass, hass_storage, setup_entry, [NO_SPACE_40], lists={"targets": {"40": "f"}}
+    )
+
+    await _press(hass, "STEAM_ENGINE_MOVE_40")
+    games = _pushes(pushes)[-1]
+    assert games["title"] == "Steam: move a game off F: (SSD)"
+    assert games["message"] == (
+        "Moving one of these games to another drive frees enough on F: (SSD) for Game 40: "
+        "G30 (90 GB, never played), Old F (60 GB, never played). Tap a game to choose the drive."
+    )
+    assert games["data"]["actions"] == [
+        {"action": "STEAM_ENGINE_MOVEGAME_30_40", "title": "G30"},
+        {"action": "STEAM_ENGINE_MOVEGAME_20_40", "title": "Old F"},
+        BACK_40,
+    ]
+    assert games["data"]["notification_icon"] == "mdi:folder-move-outline"
+
+    await _press(hass, "STEAM_ENGINE_MOVEGAME_20_40")
+    drives = _pushes(pushes)[-1]
+    assert drives["title"] == "Steam: move Old F"
+    # 60 GB plus the reserve of an install (6 GB); libraries first, then an SSD; C: is too small
+    assert drives["message"] == (
+        "Old F needs 66 GB with reserve and fits on: E: (HDD) with 812 GB free, G: (SSD, USB) with 230 GB "
+        "free. Tap a drive to move it there (nothing is deleted). Then Game 40 will be installed on F: (SSD)."
+    )
+    assert drives["data"]["actions"] == [
+        {"action": "STEAM_ENGINE_MOVETO_20_40_e", "title": "E: HDD"},
+        {"action": "STEAM_ENGINE_MOVETO_20_40_g", "title": "G: SSD USB"},
+        BACK_40,
+    ]
+    assert _moves(publishes) == []
+
+    await _press(hass, "STEAM_ENGINE_MOVETO_20_40_e")
+    assert _cleared(pushes)
+    assert _moves(publishes) == ["move:20@e"]
+    assert _installs(publishes) == []
+
+    _move_result(hass, True, library="E:\\SteamLibrary", new_library=False, source_free_gb=102, target_free_gb=752)
+    await _run(hass)
+    # Sent again to the drive it was meant for
+    assert _installs(publishes) == ["install:40@f,"]
+    moved = _pushes(pushes, MOVE_TAG)[-1]
+    assert moved["title"] == "Steam: moved"
+    assert moved["message"] == "Old F is now on E: (HDD). Free: E: 752 GB, F: 102 GB. Game 40 is being installed now."
+
+    # Another move result later does not send it again
+    _move_result(hass, True, source_free_gb=102, target_free_gb=752, updated="2026-11-11T19:05:00+00:00")
+    await _run(hass)
+    assert _installs(publishes) == ["install:40@f,"]
+
+
+@pytest.mark.parametrize("expected_lingering_timers", [True])
+async def test_failed_move_says_so_also_with_result_pushes_off(
+    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup, mqtt_mock: Any
+) -> None:
+    """A move the integration refuses (a game runs) and one the PC reports as failed: a short push
+    each, the second as the move's result push, which comes although result pushes are not chosen
+    (it answers a button). Nothing is installed."""
+    kinds = [k for k in PUSH_KINDS if k != "result"]
+    options = {SECTION_NOTIFY: {CONF_NOTIFY_SERVICE: PHONE, CONF_PUSH_KINDS: kinds}, SECTION_STEAM: {CONF_STEAM_LINK: LINK}}
+    _entry, pushes, publishes = await _job_without_space(hass, hass_storage, setup_entry, [NO_SPACE_40], options=options)
+
+    hass.states.async_set(GAME_RUNNING, "on", {"appid": "10"})
+    await _press(hass, "STEAM_ENGINE_MOVETO_20_40_e")
+    refused = _pushes(pushes)[-1]
+    assert refused["title"] == "Steam: move failed"
+    assert refused["message"] == "Game 40 is not installed: moving Old F failed (a game is running)."
+    assert _moves(publishes) == []
+
+    # The game without space is still known: the next try goes out
+    hass.states.async_set(GAME_RUNNING, "off", {"appid": 0})
+    await _press(hass, "STEAM_ENGINE_MOVETO_20_40_e")
+    assert _moves(publishes) == ["move:20@e"]
+    _move_result(hass, False, reason_code="copy_failed", reason="robocopy exit code 8")
+    await _run(hass)
+    failed = _pushes(pushes, MOVE_TAG)[-1]
+    assert failed["title"] == "Steam: move failed"
+    assert failed["message"] == "Old F was not moved: copying failed. So Game 40 is not installed."
+    assert _installs(publishes) == []
+
+
+@pytest.mark.parametrize("expected_lingering_timers", [True])
+async def test_moved_but_still_not_enough_space(
+    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup, mqtt_mock: Any
+) -> None:
+    """The move went well, but the drive it left has too little free space still: the short push,
+    nothing is installed; the move's result push says nothing more."""
+    _entry, pushes, publishes = await _job_without_space(hass, hass_storage, setup_entry, [NO_SPACE_40])
+    await _press(hass, "STEAM_ENGINE_MOVETO_20_40_e")
+    _move_result(hass, True, source_free_gb=50, target_free_gb=752)
+    await _run(hass)
+    short = _pushes(pushes)[-1]
+    assert short["title"] == "Steam: still not enough space"
+    assert short["message"] == "16 GB are still missing on F: (SSD) for Game 40."
+    assert _installs(publishes) == []
+    assert _pushes(pushes, MOVE_TAG)[-1]["message"] == "Old F is now on E: (HDD). Free: E: 752 GB, F: 50 GB."
 
 
 async def test_other_drive(
@@ -311,6 +441,10 @@ async def test_neither_room_nor_other_drive(
 
     await _press(hass, "STEAM_ENGINE_ROOM_40")
     assert _pushes(pushes)[-1]["data"]["actions"] == [BACK_40]
+    await _press(hass, "STEAM_ENGINE_MOVE_40")
+    move = _pushes(pushes)[-1]
+    assert move["message"] == "No game on F: (SSD) can be moved to another drive right now."
+    assert move["data"]["actions"] == [BACK_40]
     await _press(hass, "STEAM_ENGINE_OTHER_40")
     other = _pushes(pushes)[-1]
     assert other["title"] == "Steam: other drive for Game 40"
@@ -320,17 +454,17 @@ async def test_neither_room_nor_other_drive(
 async def test_back_brings_the_first_push_again(
     hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup
 ) -> None:
-    """"Back" from "Free up space" and from "Other drive" sends the first push again, both ways
-    open; nothing is uninstalled or installed."""
+    """"Back" from "Free up space", "Move a game" (and the drives of a game to move) and "Other
+    drive" sends the first push again, all ways open; nothing is uninstalled, moved or installed."""
     _entry, pushes, publishes = await _job_without_space(hass, hass_storage, setup_entry, [NO_SPACE_40])
     [first] = _pushes(pushes)
-    for way in ("STEAM_ENGINE_ROOM_40", "STEAM_ENGINE_OTHER_40"):
+    for way in ("STEAM_ENGINE_ROOM_40", "STEAM_ENGINE_MOVE_40", "STEAM_ENGINE_MOVEGAME_20_40", "STEAM_ENGINE_OTHER_40"):
         await _press(hass, way)
         assert _pushes(pushes)[-1]["data"]["actions"][-1] == BACK_40
         await _press(hass, "STEAM_ENGINE_BACK_40")
         assert _pushes(pushes)[-1] == first
-    assert len(_pushes(pushes)) == 5
-    assert _installs(publishes) == [] and _uninstalls(publishes) == []
+    assert len(_pushes(pushes)) == 9
+    assert _installs(publishes) == [] and _uninstalls(publishes) == [] and _moves(publishes) == []
 
 
 async def test_only_games_without_space_send_no_result_push(
@@ -360,13 +494,13 @@ async def test_size_unknown_offers_no_other_drive(
     aioclient_mock: AiohttpClientMocker,
 ) -> None:
     """The size is asked for (api.steamcmd.net gives none): nothing can be said about the other
-    drives, so no "Other drive"."""
+    drives, so no "Other drive"; moving a game off the drive does not need it."""
     aioclient_mock.get(BUILD_URL.format(appid="40"), json={"data": {"40": {"common": {"name": "Game 40"}}}})
     _entry, pushes, _publishes = await _job_without_space(hass, hass_storage, setup_entry, [NO_SPACE_40], sizes={})
     await _run(hass, 10)
     assert aioclient_mock.call_count == 1
     [push] = _pushes(pushes)
-    assert push["data"]["actions"] == [{"action": "STEAM_ENGINE_ROOM_40", "title": "Free up space"}]
+    assert push["data"]["actions"] == [ROOM_40, MOVE_40]
     assert "Fits on" not in push["message"]
 
 
@@ -380,8 +514,11 @@ async def test_several_games_without_space(
     assert push["title"] == "Steam: not enough space on F: (SSD)"
     assert push["message"].endswith("Not enough space for these either: Old F, Game 41.")
     # Old F did not fit itself (an update): it is no candidate, G30 (updated in the job) is
-    assert "frees enough for Game 40: G30 (90 GB, never played). Fits on:" in push["message"]
-    assert [a["action"] for a in push["data"]["actions"]] == ["STEAM_ENGINE_ROOM_40", "STEAM_ENGINE_OTHER_40"]
+    assert (
+        "frees enough for Game 40: G30 (90 GB, never played). "
+        "Moving one of these games to another drive frees enough as well: G30. Fits on:"
+    ) in push["message"]
+    assert push["data"]["actions"] == [ROOM_40, MOVE_40, OTHER_40]
 
 
 async def test_earlier_game_without_space_is_a_candidate_again(
@@ -405,7 +542,7 @@ async def test_update_without_space_with_result_pushes_off(
     hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup, mqtt_mock: Any
 ) -> None:
     """An automatic update without space: the push comes without result pushes chosen, has no
-    "Other drive"; the automatic updates stop for the game until room is made through the push,
+    "Other drive" (moving another game off the drive is offered); the automatic updates stop for the game until room is made through the push,
     then the update goes out again and they may try it again."""
     kinds = [k for k in PUSH_KINDS if k != "result"]
     options = {SECTION_NOTIFY: {CONF_NOTIFY_SERVICE: PHONE, CONF_PUSH_KINDS: kinds}, SECTION_STEAM: {CONF_STEAM_LINK: LINK}}
@@ -421,9 +558,13 @@ async def test_update_without_space_with_result_pushes_off(
     assert push["message"] == (
         "Alpha: 9 GB missing for the update (needs 14 GB with reserve, 5 GB free). The game stays installed. "
         "Removing one of these games on F: (SSD) frees enough for Alpha: G30 (90 GB, never played), "
-        "Old F (60 GB, never played), G50 (10 GB, never played)."
+        "Old F (60 GB, never played), G50 (10 GB, never played). "
+        "Moving one of these games to another drive frees enough as well: G30, Old F."
     )
-    assert push["data"]["actions"] == [{"action": "STEAM_ENGINE_ROOM_10", "title": "Free up space"}]
+    assert push["data"]["actions"] == [
+        {"action": "STEAM_ENGINE_ROOM_10", "title": "Free up space"},
+        {"action": "STEAM_ENGINE_MOVE_10", "title": "Move a game"},
+    ]
     assert "10" in jobs.auto_given_up()
 
     await _press(hass, "STEAM_ENGINE_UNINSTALL_ASK_20_10")
@@ -460,6 +601,11 @@ async def test_button_after_a_restart(
     )
     assert _installs(publishes) == [] and _uninstalls(publishes) == []
 
+    # Nothing is moved for a game that is not known any more either
+    await _press(hass, "STEAM_ENGINE_MOVETO_20_40_e")
+    assert _pushes(pushes)[-1]["message"].startswith("This push about Game 40 is out of date")
+    assert _moves(publishes) == []
+
 
 async def test_named_pc(hass: HomeAssistant, hass_storage: dict[str, Any]) -> None:
     """A named PC's buttons carry its ID; only its own are handled, and the install goes to it."""
@@ -489,6 +635,7 @@ async def test_named_pc(hass: HomeAssistant, hass_storage: dict[str, Any]) -> No
     assert push["title"] == "Steam: not enough space on F: (SSD)"  # one PC: no name before it
     assert push["data"]["actions"] == [
         {"action": "STEAM_ENGINE_ROOM_40@kinderpc", "title": "Free up space"},
+        {"action": "STEAM_ENGINE_MOVE_40@kinderpc", "title": "Move a game"},
         {"action": "STEAM_ENGINE_OTHER_40@kinderpc", "title": "Other drive"},
     ]
 

@@ -57,6 +57,7 @@ TAGS = {
     "TAG_AGENT": "steam_engine_agent",
     "TAG_UNINSTALL": "steam_engine_uninstall",
     "TAG_UNINSTALL_ASK": "steam_engine_uninstall_ask",
+    "TAG_MOVE": "steam_engine_move",
     "TAG_NO_SPACE": "steam_engine_no_space",
     "TAG_LAUNCH": "steam_engine_launch",
     "TAG_PURCHASE": "steam_engine_new_purchase",
@@ -74,6 +75,7 @@ def test_unnamed_pc_keeps_every_name() -> None:
     assert {n for n in vars(push) if n.startswith("TAG_")} == set(TAGS)
     assert const.AGENT_COMMAND_TOPIC == "steam/agent/command"
     assert const.UNINSTALL_RESULT_TOPIC == "steam/uninstall"
+    assert const.MOVE_TOPIC == "steam/move"
     assert const.DEPOTS_TOPIC == "steam/depots"
     assert const.LIBRARY_TOPIC == "steam/library"
     assert const.LAUNCH_PENDING_TOPIC == "steam/launch_pending"
@@ -96,6 +98,7 @@ def test_named_pc() -> None:
     assert (kids.pc_id, kids.pc_name, kids.named) == ("kinderpc", "Kinder-PC", True)
     assert kids.agent_command_topic == "steam/pc/kinderpc/agent/command"
     assert kids.uninstall_result_topic == "steam/pc/kinderpc/uninstall"
+    assert kids.move_topic == "steam/pc/kinderpc/move"
     assert kids.depots_topic == "steam/pc/kinderpc/depots"
     assert kids.library_topic == "steam/pc/kinderpc/library"
     assert kids.launch_pending_topic == "steam/pc/kinderpc/launch_pending"
