@@ -3556,11 +3556,14 @@ const LIBRARY = {
         ${switchButton(view, 'auto', d.appid, d.auto, t(lang, 'auto_update_for', { name: d.name }), t(lang, 'auto_update'),
           { attrs: ` data-name="${escapeHtml(d.name)}" data-k="sw" data-morph` })}</div>`);
     }
-    if (actions.includes('move')) rows.push(button('move', 'quiet', 'mdi:folder-move-outline', 'action_move'));
+    // Move and Uninstall side by side (one of them alone takes the whole width)
+    const manage = [];
+    if (actions.includes('move')) manage.push(button('move', 'quiet', 'mdi:folder-move-outline', 'action_move'));
     if (actions.includes('uninstall')) {
       const size = d.installed ? d.installed.size_mb : 0;
-      rows.push(button('uninstall', 'danger-quiet', 'mdi:delete-outline', 'action_uninstall', ` data-size="${escapeHtml(size)}"`));
+      manage.push(button('uninstall', 'danger-quiet', 'mdi:delete-outline', 'action_uninstall', ` data-size="${escapeHtml(size)}"`));
     }
+    if (manage.length) rows.push(`<div class="two" data-k="manage" data-morph>${manage.join('')}</div>`);
     // Waiting for the active hours: say until when (Update or Install above starts it at once)
     const waiting = d.deferred ? deferredHint(lang, view.m, view.locale) : null;
     if (waiting) rows.push(`<div data-k="defer">${hint(waiting.text)}</div>`);
