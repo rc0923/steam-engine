@@ -55,6 +55,11 @@ class PcPresence(Part):
         current = self._current()
         return bool(self._was_on) if current is None else current
 
+    @property
+    def known(self) -> bool:
+        """False while the watched entities tell nothing (see _current): on is the last value then."""
+        return self._current() is not None
+
     @callback
     def async_start(self) -> None:
         watched = [self.agent.agent_online, self.agent.network]
@@ -62,12 +67,13 @@ class PcPresence(Part):
             watched.append(self.reachable_entity)
         self._unsubs.append(async_track_state_change_event(self.hass, watched, self._on_change))
         self._was_on = self.on
-        # Before the first change: the last change of the entities that say on (the PC was on at
-        # least since then), or of all of them
+        # Before the first change: since the reachable sensor or the agent turned on (the PC was on
+        # at least since then; the network sensor changes with every report and tells nothing about
+        # that), or the last change of all of them
         states = [s for s in (self.hass.states.get(e) for e in watched) if s is not None]
         if self._was_on:
-            deciding = [s for s in states if s.state not in (*NOT_KNOWN, STATE_OFF)]
-            self.since = max(s.last_changed for s in deciding) if deciding else dt_util.utcnow()
+            deciding = [s for s in states if s.entity_id != self.agent.network and s.state == STATE_ON]
+            self.since = min(s.last_changed for s in deciding) if deciding else dt_util.utcnow()
         elif states:
             self.since = max(s.last_changed for s in states)
 

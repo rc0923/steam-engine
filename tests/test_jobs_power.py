@@ -1,7 +1,10 @@
 """The riskiest paths of the logic: Steam busy between two games of a job and between a job and the
 queued one (no shutdown in the middle), the job queue (an aborted job, the retained end state after
 a restart or an MQTT reconnect, a hand-over a reload stopped), the wake flag without the optional
-"PC reachable" sensor (also during an MQTT outage), the PC switch, automatic updates that must not
+"PC reachable" sensor (also during an MQTT outage and before HA's MQTT connection is up), who sits at
+the PC (input right after the logon counts, the logon itself does not; a start by hand through the PC
+switch after a failed wake; a game end counts like input; an idle push a game made outdated does not
+shut down), the PC switch, automatic updates that must not
 be sent again while their own job runs, the update push while a job runs, and the active hours
 (automatic work outside them waits in the queue and starts when they begin, also after a restart,
 and stays there when the PC cannot be woken then; an update of a game uninstalled meanwhile is
@@ -33,25 +36,32 @@ from pytest_homeassistant_custom_component.common import (
     async_fire_mqtt_message,
     async_fire_time_changed,
     async_mock_service,
+    mock_restore_cache,
 )
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
 
 from custom_components.steam_engine import protocol
 from custom_components.steam_engine.active_hours import next_at
 from custom_components.steam_engine.const import (
+    ACTION_PC_SHUTDOWN,
     CONF_ACTIVE_ENABLED,
     CONF_ACTIVE_END,
     CONF_ACTIVE_START,
+    CONF_AFTER_DOWNLOAD_MINUTES,
+    CONF_AFTER_GAME_MINUTES,
     CONF_NOTIFY_SERVICE,
     CONF_PUSH_KINDS,
     CONF_QUIET_AUTO_UPDATES,
     CONF_WAKE_ENTITY,
     DOMAIN,
+    ENTITY_AUTO_OFF_ENABLED,
     ENTITY_PC,
     ENTITY_STEAM_BUSY,
     ENTITY_WOKEN_BY_AUTOMATION,
     PUSH_KINDS,
+    SAFE_SENSOR_ENTITY_ID,
     SECTION_ACTIVE_HOURS,
+    SECTION_IDLE_PROMPT,
     SECTION_NOTIFY,
     SECTION_PC,
     STORAGE_KEY,
@@ -59,7 +69,7 @@ from custom_components.steam_engine.const import (
     UPDATES_SENSOR_ENTITY_ID,
     merged_options,
 )
-from custom_components.steam_engine.push import TAG_NO_SPACE, TAG_PROGRESS, TAG_STALLED
+from custom_components.steam_engine.push import TAG_NO_SPACE, TAG_PC_IDLE, TAG_PC_LOCK, TAG_PROGRESS, TAG_STALLED
 from custom_components.steam_engine.steam_jobs import QUEUE_DELAY
 from custom_components.steam_engine.steam_notify import ACTION_INSTALL_ALL
 from custom_components.steam_engine.steam_progress import _progress_time
@@ -334,6 +344,110 @@ async def test_pc_switch_on_without_wake_entity(hass: HomeAssistant, setup_entry
     with pytest.raises(ServiceValidationError) as err:
         await hass.services.async_call("switch", "turn_on", {ATTR_ENTITY_ID: ENTITY_PC}, blocking=True)
     assert err.value.translation_key == "no_wake_entity"
+
+
+async def test_wake_flag_kept_while_mqtt_is_not_up_at_the_start(hass: HomeAssistant, setup_entry: Setup) -> None:
+    """HA starts before its MQTT connection is up: the agent's entities tell nothing, so the restored
+    wake flag stays, also when the PC then turns out to be on (that is no start of the PC)."""
+    mock_restore_cache(hass, [State(ENTITY_WOKEN_BY_AUTOMATION, "on")])
+    hass.states.async_set(AGENT_ONLINE, "unavailable")
+    hass.states.async_set(NETWORK, "unavailable")
+    await setup_entry()
+    assert hass.states.get(ENTITY_WOKEN_BY_AUTOMATION).state == "on"
+    await _settle(hass, 3 * 60)
+    await _settle(hass, 6 * 60)
+    assert hass.states.get(ENTITY_WOKEN_BY_AUTOMATION).state == "on"
+
+    _pc_on(hass)
+    await _settle(hass)
+    assert hass.states.get(ENTITY_WOKEN_BY_AUTOMATION).state == "on"
+
+
+async def test_input_right_after_the_logon_counts(hass: HomeAssistant, setup_entry: Setup) -> None:
+    """Someone sits down at an automatically woken PC right after it came on: their input takes the
+    PC over (a plugin's shut down when idle must not switch it off), the logon's own timestamp, a
+    few seconds before the agent came online, does not."""
+    _pc_on(hass)
+    await setup_entry()
+    await hass.services.async_call("switch", "turn_on", {ATTR_ENTITY_ID: ENTITY_WOKEN_BY_AUTOMATION}, blocking=True)
+    online = hass.states.get(AGENT_ONLINE).last_changed
+
+    hass.states.async_set(LAST_INPUT, (online - timedelta(seconds=7)).isoformat())
+    await _settle(hass)
+    assert hass.states.get(ENTITY_WOKEN_BY_AUTOMATION).state == "on"
+
+    hass.states.async_set(LAST_INPUT, (online + timedelta(seconds=20)).isoformat())
+    await _settle(hass)
+    assert hass.states.get(ENTITY_WOKEN_BY_AUTOMATION).state == "off"
+
+
+async def test_switched_on_by_hand_after_a_failed_wake(hass: HomeAssistant, setup_entry: Setup) -> None:
+    """A wake that did not bring the PC up leaves the wake flag on; a start by hand through the PC
+    switch later is a start by hand (no auto off), though it presses the same wake entity."""
+    async_mock_service(hass, "input_button", "press")
+    await setup_entry({SECTION_PC: {CONF_WAKE_ENTITY: WAKE}})
+    hass.states.async_set(AGENT_ONLINE, "off")
+    hass.states.async_set(NETWORK, "unavailable")
+    await _settle(hass)
+    await hass.services.async_call("switch", "turn_on", {ATTR_ENTITY_ID: ENTITY_WOKEN_BY_AUTOMATION}, blocking=True)
+
+    await hass.services.async_call("switch", "turn_on", {ATTR_ENTITY_ID: ENTITY_PC}, blocking=True)
+    _pc_on(hass)
+    await _settle(hass)
+    assert hass.states.get(ENTITY_WOKEN_BY_AUTOMATION).state == "off"
+
+
+async def test_game_end_counts_like_input(hass: HomeAssistant, setup_entry: Setup) -> None:
+    """A game played with a controller leaves no input: right after it ends the PC is not safe to
+    shut down, the idle time counts from its end."""
+    _pc_on(hass)
+    await setup_entry()
+    await _settle(hass, 30)
+    assert hass.states.get(SAFE_SENSOR_ENTITY_ID).state == "on"
+
+    hass.states.async_set(GAME_RUNNING, "on", {"appid": 10})
+    await _settle(hass, 30)
+    assert hass.states.get(SAFE_SENSOR_ENTITY_ID).state == "off"
+    hass.states.async_set(GAME_RUNNING, "off", {"appid": 0})
+    await _settle(hass, 30)
+    assert hass.states.get(SAFE_SENSOR_ENTITY_ID).state == "off"
+
+
+async def _idle_push(hass: HomeAssistant, setup_entry: Setup) -> tuple[list[ServiceCall], list[ServiceCall]]:
+    """A PC started by hand, idle for two hours: the idle push with its shut down button is sent."""
+    pushes = async_mock_service(hass, "notify", PHONE)
+    _pc_on(hass)
+    await setup_entry({**NOTIFY, SECTION_IDLE_PROMPT: {CONF_AFTER_DOWNLOAD_MINUTES: 0, CONF_AFTER_GAME_MINUTES: 0}})
+    presses = async_mock_service(hass, "button", "press")
+    await hass.services.async_call("switch", "turn_on", {ATTR_ENTITY_ID: ENTITY_AUTO_OFF_ENABLED}, blocking=True)
+    await _settle(hass)
+    assert any(
+        c.data.get("data", {}).get("tag") == TAG_PC_IDLE and c.data["data"].get("actions") for c in pushes
+    )
+    return pushes, presses
+
+
+async def test_idle_push_shuts_down(hass: HomeAssistant, setup_entry: Setup) -> None:
+    pushes, presses = await _idle_push(hass, setup_entry)
+    hass.bus.async_fire("mobile_app_notification_action", {"action": ACTION_PC_SHUTDOWN})
+    await _settle(hass)
+    assert len(presses) == 1
+    assert presses[0].data[ATTR_ENTITY_ID] in (SHUTDOWN, [SHUTDOWN])
+
+
+async def test_idle_push_outdated_by_a_game(hass: HomeAssistant, setup_entry: Setup) -> None:
+    """A game starts (played with a controller, no input): the idle push is removed, and its shut
+    down button, still on another phone, no longer shuts the PC down."""
+    pushes, presses = await _idle_push(hass, setup_entry)
+    hass.states.async_set(GAME_RUNNING, "on", {"appid": 10})
+    await _settle(hass)
+    assert pushes[-1].data["message"] == "clear_notification"
+    assert pushes[-1].data["data"]["tag"] == TAG_PC_IDLE
+
+    hass.bus.async_fire("mobile_app_notification_action", {"action": ACTION_PC_SHUTDOWN})
+    await _settle(hass)
+    assert presses == []
+    assert pushes[-1].data["data"]["tag"] == TAG_PC_LOCK
 
 
 async def test_aborted_job_goes_on_with_the_queue(hass: HomeAssistant, setup_entry: Setup) -> None:

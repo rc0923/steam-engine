@@ -33,6 +33,8 @@ TEXTS: dict[str, dict[str, str]] = {
         "reminder_button": "Switch on again",
         "lock_steam": "Steam is downloading, installing or moving a game",
         "lock_plugin": "Busy: {names}",
+        "lock_game": "A game is running",
+        "lock_in_use": "The PC was used again since the message",
         "lock_title": "PC stays on",
         "lock_message": "{reason} – the PC was not shut down. To force it, use the PC's shut down button.",
         # Steam jobs
@@ -267,6 +269,8 @@ TEXTS: dict[str, dict[str, str]] = {
         "reminder_button": "Wieder einschalten",
         "lock_steam": "Steam lädt, installiert oder verschiebt gerade",
         "lock_plugin": "Belegt: {names}",
+        "lock_game": "Ein Spiel läuft",
+        "lock_in_use": "Der PC wurde seit der Nachricht wieder benutzt",
         "lock_title": "PC bleibt an",
         "lock_message": "{reason} – der PC wurde nicht heruntergefahren. "
         "Zum Erzwingen den Herunterfahren-Knopf des PCs benutzen.",

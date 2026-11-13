@@ -4083,6 +4083,7 @@ function defineElements() {
         this._model = buildModel(this._hass.states, this._ids, this._hass.config && this._hass.config.time_zone, this._images);
         if (this._model.pcOn) this._wakeUntil = 0; // a pending wake is done once the PC is on
         this._scheduleDayChange(this._model);
+        this._refreshPcDialog();
         parts = this._renderer.parts(this._view()).filter((p) => p[1]);
       }
       const html = parts.map((p) => p[1]).join('');
@@ -4456,6 +4457,19 @@ function defineElements() {
       });
     }
 
+    /** An open confirmation of a PC action follows the states: a game, a job or a download that
+     * starts while it is open shows among its warnings before the user confirms. Only the
+     * warnings change, the focus stays. */
+    _refreshPcDialog() {
+      const request = this._confirm;
+      if (!this._built || !request || !pcDialogAction(request.action)) return;
+      const html = dialogWarnings(this._confirmContent(request));
+      if (html === request.warnings) return;
+      request.warnings = html;
+      const warnings = this._confirmDialog().querySelector('[data-warnings]');
+      if (warnings) warnings.innerHTML = html;
+    }
+
     /** confirmContent with the install size known for a game to install. */
     _confirmContent(request) {
       const size = request.action === 'install' ? knownGameSize(this._gameSizes.get(String(request.appid))) : request.size;
@@ -4467,6 +4481,7 @@ function defineElements() {
       this._confirm = request; // the app ID and name of the row tapped, whatever the list does next
       if (request.action === 'install') this._askGameSize(request.appid);
       const content = this._confirmContent(request);
+      request.warnings = dialogWarnings(content);
       dialog.innerHTML = this._renderer.dialog(this._view(), content);
       if (typeof dialog.showModal === 'function') {
         // A dialog left open without being modal (its card was detached meanwhile) is reopened modal
