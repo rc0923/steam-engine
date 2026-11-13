@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+### Fixes (integration)
+
+- Someone who sits down at a PC an automation woke is seen right away: input counts once the agent
+  is online (the logon's own timestamp, set just before, does not), no longer only five minutes after
+  the PC came on. Before, a plugin's `pc_shutdown_when_idle` that finished within those minutes shut
+  the PC down while it was used; it now also checks the last input itself right before shutting down.
+- The end of a game counts like input for *Safe to shut down* and auto off: after a game played with
+  a controller only, the idle time starts at its end, not at the last keyboard or mouse input.
+- The idle push is removed when a game starts, and its *Shut down* button (still on another phone)
+  no longer shuts down a PC that was used again or runs a game; a push says why instead.
+- A start by hand through the PC switch after a wake that failed no longer counts as woken by an
+  automation (the wake flag of the failed wake was kept, auto off applied).
+- A wake flag set by a wake path of one's own is kept when the PC comes on, and the wake flag is no
+  longer cleared when Home Assistant starts before its MQTT connection is up.
+- The minimum time after a wake also applies with a wake entity that is off again right away (a
+  switch giving a pulse) and with a wake path of one's own.
+
+### Fixes (dashboard card)
+
+- An open confirmation of shut down, restart or forced shut down shows the warnings that come up
+  while it is open (a game, a job, a download), not only those from when it was opened.
+
 ## 0.9.0 – 2026-11-12
 
 ### Changes (PC)
