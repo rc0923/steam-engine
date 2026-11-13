@@ -4,16 +4,19 @@
 
 ### Fixes (integration)
 
-- Someone who sits down at a PC an automation woke is seen right away: input counts once the agent
-  is online (the logon's own timestamp, set just before, does not), no longer only five minutes after
-  the PC came on. Before, a plugin's `pc_shutdown_when_idle` that finished within those minutes shut
-  the PC down while it was used; it now also checks the last input itself right before shutting down.
-- The end of a game counts like input for *Safe to shut down* and auto off: after a game played with
-  a controller only, the idle time starts at its end, not at the last keyboard or mouse input.
+- Someone who sits down at a PC an automation woke is seen right away: any last input after the
+  first one the agent reports (the logon's own) counts, no longer only input five minutes after the
+  PC came on. Before, a plugin's `pc_shutdown_when_idle` that finished within those minutes shut the
+  PC down while it was used; it now also checks the last input itself right before shutting down.
+- The end of a game counts like input for *Safe to shut down* and auto off, also over a restart:
+  after a game played with a controller only, the idle time starts at its end, not at the last
+  keyboard or mouse input.
 - The idle push is removed when a game starts, and its *Shut down* button (still on another phone)
-  no longer shuts down a PC that was used again or runs a game; a push says why instead.
-- A start by hand through the PC switch after a wake that failed no longer counts as woken by an
-  automation (the wake flag of the failed wake was kept, auto off applied).
+  no longer shuts down a PC that was used again or runs a game; a push says why instead, sent like
+  every answer to a push button even when the kind *Problems* is not chosen.
+- A wake that does not bring the PC up takes its wake flag back, and a start by hand through the
+  PC switch no longer counts as woken by an automation because of an old wake flag (auto off applied
+  to a PC started by hand).
 - A wake flag set by a wake path of one's own is kept when the PC comes on, and the wake flag is no
   longer cleared when Home Assistant starts before its MQTT connection is up.
 - The minimum time after a wake also applies with a wake entity that is off again right away (a

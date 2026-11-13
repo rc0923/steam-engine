@@ -42,7 +42,8 @@ class SafeToShutDownSensor(SteamEngineEntity, BinarySensorEntity, RestoreEntity)
     """On when the PC is idle long enough and nothing keeps it busy.
 
     Attributes safe_since, and off_at: when an automatically woken PC will shut down (for a countdown).
-    Keeps over a restart which idle time the idle prompt was sent for (not shown).
+    Keeps over a restart which idle time the idle prompt was sent for and when the last game ended
+    (not shown).
     """
 
     _attr_icon = "mdi:power-sleep"
@@ -55,6 +56,7 @@ class SafeToShutDownSensor(SteamEngineEntity, BinarySensorEntity, RestoreEntity)
         extra = await self.async_get_last_extra_data()
         if extra is not None:
             self._power.restore_prompted_input(extra.as_dict().get("idle_prompt_for"))
+            self._power.restore_game_ended_at(extra.as_dict().get("game_ended"))
         self.async_on_remove(self._power.async_add_listener(self._on_update))
         self._on_update()
 
@@ -65,7 +67,13 @@ class SafeToShutDownSensor(SteamEngineEntity, BinarySensorEntity, RestoreEntity)
     @property
     def extra_restore_state_data(self) -> RestoredExtraData:
         prompted = self._power.prompted_input
-        return RestoredExtraData({"idle_prompt_for": prompted.isoformat() if prompted else None})
+        ended = self._power.game_ended_at
+        return RestoredExtraData(
+            {
+                "idle_prompt_for": prompted.isoformat() if prompted else None,
+                "game_ended": ended.isoformat() if ended else None,
+            }
+        )
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:

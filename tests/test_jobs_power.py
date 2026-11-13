@@ -3,10 +3,11 @@ queued one (no shutdown in the middle), the job queue (an aborted job, the retai
 a restart or an MQTT reconnect, a hand-over a reload stopped), the wake flag without the optional
 "PC reachable" sensor (also during an MQTT outage and before HA's MQTT connection is up), who sits at
 the PC (input right after the logon counts, the logon itself does not; a start by hand through the PC
-switch after a failed wake; a game end counts like input; an idle push a game made outdated does not
-shut down), the PC switch, automatic updates that must not
-be sent again while their own job runs, the update push while a job runs, and the active hours
-(automatic work outside them waits in the queue and starts when they begin, also after a restart,
+switch with an old wake flag; a failed wake takes its flag back; a game end counts like input, also
+over a restart; an idle push a game made outdated does not shut down), the PC switch, automatic
+updates that must not be sent again while their own job runs, the update push while a job runs, and
+the active hours (automatic work outside them waits in the queue and starts when they begin, also
+after a restart,
 and stays there when the PC cannot be woken then; an update of a game uninstalled meanwhile is
 dropped; work by hand never waits; a running job is not stopped when they end; a late timer or a
 corrected clock does not turn the window around).
@@ -23,7 +24,7 @@ import asyncio
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from datetime import timedelta
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -37,6 +38,7 @@ from pytest_homeassistant_custom_component.common import (
     async_fire_time_changed,
     async_mock_service,
     mock_restore_cache,
+    mock_restore_cache_with_extra_data,
 )
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
 
@@ -365,33 +367,56 @@ async def test_wake_flag_kept_while_mqtt_is_not_up_at_the_start(hass: HomeAssist
 
 async def test_input_right_after_the_logon_counts(hass: HomeAssistant, setup_entry: Setup) -> None:
     """Someone sits down at an automatically woken PC right after it came on: their input takes the
-    PC over (a plugin's shut down when idle must not switch it off), the logon's own timestamp, a
-    few seconds before the agent came online, does not."""
-    _pc_on(hass)
+    PC over, and a plugin's shut down when idle leaves it on. The first last input the agent reports
+    is the logon's own and does not count, also with the PC's clock ahead of Home Assistant's."""
     await setup_entry()
     await hass.services.async_call("switch", "turn_on", {ATTR_ENTITY_ID: ENTITY_WOKEN_BY_AUTOMATION}, blocking=True)
-    online = hass.states.get(AGENT_ONLINE).last_changed
-
-    hass.states.async_set(LAST_INPUT, (online - timedelta(seconds=7)).isoformat())
+    presses = async_mock_service(hass, "button", "press")
+    # The PC comes on, its agent reports; the logon a bit "after now" by the PC's clock
+    hass.states.async_set(NETWORK, "100", {"unit_of_measurement": "B/s"})
+    hass.states.async_set(AGENT_ONLINE, "on")
+    hass.states.async_set(GAME_RUNNING, "off", {"appid": 0})
+    hass.states.async_set(SHUTDOWN, "unknown")
+    hass.states.async_set(LAST_INPUT, (dt_util.utcnow() + timedelta(seconds=20)).isoformat())
     await _settle(hass)
     assert hass.states.get(ENTITY_WOKEN_BY_AUTOMATION).state == "on"
 
-    hass.states.async_set(LAST_INPUT, (online + timedelta(seconds=20)).isoformat())
+    hass.states.async_set(LAST_INPUT, (dt_util.utcnow() + timedelta(seconds=50)).isoformat())
     await _settle(hass)
+    assert hass.states.get(ENTITY_WOKEN_BY_AUTOMATION).state == "off"
+    await hass.services.async_call(DOMAIN, "pc_shutdown_when_idle", {}, blocking=True)
+    await _settle(hass)
+    assert presses == []
+
+
+async def test_failed_wake_clears_the_wake_flag(hass: HomeAssistant, setup_entry: Setup) -> None:
+    """A wake that does not bring the PC up takes its wake flag back: a later start (by hand) is
+    not that wake's."""
+    async_mock_service(hass, "input_button", "press")
+    await setup_entry({SECTION_PC: {CONF_WAKE_ENTITY: WAKE}})
+    with patch("custom_components.steam_engine.pc_power.wait_until", AsyncMock(return_value=False)):
+        result = await hass.services.async_call(DOMAIN, "pc_wake", {}, blocking=True, return_response=True)
+    await _settle(hass)
+    assert result == {"woken": True, "ready": False}
     assert hass.states.get(ENTITY_WOKEN_BY_AUTOMATION).state == "off"
 
 
-async def test_switched_on_by_hand_after_a_failed_wake(hass: HomeAssistant, setup_entry: Setup) -> None:
-    """A wake that did not bring the PC up leaves the wake flag on; a start by hand through the PC
-    switch later is a start by hand (no auto off), though it presses the same wake entity."""
-    async_mock_service(hass, "input_button", "press")
-    await setup_entry({SECTION_PC: {CONF_WAKE_ENTITY: WAKE}})
+async def test_switched_on_by_hand_with_an_old_wake_flag(hass: HomeAssistant, setup_entry: Setup) -> None:
+    """A wake flag left on from before a restart: switching the PC on by hand through the PC switch
+    is a start by hand (no auto off), though it presses the same wake entity."""
+    mock_restore_cache(hass, [State(ENTITY_WOKEN_BY_AUTOMATION, "on")])
+
+    async def press(_call: ServiceCall) -> None:
+        hass.states.async_set(WAKE, dt_util.utcnow().isoformat())
+
+    hass.services.async_register("input_button", "press", press)
     hass.states.async_set(AGENT_ONLINE, "off")
     hass.states.async_set(NETWORK, "unavailable")
-    await _settle(hass)
-    await hass.services.async_call("switch", "turn_on", {ATTR_ENTITY_ID: ENTITY_WOKEN_BY_AUTOMATION}, blocking=True)
+    await setup_entry({SECTION_PC: {CONF_WAKE_ENTITY: WAKE}})
+    assert hass.states.get(ENTITY_WOKEN_BY_AUTOMATION).state == "on"
 
     await hass.services.async_call("switch", "turn_on", {ATTR_ENTITY_ID: ENTITY_PC}, blocking=True)
+    assert hass.states.get(WAKE) is not None
     _pc_on(hass)
     await _settle(hass)
     assert hass.states.get(ENTITY_WOKEN_BY_AUTOMATION).state == "off"
@@ -409,6 +434,17 @@ async def test_game_end_counts_like_input(hass: HomeAssistant, setup_entry: Setu
     await _settle(hass, 30)
     assert hass.states.get(SAFE_SENSOR_ENTITY_ID).state == "off"
     hass.states.async_set(GAME_RUNNING, "off", {"appid": 0})
+    await _settle(hass, 30)
+    assert hass.states.get(SAFE_SENSOR_ENTITY_ID).state == "off"
+
+
+async def test_game_end_counts_over_a_restart(hass: HomeAssistant, setup_entry: Setup) -> None:
+    """A game that ended just before a restart (or a reload) still counts like input."""
+    mock_restore_cache_with_extra_data(
+        hass, [(State(SAFE_SENSOR_ENTITY_ID, "off"), {"game_ended": dt_util.utcnow().isoformat()})]
+    )
+    _pc_on(hass)
+    await setup_entry()
     await _settle(hass, 30)
     assert hass.states.get(SAFE_SENSOR_ENTITY_ID).state == "off"
 

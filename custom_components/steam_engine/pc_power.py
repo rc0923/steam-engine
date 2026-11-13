@@ -69,9 +69,6 @@ OFF_CONFIRM = timedelta(minutes=2)  # off this long = PC is off
 LONG_OFF = timedelta(minutes=3)  # off at least this long before it came on = a real start
 WAKE_WINDOW = timedelta(minutes=20)  # a wake press this recent explains the start
 MANUAL_MATCH = timedelta(minutes=1)  # a wake entity press this close to the PC switch's was that one
-# The logon sets the last input shortly before the agent starts (it runs at logon): only input
-# after the agent came online counts as someone at the PC; the margin covers clocks a bit apart
-LOGON_MARGIN = timedelta(seconds=15)
 FRESH_INPUT = timedelta(minutes=3)  # only fresh input counts, not old values after a reconnect
 BOOT_PAUSE = 20  # seconds to let a woken PC settle before its first job
 GOING_DOWN = timedelta(minutes=3)  # a PC shutting down at a wake call counts as off within this
@@ -127,7 +124,11 @@ class PcPower(Part):
         self._off_since: datetime | None = None
         self._woken_at: datetime | None = None  # last wake by async_wake
         self._manual_at: datetime | None = None  # last press of the wake entity by the PC switch
-        self._game_ended_at: datetime | None = None  # last game end seen live
+        self._game_ended_at: datetime | None = None  # last game end seen live (kept over a restart)
+        # The first last input the agent reported since it came online: the logon sets it just
+        # before. A later value is input by someone at the PC. Both are the PC's time, so the PC's
+        # clock may differ from Home Assistant's. None: the next value is taken as this.
+        self._input_base: datetime | None = None
         self._started_at = dt_util.utcnow()
         self._last_reminder: datetime | None = None
 
@@ -139,10 +140,12 @@ class PcPower(Part):
             self.agent.last_input,
             self.agent.network,
             self.agent.game_running,
+            self.agent.agent_online,
             self.own.auto_off_enabled,
             self.own.woken_by_automation,
         ]
         self._started_at = dt_util.utcnow()
+        self._input_base = self._timestamp(self.agent.last_input)
         self._unsubs.append(self.hass.bus.async_listen("mobile_app_notification_action", self._on_push_action))
         self._unsubs.append(async_track_state_change_event(self.hass, watched, self._on_state_change))
         self._unsubs.append(self.presence.async_add_listener(self._on_presence))
@@ -174,6 +177,17 @@ class PcPower(Part):
         was sent counts, not one a download or a game held back."""
         if self._prompted_input is None and value:
             self._prompted_input = dt_util.parse_datetime(str(value))
+
+    @property
+    def game_ended_at(self) -> datetime | None:
+        """The last game end seen (kept by the safe sensor over a restart)."""
+        return self._game_ended_at
+
+    @callback
+    def restore_game_ended_at(self, value: Any) -> None:
+        """A game that ended just before a reload or restart still counts like input."""
+        if self._game_ended_at is None and value:
+            self._game_ended_at = dt_util.parse_datetime(str(value))
 
     # --- helpers ---------------------------------------------------------------------------
 
@@ -226,14 +240,15 @@ class PcPower(Part):
 
     def _automation_wake(self) -> datetime | None:
         """The latest sign of a wake by an automation: async_wake, the wake flag switched on since
-        the start (every wake path sets it, also one of the user's own), or a press of the wake
-        entity that was not the PC switch's."""
+        the start (every wake path sets it, also one of the user's own), or a use of the wake entity
+        from before the last press by the PC switch (a switch that follows the PC's reachability
+        turns on well after that press)."""
         times = [self._woken_at]
         flag = self._state(self.own.woken_by_automation)
         if flag is not None and flag.state == "on" and flag.last_changed > self._started_at:
             times.append(flag.last_changed)
         pressed = self._last_wake()
-        if pressed is not None and (self._manual_at is None or abs(pressed - self._manual_at) > MANUAL_MATCH):
+        if pressed is not None and (self._manual_at is None or pressed < self._manual_at - MANUAL_MATCH):
             times.append(pressed)
         known = [t for t in times if t is not None]
         return max(known) if known else None
@@ -247,13 +262,15 @@ class PcPower(Part):
             return self._game_ended_at
         return last_input
 
-    def _input_since_logon(self, last_input: datetime | None, now: datetime) -> bool:
-        """Fresh input by someone at the PC: after the agent came online (the logon itself sets the
-        last input just before), and not an old value sent again after a reconnect."""
-        if last_input is None or now - last_input >= FRESH_INPUT:
-            return False
-        online = self._state(self.agent.agent_online)
-        return online is not None and online.state == "on" and last_input > online.last_changed + LOGON_MARGIN
+    def _fresh_input(self, last_input: datetime | None, now: datetime) -> bool:
+        """Input by someone at the PC: later than the logon (_input_base), and fresh, not an old
+        value sent again after a reconnect."""
+        return (
+            self._input_base is not None
+            and last_input is not None
+            and last_input > self._input_base
+            and now - last_input < FRESH_INPUT
+        )
 
     def _wake_action(self) -> tuple[str, str] | None:
         domain = self.wake_entity.split(".", 1)[0] if self.wake_entity else ""
@@ -276,6 +293,11 @@ class PcPower(Part):
         if entity_id == self.agent.last_input:
             self._on_input(event.data["new_state"])
             self._maybe_clear_prompt()
+        elif entity_id == self.agent.agent_online:
+            new = event.data["new_state"]
+            if new is None or new.state != "on":
+                # The agent is gone (shut down, or a reconnect): its next last input is the base
+                self._input_base = None
         elif entity_id == self.agent.game_running:
             old, new = event.data["old_state"], event.data["new_state"]
             if new is not None and new.state == "on":
@@ -297,6 +319,10 @@ class PcPower(Part):
 
     @callback
     def _evaluate(self) -> None:
+        if self._was_on is None and self.presence.known:
+            # Not known at the start, known now (off; on comes through _on_presence): from now on
+            # a change of it is a start or a shutdown again
+            self._was_on = self.presence.on
         now = dt_util.utcnow()
         last_input = self._timestamp(self.agent.last_input)
         self._update_safe(now, last_input)
@@ -480,11 +506,11 @@ class PcPower(Part):
             reason = self._prompt_outdated()
             if reason is not None:
                 _LOGGER.info("Shutdown from the idle push refused: %s", reason)
-                self._push_stays_on(reason)
+                self._push_stays_on(reason, None)
                 return
             _LOGGER.info("Shutdown from the idle push")
-            # With the shutdown lock of the PC switch
-            self.hass.async_create_task(self.async_pc_turn_off())
+            # With the shutdown lock of the PC switch; its answer to the button is always sent
+            self.hass.async_create_task(self.async_pc_turn_off(None))
         elif action == ACTION_AUTO_OFF_ON:
             _LOGGER.info("Auto off switched on from the reminder push")
             self._notify(None, {"message": "clear_notification", "data": {"tag": TAG_AUTO_OFF_REMINDER}})
@@ -535,7 +561,7 @@ class PcPower(Part):
         if self._off_since is None or not self._is(self.own.woken_by_automation, "on"):
             return
         woken = self._automation_wake()
-        if self._manual_at is not None and (woken is None or self._manual_at > woken):
+        if self._manual_at is not None and (woken is None or self._manual_at - woken > MANUAL_MATCH):
             self._clear_woken("PC switched on by hand after the last wake")
         elif self.presence.since - self._off_since > LONG_OFF and (
             woken is None or dt_util.utcnow() - woken > WAKE_WINDOW
@@ -561,9 +587,16 @@ class PcPower(Part):
             self._clear_woken("PC is off")
 
     def _on_input(self, new: State | None) -> None:
-        if new is None or new.state in BAD_STATES or not self._is(self.own.woken_by_automation, "on"):
+        last_input = None if new is None or new.state in BAD_STATES else dt_util.parse_datetime(new.state)
+        if last_input is None or self._input_base is None:
+            # Gone (the PC is off), or the first value since the agent came online: the logon
+            self._input_base = last_input
             return
-        if self.presence.on and self._input_since_logon(dt_util.parse_datetime(new.state), dt_util.utcnow()):
+        if (
+            self._is(self.own.woken_by_automation, "on")
+            and self.presence.on
+            and self._fresh_input(last_input, dt_util.utcnow())
+        ):
             self._clear_woken("input at an automatically woken PC, counts as manual now")
 
     # --- the PC switch ---------------------------------------------------------------------
@@ -587,9 +620,10 @@ class PcPower(Part):
         await self._press_wake()
         return True
 
-    def _push_stays_on(self, reason: str) -> None:
+    def _push_stays_on(self, reason: str, kind: str | None) -> None:
+        """Why the PC was not shut down; kind None for the answer to a push button (always sent)."""
         self._notify(
-            PUSH_PROBLEMS,
+            kind,
             {
                 "title": self.tx("lock_title"),
                 "message": self.tx("lock_message", reason=reason),
@@ -602,16 +636,16 @@ class PcPower(Part):
             }
         )
 
-    async def async_pc_turn_off(self) -> str | None:
-        """Shut down, unless Steam works or a plugin keeps the PC busy: then a push, and the reason
-        is returned (None when the PC shuts down)."""
+    async def async_pc_turn_off(self, kind: str | None = PUSH_PROBLEMS) -> str | None:
+        """Shut down, unless Steam works or a plugin keeps the PC busy: then a push (of this kind),
+        and the reason is returned (None when the PC shuts down)."""
         if self.progress.busy or self.plugin_busy.busy:
             if self.progress.busy:
                 reason = self.tx("lock_steam")
             else:
                 reason = self.tx("lock_plugin", names=", ".join(self.plugin_busy.names()))
             _LOGGER.info("PC switch off refused: %s", reason)
-            self._push_stays_on(reason)
+            self._push_stays_on(reason, kind)
             return reason
         await self.hass.services.async_call(
             "button", "press", target={"entity_id": self.agent.shutdown_button}, blocking=True
@@ -639,6 +673,7 @@ class PcPower(Part):
         before the PC is woken, only when it really has to be woken (a game start leaves a note
         for the lock script there, steam_jobs.py)."""
         woken = False
+        mine: datetime | None = None  # when this call woke the PC
         if not self.presence.on:
             if self._wake_action() is None:
                 _LOGGER.warning("No wake entity chosen (settings page, section PC), cannot wake the PC")
@@ -647,6 +682,7 @@ class PcPower(Part):
                 await before_wake()
             await self._mark_and_wake()
             woken = True
+            mine = self._woken_at
         # On, but the agent gone or its buttons unavailable: maybe shutting down right now
         shutdown = self._state(self.agent.shutdown_button)
         going_down = not woken and (
@@ -668,7 +704,7 @@ class PcPower(Part):
         async def wake_if_went_off() -> None:
             # Right after a shutdown the PC still counts as on for up to 90 s: wake it once it is off.
             # Only then: a PC that someone shuts down later while this waits stays off.
-            nonlocal woken
+            nonlocal woken, mine
             if (
                 going_down
                 and not woken
@@ -680,8 +716,12 @@ class PcPower(Part):
                     await before_wake()
                 await self._mark_and_wake()
                 woken = True
+                mine = self._woken_at
 
         is_ready = await wait_until(ready, timeout, wake_if_went_off)
+        if woken and not is_ready and not self.presence.on and self._woken_at == mine:
+            # The wake failed (and no newer one came meanwhile): a later start is not this wake's
+            self._clear_woken("wake failed, the PC stayed off")
         if woken and is_ready:
             await asyncio.sleep(BOOT_PAUSE)  # let the PC settle after booting
         _LOGGER.info("Wake: woken=%s ready=%s", woken, is_ready)
@@ -703,7 +743,7 @@ class PcPower(Part):
             return {"shutdown": False, "reason": "still_busy"}
         # Someone at the PC: the flag is cleared by their input, and fresh input is checked here
         # once more, right before the shutdown
-        if not self._is(self.own.woken_by_automation, "on") or self._input_since_logon(
+        if not self._is(self.own.woken_by_automation, "on") or self._fresh_input(
             self._timestamp(self.agent.last_input), dt_util.utcnow()
         ):
             return {"shutdown": False, "reason": "user_took_over"}
