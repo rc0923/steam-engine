@@ -2,15 +2,15 @@
 queued one (no shutdown in the middle), the job queue (an aborted job, the retained end state after
 a restart or an MQTT reconnect, a hand-over a reload stopped), the wake flag without the optional
 "PC reachable" sensor (also during an MQTT outage and before HA's MQTT connection is up), who sits at
-the PC (input right after the logon counts, the logon itself does not; a start by hand through the PC
-switch with an old wake flag; a failed wake takes its flag back; a game end counts like input, also
-over a restart; an idle push a game made outdated does not shut down), the PC switch, automatic
-updates that must not be sent again while their own job runs, the update push while a job runs, and
-the active hours (automatic work outside them waits in the queue and starts when they begin, also
-after a restart,
-and stays there when the PC cannot be woken then; an update of a game uninstalled meanwhile is
-dropped; work by hand never waits; a running job is not stopped when they end; a late timer or a
-corrected clock does not turn the window around).
+the PC (input right after the logon counts, the logon itself and a clock set right after the start
+do not, also after the agent reconnects; a start by hand through the PC switch with an old wake
+flag; a wake that does not bring the PC up takes its flag back, a slow boot keeps it; a game end
+counts like input, also over a restart; an idle push a game made outdated does not shut down), the
+PC switch, automatic updates that must not be sent again while their own job runs, the update push
+while a job runs, and the active hours (automatic work outside them waits in the queue and starts
+when they begin, also after a restart, and stays there when the PC cannot be woken then; an update
+of a game uninstalled meanwhile is dropped; work by hand never waits; a running job is not stopped
+when they end; a late timer or a corrected clock does not turn the window around).
 
 The agent's entities are plain states (their default entity IDs, as before the agent reported),
 time moves with async_fire_time_changed, MQTT commands are caught with async_mock_service and
@@ -377,28 +377,65 @@ async def test_input_right_after_the_logon_counts(hass: HomeAssistant, setup_ent
     hass.states.async_set(AGENT_ONLINE, "on")
     hass.states.async_set(GAME_RUNNING, "off", {"appid": 0})
     hass.states.async_set(SHUTDOWN, "unknown")
-    hass.states.async_set(LAST_INPUT, (dt_util.utcnow() + timedelta(seconds=20)).isoformat())
+    logon = dt_util.utcnow() + timedelta(seconds=20)
+    hass.states.async_set(LAST_INPUT, logon.isoformat())
+    await _settle(hass)
+    assert hass.states.get(ENTITY_WOKEN_BY_AUTOMATION).state == "on"
+    # The PC sets its clock a few seconds right after the start: no input
+    hass.states.async_set(LAST_INPUT, (logon + timedelta(seconds=5)).isoformat())
     await _settle(hass)
     assert hass.states.get(ENTITY_WOKEN_BY_AUTOMATION).state == "on"
 
-    hass.states.async_set(LAST_INPUT, (dt_util.utcnow() + timedelta(seconds=50)).isoformat())
+    hass.states.async_set(LAST_INPUT, (logon + timedelta(seconds=50)).isoformat())
     await _settle(hass)
     assert hass.states.get(ENTITY_WOKEN_BY_AUTOMATION).state == "off"
-    await hass.services.async_call(DOMAIN, "pc_shutdown_when_idle", {}, blocking=True)
+    # Even with the flag on again (a wake path of one's own), the fresh input keeps the PC on
+    await hass.services.async_call("switch", "turn_on", {ATTR_ENTITY_ID: ENTITY_WOKEN_BY_AUTOMATION}, blocking=True)
+    result = await hass.services.async_call(DOMAIN, "pc_shutdown_when_idle", {}, blocking=True, return_response=True)
     await _settle(hass)
+    assert result == {"shutdown": False, "reason": "user_took_over"}
     assert presses == []
 
 
-async def test_failed_wake_clears_the_wake_flag(hass: HomeAssistant, setup_entry: Setup) -> None:
-    """A wake that does not bring the PC up takes its wake flag back: a later start (by hand) is
-    not that wake's."""
+async def test_agent_back_with_the_same_last_input(hass: HomeAssistant, setup_entry: Setup) -> None:
+    """The agent reconnects (a short network gap) and reports the same last input: that stays the
+    base, the next input counts."""
+    _pc_on(hass)
+    await setup_entry()
+    await hass.services.async_call("switch", "turn_on", {ATTR_ENTITY_ID: ENTITY_WOKEN_BY_AUTOMATION}, blocking=True)
+    hass.states.async_set(AGENT_ONLINE, "off")
+    await _settle(hass)
+    hass.states.async_set(AGENT_ONLINE, "on")
+    await _settle(hass)
+    hass.states.async_set(LAST_INPUT, dt_util.utcnow().isoformat())
+    await _settle(hass)
+    assert hass.states.get(ENTITY_WOKEN_BY_AUTOMATION).state == "off"
+
+
+async def test_failed_wake_takes_its_flag_back(hass: HomeAssistant, setup_entry: Setup) -> None:
+    """A wake that has not brought the PC up when its window ends takes its wake flag back: a later
+    start (by hand) is not that wake's. A PC that comes up late, after the caller gave up but within
+    the window, still counts as woken."""
     async_mock_service(hass, "input_button", "press")
     await setup_entry({SECTION_PC: {CONF_WAKE_ENTITY: WAKE}})
     with patch("custom_components.steam_engine.pc_power.wait_until", AsyncMock(return_value=False)):
         result = await hass.services.async_call(DOMAIN, "pc_wake", {}, blocking=True, return_response=True)
-    await _settle(hass)
     assert result == {"woken": True, "ready": False}
+    await _settle(hass, 10 * 60)
+    assert hass.states.get(ENTITY_WOKEN_BY_AUTOMATION).state == "on"
+    await _settle(hass, 21 * 60)
     assert hass.states.get(ENTITY_WOKEN_BY_AUTOMATION).state == "off"
+
+
+async def test_slow_boot_keeps_the_wake_flag(hass: HomeAssistant, setup_entry: Setup) -> None:
+    async_mock_service(hass, "input_button", "press")
+    await setup_entry({SECTION_PC: {CONF_WAKE_ENTITY: WAKE}})
+    with patch("custom_components.steam_engine.pc_power.wait_until", AsyncMock(return_value=False)):
+        await hass.services.async_call(DOMAIN, "pc_wake", {}, blocking=True, return_response=True)
+    await _settle(hass, 9 * 60)
+    _pc_on(hass)
+    await _settle(hass, 21 * 60)
+    assert hass.states.get(ENTITY_WOKEN_BY_AUTOMATION).state == "on"
 
 
 async def test_switched_on_by_hand_with_an_old_wake_flag(hass: HomeAssistant, setup_entry: Setup) -> None:
