@@ -362,7 +362,9 @@ async def test_failed_move_says_so_also_with_result_pushes_off(
     await _press(hass, "STEAM_ENGINE_MOVETO_20_40_e")
     refused = _pushes(pushes)[-1]
     assert refused["title"] == "Steam: move failed"
-    assert refused["message"] == "Game 40 is not installed: moving Old F failed (a game is running)."
+    assert refused["message"] == (
+        "Game 40 is not installed: moving Old F failed (a game or a program from the game's folder is running)."
+    )
     assert _moves(publishes) == []
 
     # The game without space is still known: the next try goes out

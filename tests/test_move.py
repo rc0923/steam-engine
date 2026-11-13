@@ -245,6 +245,17 @@ async def test_warning_and_failures(hass: HomeAssistant, setup_entry: Setup, mqt
     await _settle(hass)
     assert _pushes(pushes)[-1]["message"].startswith("Old F: the move failed and could not be taken back yet.")
 
+    # A program from the game's folder counts as running; a move cut off and uninstalled meanwhile
+    # leaves its old folder (warning), the push names it
+    _send(hass, "error", reason_code="game_running", started="2026-11-11T18:00:05+00:00")
+    await _settle(hass)
+    assert _pushes(pushes)[-1]["message"] == "Old F was not moved: a game or a program from the game's folder is running."
+    _send(hass, "error", reason_code="not_installed", warning="source_not_deleted", started="2026-11-11T18:00:06+00:00")
+    await _settle(hass)
+    assert _pushes(pushes)[-1]["message"] == (
+        "Old F was not moved: not installed. Its old folder stays on F: (SSD); delete it by hand if it is not needed any more."
+    )
+
 
 @pytest.mark.parametrize("expected_lingering_timers", [True])
 async def test_retained_end_after_a_restart(hass: HomeAssistant, setup_entry: Setup, mqtt_mock: Any) -> None:

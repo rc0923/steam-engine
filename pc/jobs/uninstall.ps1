@@ -48,12 +48,20 @@ function Send-Result($result, $name, $reason, $freeGb) {
 }
 
 # Reason codes (texts in HA): invalid_appid, job_running, not_installed, drive_unavailable,
-# library_unreadable, steam_busy, unexpected_folder, game_running, steam_did_not_exit, delete_failed,
-# unexpected_error
+# library_unreadable, steam_busy, unexpected_folder, shared_folder, game_running, steam_did_not_exit,
+# delete_failed, unexpected_error
 function Stop-With($code, $name, $detail) {
     Write-Log "ERROR: appid=$AppId - $code$(if ($detail) { " ($detail)" })"
     Send-Result 'error' $name $code $null
     exit 1
+}
+
+# The game folder goes as a whole: not when another app of the library (e.g. an editor of the game)
+# has it too, nor while that cannot be told (a manifest there cannot be read)
+function Assert-OwnGameFolder {
+    $other = Find-SteamSharedInstallDir $apps $AppId $installDir
+    if ($other -and $other.Unclear) { Stop-With 'steam_busy' $name $other.Unclear }
+    if ($other) { Stop-With 'shared_folder' $name "$gameDir is also the install folder of appid=$($other.AppId) ($($other.Name))" }
 }
 
 if ($AppId -notmatch '^\d+$') { Stop-With 'invalid_appid' $null }
@@ -74,6 +82,16 @@ $name = $null
 # Set once this script asked the Steam client to exit: then it is started again at the end
 $steamStopped = $false
 try {
+    # A move of this game cut off after its switch (move.ps1's journal in phase 'switch') is finished or
+    # taken back first: until then its old folder or its copy would be left with nothing to delete it
+    foreach ($f in @([System.IO.Directory]::GetFiles($PSScriptRoot, "move_pending_$($AppId)_*.json"))) {
+        if ([System.IO.Path]::GetFileName($f) -notmatch ('^move_pending_' + $AppId + '_\d{14}\.json$')) { continue }
+        $j = $null
+        try { $j = (Read-SharedTextFile $f) | ConvertFrom-Json } catch { }
+        if (-not $j -or $j.phase -eq 'switch') {
+            Stop-With 'job_running' $(if ($j -and $j.name) { [string]$j.name }) "a move of the game cut off after its switch is not finished yet ($f; the agent's start or move.ps1 -Recover does it)"
+        }
+    }
     # Get-SteamLibraryInfo (mqtt_publish.ps1): libraries without duplicates, Ready = drive there.
     $libInfos = $null
     try { $libInfos = @(Get-SteamLibraryInfo $seCfg.SteamRoot) } catch { Stop-With 'library_unreadable' $null $_.Exception.Message }
@@ -104,9 +122,17 @@ try {
     }
     $apps    = [System.IO.Path]::Combine($libRoot, 'steamapps')
     $gameDir = [System.IO.Path]::Combine($apps, 'common', $installDir)
+    $workshopDir = [System.IO.Path]::Combine($apps, 'workshop', 'content', $AppId)
+    Assert-OwnGameFolder
+    # A game or workshop folder that is a link points somewhere else: nothing is deleted there
+    foreach ($p in @($gameDir, $workshopDir)) {
+        if (Test-SteamLink $p) { Stop-With 'unexpected_folder' $name "$p is a junction or symbolic link" }
+    }
 
     $running = Get-SteamRunningAppId
     if ($running -ne 0) { Stop-With 'game_running' $name "appid=$running" }
+    $why = Get-SteamGameRunningReason $AppId $gameDir
+    if ($why) { Stop-With 'game_running' $name $why }
 
     # Stop the Steam client, otherwise it keeps the game as installed in memory (started again below)
     if (Test-SteamClientRunning) {
@@ -118,20 +144,27 @@ try {
         }
         Start-Sleep -Seconds 3
     }
+    # Nothing may have started from the folder or taken it meanwhile (with Steam closed its manifests
+    # stay as they are)
+    $why = Get-SteamGameRunningReason $AppId $gameDir
+    if ($why) { Stop-With 'game_running' $name $why }
+    Assert-OwnGameFolder
 
     $failure = $null
     try {
-        # Game files first, then the manifest: if something stays behind, Steam does not see the game as gone
-        # -LiteralPath: with [ ] in the path, Test-Path would miss the folder and only the manifest would go
-        if (Test-Path -LiteralPath $gameDir) { Remove-Item -LiteralPath $gameDir -Recurse -Force }
+        # Game files first, then the manifest: if something stays behind, Steam does not see the game as gone.
+        # Remove-SteamFolder removes a link inside a folder itself, never what it points to.
+        $left = Remove-SteamFolder $gameDir
+        if ($left) { throw "$gameDir not fully deleted: $left" }
         Remove-Item -LiteralPath $manifest -Force
         foreach ($rest in @(
                 [System.IO.Path]::Combine($apps, 'downloading', $AppId),
                 [System.IO.Path]::Combine($apps, 'shadercache', $AppId),
-                [System.IO.Path]::Combine($apps, 'workshop', 'content', $AppId),
-                [System.IO.Path]::Combine($apps, 'workshop', "appworkshop_$AppId.acf"))) {
-            if (Test-Path -LiteralPath $rest) { Remove-Item -LiteralPath $rest -Recurse -Force -ErrorAction SilentlyContinue }
+                $workshopDir)) {
+            [void](Remove-SteamFolder $rest)
         }
+        $workshopAcf = [System.IO.Path]::Combine($apps, 'workshop', "appworkshop_$AppId.acf")
+        if (Test-Path -LiteralPath $workshopAcf) { Remove-Item -LiteralPath $workshopAcf -Force -ErrorAction SilentlyContinue }
     } catch {
         $failure = $_.Exception.Message
     }

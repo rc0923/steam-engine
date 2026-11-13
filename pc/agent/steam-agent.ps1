@@ -16,10 +16,11 @@ $reportScript    = Join-Path $seRoot 'library\report.ps1'
 $installScript   = Join-Path $seRoot 'jobs\install.ps1'
 $uninstallScript = Join-Path $seRoot 'jobs\uninstall.ps1'
 $moveScript      = Join-Path $seRoot 'jobs\move.ps1'
-# move.ps1 names itself here while it runs (steam_moving), and leaves the journal of a move cut off
-# after its switch (finished or taken back by "move.ps1 -Recover" at the agent's start)
+# move.ps1 names itself here while it runs (steam_moving), and leaves a journal move_pending_*.json in
+# the same folder for each move cut off after its switch or with a rest of its old folder (finished or
+# taken back by "move.ps1 -Recover" at the agent's start)
 $moveLockFile    = Join-Path $seRoot 'jobs\move.lock'
-$moveJournalFile = Join-Path $seRoot 'jobs\move_pending.json'
+$moveJournalDir  = Join-Path $seRoot 'jobs'
 $intervalSec     = 20
 # Library report: a minute after the agent's start, then every 30 minutes; one still running after
 # 5 minutes hangs and is stopped (checked every round)
@@ -69,47 +70,13 @@ try {
     . (Join-Path $seRoot 'mqtt_publish.ps1')
     if ($SteamEngineNamesProblem) { throw $SteamEngineNamesProblem }
     $seCfg = Get-SteamEngineConfig
-    # Milliseconds since the last keyboard or mouse input in this session; the path of a process's
-    # executable (also of an elevated one, whose Process.Path cannot be read without admin rights)
+    # The paths of processes and folders for close_games (mqtt_publish.ps1)
+    Initialize-SteamProcessType
+    # Milliseconds since the last keyboard or mouse input in this session
     if (-not ('SteamAgentInput' -as [type])) {
         Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
-using System.Text;
-public static class SteamAgentProcess {
-    [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
-    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr process, int flags, StringBuilder name, ref int size);
-    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
-    // null when the process cannot be opened (protected, gone)
-    public static string ImagePath(int pid) {
-        IntPtr h = OpenProcess(0x1000, false, pid);   // PROCESS_QUERY_LIMITED_INFORMATION
-        if (h == IntPtr.Zero) { return null; }
-        try {
-            StringBuilder sb = new StringBuilder(32768);
-            int size = sb.Capacity;
-            if (!QueryFullProcessImageName(h, 0, sb, ref size)) { return null; }
-            return sb.ToString(0, size);
-        } finally { CloseHandle(h); }
-    }
-    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern IntPtr CreateFile(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
-    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern uint GetFinalPathNameByHandle(IntPtr file, StringBuilder path, uint size, uint flags);
-    // The path of a folder with junctions and symbolic links followed (as the kernel reports an
-    // image path); null when it cannot be opened
-    public static string FinalPath(string path) {
-        // No access rights needed; FILE_FLAG_BACKUP_SEMANTICS (0x02000000) opens a directory
-        IntPtr h = CreateFile(path, 0, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);   // share all, OPEN_EXISTING
-        if (h == new IntPtr(-1)) { return null; }
-        try {
-            StringBuilder sb = new StringBuilder(32768);
-            uint n = GetFinalPathNameByHandle(h, sb, (uint)sb.Capacity, 0);
-            if (n == 0 || n >= (uint)sb.Capacity) { return null; }
-            string s = sb.ToString(0, (int)n);
-            if (s.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) { return @"\\" + s.Substring(8); }
-            if (s.StartsWith(@"\\?\")) { return s.Substring(4); }
-            return s;
-        } finally { CloseHandle(h); }
-    }
-}
 public static class SteamAgentInput {
     [StructLayout(LayoutKind.Sequential)]
     struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }
@@ -590,20 +557,8 @@ $script:closeGames = $null
 # When set, Wait-Commands ends early at this time (UTC), so the next round sends the state at once
 $script:stateDueAt = $null
 
-# The app IDs Steam runs right now (strings)
-function Get-RunningSteamAppIds {
-    $ids = New-Object System.Collections.ArrayList
-    $id = Get-SteamRunningAppId
-    if ($id -ne 0) { [void]$ids.Add("$id") }
-    foreach ($key in @(Get-ChildItem 'HKCU:\Software\Valve\Steam\Apps' -ErrorAction SilentlyContinue)) {
-        if ($key.PSChildName -notmatch '^\d+$' -or $ids.Contains($key.PSChildName)) { continue }
-        if ("$($key.GetValue('Running'))" -eq '1') { [void]$ids.Add($key.PSChildName) }
-    }
-    return @($ids.ToArray())
-}
-
-# The install folders of the running apps (full paths with a trailing backslash), from their manifests
-# in all known libraries
+# The install folders of the running apps (Get-RunningSteamAppIds; full paths with a trailing
+# backslash), from their manifests in all known libraries
 function Get-GameFolders {
     $appIds = @(Get-RunningSteamAppIds)
     if ($appIds.Count -eq 0) { return @() }
@@ -628,42 +583,23 @@ function Get-GameFolders {
                 # Only a folder inside steamapps\common (an odd installdir must not widen the match)
                 if ($f.Length -le $common.Length -or -not $f.StartsWith($common, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
                 if (-not ($folders | Where-Object { $_ -ieq $f })) { [void]$folders.Add($f) }
-                # A game folder or library behind a junction or symbolic link: the process reports
-                # the target path, so match that as well
-                $real = [SteamAgentProcess]::FinalPath($f)
-                if ($real) {
-                    $real = $real.TrimEnd('\') + '\'
-                    if ($real.Length -gt 3 -and -not ($folders | Where-Object { $_ -ieq $real })) { [void]$folders.Add($real) }
-                }
             }
         } catch { }
     }
     return @($folders.ToArray())
 }
 
-# The running game processes: Id, Name, Path, SessionId and the Process object
+# The running game processes (Get-SteamFolderProcesses, which also matches a game folder or library
+# behind a junction or symbolic link by its target path): Id, Name, Path, SessionId and the Process
 function Get-GameProcesses {
     $folders = @(Get-GameFolders)
     if ($folders.Count -eq 0) { return @() }
-    $result = New-Object System.Collections.ArrayList
-    foreach ($p in [System.Diagnostics.Process]::GetProcesses()) {
-        try {
-            if ($p.Id -le 4 -or $p.Id -eq $PID) { continue }
-            if ($closeGamesNeverNames -contains $p.ProcessName.ToLowerInvariant()) { continue }
-            $path = [SteamAgentProcess]::ImagePath($p.Id)
-            if (-not $path) { continue }
-            $hit = $false
-            foreach ($f in $folders) { if ($path.StartsWith($f, [System.StringComparison]::OrdinalIgnoreCase)) { $hit = $true; break } }
-            if (-not $hit) { continue }
-            [void]$result.Add([pscustomobject]@{ Id = $p.Id; Name = $p.ProcessName + '.exe'; Path = $path; SessionId = $p.SessionId; Process = $p })
-        } catch { }
-    }
-    return @($result.ToArray())
+    return @(Get-SteamFolderProcesses $folders | Where-Object { $closeGamesNeverNames -notcontains $_.Process.ProcessName })
 }
 
 # $true when the process has ended (or its ID now belongs to another program)
 function Test-GameExited($game) {
-    return ([SteamAgentProcess]::ImagePath($game.Id) -ne $game.Path)
+    return ((Get-SteamProcessImagePath $game.Id) -ne $game.Path)
 }
 
 function Start-CloseGames {
@@ -862,8 +798,8 @@ try {
     if ($seCfg.ConfigProblem) { Write-Log "Warning: $($seCfg.ConfigProblem)." }
     $script:plugins = Get-Plugins
     Write-Log ("Plugins: commands [{0}], busy [{1}]" -f (@($script:plugins.Commands.Keys) -join ', '), (@($script:plugins.Busy.Keys) -join ', '))
-    if (Test-Path -LiteralPath $moveJournalFile) {
-        # A move was cut off after its switch (PC off): finish it or take it back now
+    if (@(Get-ChildItem -LiteralPath $moveJournalDir -Filter 'move_pending_*.json' -File -ErrorAction SilentlyContinue).Count -gt 0) {
+        # A move was cut off after its switch (PC off) or left a rest: finish it or take it back now
         Write-Log 'An interrupted move is left: move.ps1 -Recover started.'
         Start-Script $moveScript ' -Recover' | Out-Null
     }

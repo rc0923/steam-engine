@@ -591,7 +591,7 @@ class NoSpace:
         if blocked is None:
             return ""
         if not ok:
-            self._push_failed(blocked, name, self.tx.reason(reason))
+            self._push_failed(blocked, name, self.tx.reason(reason, "uninstall_"))
             return ""
         needed = _num(blocked.entry.get("needed_gb"))
         if free_gb is not None and _num(free_gb) < needed:

@@ -590,7 +590,7 @@ class SteamNotify(Part):
                 **game(data.get("appid"), name),
                 "success": ok,
                 "reason": None if ok else data.get("reason_code"),
-                "warning": data.get("warning") if ok else None,
+                "warning": data.get("warning"),
                 "from": data.get("from"),
                 "drive": data.get("drive"),
                 "new_library": bool(data.get("new_library")) if ok else False,
@@ -636,6 +636,9 @@ class SteamNotify(Part):
                     target=target,
                 )
             message = self.tx("move_failed_message", name=name, reason=reason)
+            if data.get("warning") == "source_not_deleted":
+                # not_installed from the journal: the game was uninstalled meanwhile, its old folder stays
+                message += self.tx("move_folder_left", source=source)
         self._move_push(kind, self.tx("move_failed_title"), message + then, "mdi:folder-alert-outline")
 
     # --- uninstall result and the "make space" buttons -------------------------------------
@@ -670,7 +673,7 @@ class SteamNotify(Part):
                 message += self.tx("uninstalled_free", free=data.get("free_gb"))
             message += then
         else:
-            message = f"{name}: {self.tx.reason(data.get('reason'))}"
+            message = f"{name}: {self.tx.reason(data.get('reason'), 'uninstall_')}"
         self._push(
             PUSH_UNINSTALL,
             {

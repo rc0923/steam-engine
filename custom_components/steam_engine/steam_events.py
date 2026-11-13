@@ -5,8 +5,8 @@
                                in_client, game_running, open (aborted: games still to do)
     steam_engine_uninstalled   appid, name, success, reason, free_gb
     steam_engine_moved         appid, name, success, reason (reason_code of move.ps1), warning
-                               (source_not_deleted), from, drive (like "F:"), new_library,
-                               source_free_gb, target_free_gb
+                               (source_not_deleted, also with not_installed), from, drive (like
+                               "F:"), new_library, source_free_gb, target_free_gb
     steam_engine_updates_found games (new since the last check), total
     steam_engine_purchased     games, auto_install
     steam_engine_game_started  appid, name

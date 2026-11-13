@@ -271,6 +271,7 @@ export const TEXTS = {
     reason_library_config_lost: 'Steam lost its list of libraries, the old list was put back',
     reason_library_unreadable: 'the list of Steam libraries could not be read',
     reason_unexpected_folder: 'unexpected install folder',
+    reason_shared_folder: 'another app uses the same game folder',
     reason_no_space: 'not enough space on the target drive',
     reason_target_exists: 'the target drive has files of the game already',
     reason_copy_failed: 'copying failed',
@@ -278,6 +279,7 @@ export const TEXTS = {
     reason_not_accepted: 'Steam did not take the game on the new drive',
     reason_rollback_failed: 'the move could not be taken back yet (see the notification)',
     reason_interrupted: 'the move was interrupted and taken back',
+    move_reason_game_running: "a game or a program from the game's folder is running",
     reason_unexpected_error: 'an unexpected error',
     game_fallback: 'Game {appid}',
     editor_title: 'Title (empty: none)',
@@ -530,6 +532,7 @@ export const TEXTS = {
     reason_library_config_lost: 'Steam hat seine Bibliotheksliste verloren, die alte wurde zurückgespielt',
     reason_library_unreadable: 'die Liste der Steam-Bibliotheken war nicht lesbar',
     reason_unexpected_folder: 'unerwarteter Installationsordner',
+    reason_shared_folder: 'eine andere App nutzt denselben Spielordner',
     reason_no_space: 'zu wenig Platz auf dem Ziellaufwerk',
     reason_target_exists: 'auf dem Ziellaufwerk liegen schon Dateien des Spiels',
     reason_copy_failed: 'Kopieren fehlgeschlagen',
@@ -537,6 +540,7 @@ export const TEXTS = {
     reason_not_accepted: 'Steam hat das Spiel auf dem neuen Laufwerk nicht übernommen',
     reason_rollback_failed: 'das Verschieben ließ sich noch nicht zurücknehmen (siehe Benachrichtigung)',
     reason_interrupted: 'das Verschieben wurde unterbrochen und zurückgenommen',
+    move_reason_game_running: 'es läuft ein Spiel oder ein Programm aus dem Spielordner',
     reason_unexpected_error: 'unerwarteter Fehler',
     game_fallback: 'Spiel {appid}',
     editor_title: 'Titel (leer: keiner)',
@@ -608,12 +612,13 @@ export function tn(lang, key, count, vars) {
   return t(lang, `${key}_${count === 1 ? 'one' : 'other'}`, { ...vars, count });
 }
 
-/** Text for a reason code of an action's answer; an unknown code is shown as it is. */
-export function reasonText(lang, code) {
+/** Text for a reason code of an action's answer; an unknown code is shown as it is. prefix: a text
+ * of its own for some codes first (<prefix>reason_<code>, e.g. move_ for the end of a move). */
+export function reasonText(lang, code, prefix = '') {
   const text = String(code || '');
   if (!text) return t(lang, 'reason_unknown');
-  const key = `reason_${text}`;
-  return key in TEXTS.en ? t(lang, key) : text;
+  const key = [`${prefix}reason_${text}`, `reason_${text}`].find((k) => k in TEXTS.en);
+  return key ? t(lang, key) : text;
 }
 
 // --- formatting ------------------------------------------------------------------------------
@@ -2190,7 +2195,7 @@ export function completionMessage(lang, tracked, libraryState, status, progressS
       return null;
     }
     if (end.ok) return { type: 'success', text: t(lang, end.warning ? 'msg_moved_left' : 'msg_moved', { name: tracked.name, drive: end.drive || '?' }) };
-    return { type: 'error', text: t(lang, 'msg_move_failed', { name: tracked.name, reason: reasonText(lang, end.reason) }) };
+    return { type: 'error', text: t(lang, 'msg_move_failed', { name: tracked.name, reason: reasonText(lang, end.reason, 'move_') }) };
   }
   if (tracked.action === 'uninstall') {
     const library = libraryGames(libraryState);

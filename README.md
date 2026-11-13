@@ -232,9 +232,11 @@ Double-click `Uninstall.cmd`: it shows what it would remove and asks before it d
 without asking is `pc\setup\Uninstall-SteamEngine.ps1 -Yes`. It removes the scheduled tasks, stops
 the agent, removes the agent's entities (plugin entities too) in Home Assistant and deletes
 `%LOCALAPPDATA%\SteamEngine` (without `-Yes` it only shows what it would do). While a game is being
-installed or uninstalled it stops and asks you to run it again later. Games and the Steam client
-stay, and so do the files of your plugins; their entries in `agent\plugins.psd1` go with the
-folder, so keep a copy if you set Steam Engine up again.
+installed, uninstalled or moved, or a move is not finished (cut off, or the old folder of a moved
+game not fully deleted yet), it stops, says what to do (also for a drive that is gone for good) and
+asks you to run it again later. Games and the Steam client stay, and so do the files of your
+plugins; their entries in `agent\plugins.psd1` go with the folder, so keep a copy if you set Steam
+Engine up again.
 Then remove the integration under *Settings → Devices & services*.
 
 ## Settings
@@ -308,11 +310,12 @@ then lists the game there by itself, nothing is downloaded or validated. Only th
 deleted; a failure before takes everything back, the old folder is never touched until the game runs
 from its new place. A drive without a Steam library gets one (`<drive>:\SteamLibrary`). It needs
 the space of the game plus the reserve of an install on the target drive. Not while a game runs
-(Steam cannot be closed then), Steam works on the game (download, queued or paused update) or
-another Steam job runs; meanwhile Steam counts as busy (no shut down), installs wait in the queue
-and games are not started. Pushes: the start and the progress (kind *progress*), the result (kind
-*result*); the event `steam_engine_moved`. How it works on the PC: [PROTOCOL.md](PROTOCOL.md),
-*Move*.
+(Steam cannot be closed then), a program runs from the game's folder (e.g. a tool started with
+Windows), Steam works on the game (download, queued or paused update) or another Steam job runs,
+and not when another app uses the same folder (e.g. a game and its editor); meanwhile Steam counts
+as busy (no shut down), installs wait in the queue and games are not started. Pushes: the start
+and the progress (kind *progress*), the result (kind *result*); the event `steam_engine_moved`. How
+it works on the PC: [PROTOCOL.md](PROTOCOL.md), *Move*.
 
 Games with their own launcher or anti-cheat (e.g. the EA app for Battlefield) may have to be told
 the new place in that launcher (or repair the game there) after a move; this is not tested.
@@ -860,7 +863,7 @@ pushes are set up or not. Every game is `{appid, name}`, and every event has `pc
 |---|---|
 | `steam_engine_job_done` | `result` (`done`, `done_with_errors`, `aborted`), `installed`, `updated`, `failed` (each with `reason`), `no_space` (each with `needed_gb`, `free_gb`, `drive`), `in_client` (left to the Steam client), `game_running` (skipped, the game ran), `open` (aborted: the games still to do; the job goes on by itself) |
 | `steam_engine_uninstalled` | `appid`, `name`, `success`, `reason` (on failure), `free_gb` |
-| `steam_engine_moved` | `appid`, `name`, `success`, `reason` (on failure, the `reason_code` of [PROTOCOL.md](PROTOCOL.md)), `warning` (`source_not_deleted`: the old folder is partly left), `from`, `drive` (like `F:`), `new_library`, `source_free_gb`, `target_free_gb` |
+| `steam_engine_moved` | `appid`, `name`, `success`, `reason` (on failure, the `reason_code` of [PROTOCOL.md](PROTOCOL.md)), `warning` (`source_not_deleted`: the old folder is partly left, or with `reason` `not_installed` stays after a move cut off whose game was uninstalled meanwhile), `from`, `drive` (like `F:`), `new_library`, `source_free_gb`, `target_free_gb` |
 | `steam_engine_updates_found` | `games` (updates new since the last check), `total` (all open updates) |
 | `steam_engine_purchased` | `games` (new purchases, not installed), `auto_install` |
 | `steam_engine_game_started` | `appid`, `name` |
@@ -926,7 +929,7 @@ Everything lives in `%LOCALAPPDATA%\SteamEngine`:
 | `settings.psd1` | MQTT address and port, the PC's name (all keys: `pc/setup/settings.example.psd1`) |
 | `mqtt_credentials.txt` | MQTT user and password, the password encrypted for your Windows user (DPAPI); use an MQTT user just for this |
 | `agent\` | `steam-agent.ps1`, `plugins.psd1`, `announced_plugins.txt` (plugin entities announced to Home Assistant), `steam-agent.log`, `lock-at-logon.ps1` and `lock-at-logon.log` (task "Steam Engine Lock", only with `-LockAtLogon on`), `task_backup\` (definitions of replaced or removed scheduled tasks, the newest three per task) |
-| `jobs\` | `install.ps1`, `uninstall.ps1`, `move.ps1`, `install.log`, `uninstall.log`, `move.log` and `move_robocopy.log`, `move.lock` (names the running move), `move_pending.json` (a move between its switch and its end, finished or taken back by the next start), `install.lock` (names the running install job; left behind by an interrupted one), `install_last.txt` (the games of the last job, so a command sent again does not run them twice), `install_final.json` (an end state of a job that could not be sent yet), `pending_manifest_cleanup.txt` (manifests of failed first installs, removed by the next job) |
+| `jobs\` | `install.ps1`, `uninstall.ps1`, `move.ps1`, `install.log`, `uninstall.log`, `move.log` and `move_robocopy.log`, `move.lock` (names the running move), `move_pending_<appid>_<time>.json` (one per move between its switch and its end, or with its old folder not fully deleted yet; finished or taken back by the next start), `install.lock` (names the running install job; left behind by an interrupted one), `install_last.txt` (the games of the last job, so a command sent again does not run them twice), `install_final.json` (an end state of a job that could not be sent yet), `pending_manifest_cleanup.txt` (manifests of failed first installs, removed by the next job) |
 | `library\` | `report.ps1`, `history.jsonl` (update history), `history_state.json`, `library_cache.json` (last known data of games on a drive that is not there), `report.log` |
 
 The logs are the first place to look when something does not work. They are UTF-8 and move to

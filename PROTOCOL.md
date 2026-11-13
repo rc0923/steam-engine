@@ -254,8 +254,11 @@ in `steam/agent/state` stay real. Delete the file after the test.
 |---|---|
 | `appid`, `name` | the game |
 | `result` | `ok`, `error` |
-| `reason` | a code (`invalid_appid`, `job_running` (an install job runs, or another uninstall or a move still runs after 3 minutes), `not_installed`, `drive_unavailable` (the game's library is on a drive that is not there), `library_unreadable` (libraryfolders.vdf could not be read), `steam_busy` (Steam works on the game right now; a paused or queued update does not count), `unexpected_folder`, `game_running`, `steam_did_not_exit`, `delete_failed`, `unexpected_error`), shown translated in HA |
+| `reason` | a code (`invalid_appid`, `job_running` (an install job runs, another uninstall or a move still runs after 3 minutes, or a move of this game cut off after its switch is not finished yet: its journal in phase `switch`, see *Move*), `not_installed`, `drive_unavailable` (the game's library is on a drive that is not there), `library_unreadable` (libraryfolders.vdf could not be read), `steam_busy` (Steam works on the game right now; a paused or queued update does not count; or another manifest of the library cannot be read, so it is not known whether another app shares the folder), `unexpected_folder` (the manifest's `installdir` is not a plain folder name, or the game folder or its workshop folder is a junction or symbolic link), `shared_folder` (another app's manifest in the same library names the same install folder, e.g. a game and its editor: the folder would go as a whole; checked before the Steam client is closed and again right before deleting), `game_running` (a game runs, Steam runs this one (`Running` = 1 under `HKCU\Software\Valve\Steam\Apps\<appid>`), or a program runs from the game folder, also one Steam did not start; checked before the Steam client is closed and again right before deleting), `steam_did_not_exit`, `delete_failed`, `unexpected_error`), shown translated in HA |
 | `free_gb` | free space on the drive afterwards |
+
+The game folder is deleted without following links: a junction or symbolic link inside it is removed
+itself, never what it points to.
 
 After a successful uninstall the agent notices the removed manifest in its next round (20 s) and runs
 `report.ps1`, so the library is up to date without waiting for the regular report.
@@ -267,20 +270,28 @@ another drive (several libraries there: the one `drives` names; a drive without 
 `<letter>:\SteamLibrary` as in *New library* above). The source's files stay untouched until Steam has
 taken the game at the target:
 
-1. Checks: the game is installed (`appmanifest_<appid>.acf` in a library whose drive is there),
-   `StateFlags` is 4, or 6 (an update Steam put off: it stays put off in the target), and
+1. Checks: the game is installed (`appmanifest_<appid>.acf` in a library whose drive is there), its
+   game folder and workshop folder are no junction or symbolic link (`unexpected_folder`), no other
+   app's manifest in that library names the same install folder (`shared_folder`; `steam_busy` while
+   one of them cannot be read or names no install folder after 3 tries), `StateFlags` is
+   4, or 6 (an update Steam put off: it stays put off in the target), and
    `steamapps\downloading\<appid>` holds no files (else `steam_busy`), no game runs (Steam cannot be
-   closed then), the target is another drive, ready, and its library has neither the game folder nor
-   the manifest, the workshop content or `appworkshop_<appid>.acf` of the game; no folder on the way
-   to the staging folder is a junction or symbolic link (`unexpected_folder`). Staging folders other
-   moves left behind (`.se-move-<appid>` in `steamapps\common` and `steamapps\workshop\content` of
-   every library, `.se-move-<appid>` and `.se-move-<appid>-workshop` on the root of the drives) are
-   deleted. Space, the same as Home Assistant works it out from `steam/library`:
-   `size_mb + workshop_mb` plus the reserve of an install, max(5 GB, 10 % of `size_mb`). On the PC:
-   `SizeOnDisk` of the appmanifest (the files when it has none) plus `SizeOnDisk` of
-   `appworkshop_<appid>.acf` (the workshop folder when there is no such file) plus the reserve, less
-   what this move's staging folder holds already from an interrupted try. The test switch
-   `space_test_free_gb.txt` applies to the target drive.
+   closed then), Steam does not run this game (`Running` = 1 under
+   `HKCU\Software\Valve\Steam\Apps\<appid>`) and no program runs from its game folder, also one Steam
+   did not start, e.g. a tool started with Windows (`game_running`), the target is another drive,
+   ready, and its library has neither the game folder nor the manifest, the workshop content or
+   `appworkshop_<appid>.acf` of the game; no folder on the way to the staging folder is a junction or
+   symbolic link (`unexpected_folder`). Staging folders other moves left behind (`.se-move-<appid>`
+   in `steamapps\common` and `steamapps\workshop\content` of every library, `.se-move-<appid>` and
+   `.se-move-<appid>-workshop` on the root of every fixed drive and of every library's drive) are
+   deleted. Space, as Home Assistant works it out from `steam/library`: `size_mb + workshop_mb` plus
+   the reserve of an install, max(5 GB, 10 % of `size_mb`). On the PC each part counts at least what
+   its folder holds (the whole folder is copied, also files Steam does not count, e.g. mods): the
+   larger of `SizeOnDisk` of the appmanifest and the game folder, plus the larger of `SizeOnDisk` of
+   `appworkshop_<appid>.acf` and the workshop folder, plus the reserve (of the game part), less what
+   this move's staging folder holds already from an interrupted try. So the PC can answer `no_space`
+   where Home Assistant expected the game to fit. The test switch `space_test_free_gb.txt` applies to
+   the target drive.
 2. Copy while Steam runs: robocopy mirrors `steamapps\common\<installdir>` into the staging folder
    `steamapps\common\.se-move-<appid>` of the target library (workshop content
    `steamapps\workshop\content\<appid>` into `steamapps\workshop\content\.se-move-<appid>`); on a
@@ -292,11 +303,13 @@ taken the game at the target:
    staging folder from an interrupted try is mirrored again, not counted as the game.
 3. The Steam client is closed (not while a game runs), the rest is copied (only what changed),
    file count and bytes of source and copy are compared. A drive without a library gets it now.
-   Right before that and before the switch the client must still be closed and no game run (else
-   `steam_busy` or `game_running`, nothing is switched). The switch: the journal
-   `jobs\move_pending.json` is written (see below), the staging folder is renamed to `<installdir>`,
-   the manifest (and `appworkshop_<appid>.acf`) is written to the target `steamapps` and then removed
-   from the source. The source's files are still all there.
+   Right before that and before the switch the client must still be closed and no game run, and
+   right before the switch nothing may run from the game folder and no other app may name it (else
+   `steam_busy`, `game_running` or `shared_folder`, nothing is switched). The switch: the move's
+   journal `jobs\move_pending_<appid>_<time>.json` is written (see below), the manifest (and
+   `appworkshop_<appid>.acf`) is written to the target `steamapps`, the staging folder is renamed to
+   `<installdir>`, then the manifest is removed from the source. The source's files are still all
+   there.
 4. The client is started (also when it did not run before the move: the check needs it). Within
    180 s `content_log.txt` must show `Loaded <n> apps from install folder "<target library>\steamapps\..."`
    (Steam may update itself first), then within 90 s the target manifest `StateFlags` 4 or 6 (for
@@ -305,27 +318,63 @@ taken the game at the target:
 5. Only then the source folder, its workshop content and its `steamapps\shadercache\<appid>` are
    deleted. An entry that cannot be deleted (a locked file) is passed over and tried once more; when
    something is left the move still counts: `ok` with `warning: "source_not_deleted"`, and the rest
-   is deleted at the next start of the agent or a move.
+   is deleted at the next start of the agent or a move (it keeps no move out, see *Journal*). The
+   same when a program runs from the source folder, or a manifest of the source library cannot be
+   read: then nothing is deleted yet. A source folder another app of that library names as its
+   install folder by then is that app's and stays.
 
 A failure before step 5 takes everything back (the client closed again when it runs): the source
 manifest is written back as it was, the copy and the staging folders are deleted, a new library
 Steam did not load (or after which it lost libraries) is taken back as for an install. The source's
 files are never changed before step 5; only its manifest is gone from the switch on and written back
-when the move is taken back. If the client does not exit for that: when Steam shows the game
-installed in the target by then, the move counts (`ok`, the source is deleted); else nothing is
-taken back (`rollback_failed`, `reason` says where the game is) and the journal finishes it later.
-The client is always started again when the job closed it.
+when the move is taken back. If the client does not exit for that: when Steam had loaded the target
+library (its `Loaded <n> apps from install folder` line was seen; a new library must also have kept
+every library from before) and shows the game installed in the target by then, the move counts
+(`ok`, the source is deleted); else nothing is taken back (`rollback_failed`, `reason` says where
+the game is) and the journal finishes it later. A new library Steam did not take is then not put
+back either: as for an install, `config\libraryfolders.vdf.restore_pending` names the backups to
+put back by hand, and the journal waits for that. The client is always started again when the job
+closed it.
 
-**Journal.** From the switch on until the move is finished or taken back, `jobs\move_pending.json`
-holds what the move did (app ID, install folder, both libraries, the manifests as they were). A move
-cut off there (PC off, job killed) or not taken back is dealt with by the next `move.ps1`, and by
-`move.ps1 -Recover`, which the agent starts at its own start when the file is there: when the target
-has the manifest and the game folder and the source no manifest, the game counts as moved and the
-rest of the source is deleted (end state `ok`); else the move is taken back as above (end state
-`error` with `interrupted`; the Steam client is closed for that when it could see the game in the
-target, not while a game runs). The end state carries the `started` of the cut-off move. A journal
-that cannot be dealt with yet (a drive missing, a game running) stays, and new moves are answered
-with `job_running` until it is done.
+**Journal.** From the switch on until the move is finished or taken back, its journal
+`jobs\move_pending_<appid>_<time>.json` (one file per move, `<time>` the UTC time of the switch as
+`yyyyMMddHHmmss`) holds what the move did (app ID, install folder, both libraries, the manifests as
+they were, what Steam made of a new library) and its phase: `switch`, then `cleanup` once Steam
+took the game at the target, or `undo` once a take-back put the source manifest back. A move cut
+off there (PC off, job killed) or not taken back is dealt with by the next `move.ps1`, and by
+`move.ps1 -Recover`, which the agent starts at its own start when a journal is there:
+
+- `cleanup`: the move counts and is never taken back. What is left of the game in the source (its
+  folder, workshop content, `appworkshop_<appid>.acf`, shader cache) is deleted as in step 5, also
+  when the game is gone from the target since; nothing is deleted when the game is installed in
+  the source library again. Only the source drive is needed. No end state is sent.
+- `switch`, the target has the manifest and the game folder, the source no manifest, and Steam's
+  `libraryfolders.vdf` lists the target library: the game counts as moved and the rest of the
+  source is deleted as in step 5 (end state `ok`; with `warning: "source_not_deleted"` when
+  something is left, the journal then goes on in `cleanup`). Nothing is done while
+  `libraryfolders.vdf.restore_pending` is there after a new library Steam did not take.
+- `switch`, neither library has the manifest (a move never leaves it so) and the target library
+  folder is there: the game was uninstalled meanwhile in the Steam client (an uninstall from Home
+  Assistant is refused while such a journal is there, `job_running`). Nothing is
+  written back and no folder is deleted (end state `error` with `not_installed`, `reason` names
+  the folders left; `warning: "source_not_deleted"` when the old folder is one of them). Without
+  the target library folder (another disk under that letter) it waits like a missing drive.
+- else the move is taken back as above (end state `error` with `interrupted`; the Steam client is
+  closed for that when it could see the game in the target, not while a game runs): the source
+  manifest is written back, the journal goes on in `undo`, then this move's copies at the target are
+  deleted. A game folder at the target counts as this move's copy only while this move's manifest is
+  there (else Steam may have left it after an uninstall, with files made since: it stays, `reason`
+  names it).
+- `undo`: the rest of the copy at the target is deleted (never the only copy of a game installed in
+  the source); nothing is deleted when the game is in the target library and not in the source
+  (installed or moved there since). No end state is sent.
+
+The end state carries the `started` of the cut-off move. A journal that cannot be dealt with yet (a
+drive missing, a locked file, a game running) stays and is tried again later. While one in phase
+`switch` stays, new moves are answered with `job_running`, and so is an uninstall of that game;
+one in `cleanup` or `undo` keeps nothing out. `Uninstall-SteamEngine.ps1` stops while a journal is
+there; it names a drive that is missing, and for a drive gone for good the journal file can be
+deleted by hand (the folder it names then stays).
 
 One Steam job at a time: the job lock is shared with install and uninstall (an install job running
 gives `job_running` at once, another uninstall or move is waited for up to 3 minutes). The log is
@@ -370,17 +419,19 @@ only while the Steam client exits there can be a gap of up to 2.5 minutes):
 | `reason_code` | see below |
 | `reason` | English text (with what was taken back, or what could not be) |
 | `needed_gb`, `target_free_gb` | only with `no_space`: the space needed (with the reserve) and free on the target |
+| `warning` | `null`, or `source_not_deleted` with `not_installed` from the journal: the game was uninstalled meanwhile and its old folder stays (`reason` names it) |
 
 | `reason_code` | Meaning |
 |---|---|
 | `invalid_request` | the app ID or the drive letter is not valid (a hand start) |
-| `job_running` | an install job runs, another uninstall or move still runs after 3 minutes, or an interrupted move (journal) cannot be finished yet |
+| `job_running` | an install job runs, another uninstall or move still runs after 3 minutes, or an interrupted move (a journal in phase `switch`) can be neither finished nor taken back yet |
 | `library_unreadable` | `libraryfolders.vdf` cannot be read |
-| `not_installed` | the game is not installed (no manifest, or its folder is missing) |
+| `not_installed` | the game is not installed (no manifest, or its folder is missing); also the end of a move cut off after its switch whose game was uninstalled meanwhile (see *Journal*) |
 | `drive_unavailable` | the drive of the game's library, or the target drive, is not there |
-| `unexpected_folder` | the manifest's `installdir` is not a plain folder name, a folder on the way to the staging folder is a junction or symbolic link, or an old staging folder cannot be removed |
-| `steam_busy` | Steam works on the game: `StateFlags` not 4 or 6 (downloading, an update queued or paused, validating), files in `steamapps\downloading\<appid>`, also when that starts during the copy; or the Steam client was started while it had to stay closed |
-| `game_running` | a game runs (Steam cannot be closed), or a game was started during the copy or while the client was closed |
+| `unexpected_folder` | the manifest's `installdir` is not a plain folder name, the game folder or its workshop folder or a folder on the way to the staging folder is a junction or symbolic link, or an old staging folder cannot be removed |
+| `shared_folder` | another app's manifest in the game's library names the same install folder (e.g. a game and its editor): the folder would move as a whole and leave the other app without its files (checked before the copy and right before the switch) |
+| `steam_busy` | Steam works on the game: `StateFlags` not 4 or 6 (downloading, an update queued or paused, validating), files in `steamapps\downloading\<appid>`, also when that starts during the copy; the Steam client was started while it had to stay closed; or another manifest of the source library cannot be read, so it is not known whether another app shares the folder |
+| `game_running` | a game runs (Steam cannot be closed), Steam runs this game (`Running` = 1 under `HKCU\Software\Valve\Steam\Apps\<appid>`) or a program runs from its game folder, also one Steam did not start (checked before the copy and right before the switch), or a game was started during the copy or while the client was closed |
 | `same_drive` | the game is on the target drive already |
 | `drive_not_suitable` | the target drive cannot take a new library (not a fixed NTFS drive, `<letter>:\SteamLibrary` not empty or an old library, a library Steam lists there whose folder is gone) |
 | `library_not_created` | the new library could not be added, or Steam did not load it; `libraryfolders.vdf` was put back |
@@ -390,7 +441,7 @@ only while the Steam client exits there can be a gap of up to 2.5 minutes):
 | `copy_failed` | robocopy failed (exit code 8 or more), the copy differs from the source, the game folder has links or cannot be read, or the game could not be put in place |
 | `steam_did_not_exit` | the Steam client did not exit within 150 s |
 | `not_accepted` | Steam did not load the target library within 180 s, or did not show the game installed there (StateFlags 4 or 6) within 90 s after that |
-| `rollback_failed` | the move failed after the switch and could not be taken back (the Steam client did not exit): the game is in the target, its old folder in the source too; `reason` names the first failure. The journal finishes or takes it back later |
+| `rollback_failed` | the move failed after the switch and could not be taken back (the Steam client did not exit): the game is in the target, its old folder in the source too; `reason` names the first failure. The journal finishes or takes it back later (after a new library Steam did not take, once `libraryfolders.vdf` is put back by hand) |
 | `interrupted` | a move cut off after its switch was taken back at the next start (see *Journal*) |
 | `unexpected_error` | anything else |
 

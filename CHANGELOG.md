@@ -2,8 +2,60 @@
 
 ## Unreleased
 
+### Fixes (PC)
+
+- A game whose folder another installed app uses too (e.g. a game and its editor) is no longer
+  uninstalled or moved: the new reason `shared_folder` (with texts in Home Assistant and the card).
+  Before, the folder went as a whole and the other app was left without its files. A move checks
+  again right before the switch, an uninstall right before deleting, and the old folder of a move
+  stays when another app has it by then. A manifest of that library that cannot be read (after 3
+  tries) stops the job with `steam_busy` and keeps the old folder of a move for later, instead of
+  counting as no other app.
+- A game or workshop folder that is itself a junction or symbolic link is neither uninstalled nor
+  moved (`unexpected_folder`). An uninstall removes a link inside the game folder itself, never what
+  it points to, as a move already did.
+- A move or uninstall also counts a game as running (`game_running`) when Steam runs it as a second
+  game (`Running` = 1, not in `RunningAppID`) or a program runs from its folder, also one Steam did
+  not start (e.g. Wallpaper Engine started with Windows); a move checks again right before the
+  switch, and its old folder is deleted only once no program runs from it (also when a cut-off
+  move is finished at the agent's start). Before, a move deleted the files of such a program after
+  the copy.
+- The space check of a move counts what the game and workshop folders hold when that is more than
+  Steam's `SizeOnDisk` (e.g. mods in the game folder): `no_space` before the copy instead of a full
+  target drive and `copy_failed`.
+- A move whose old folder could not be fully deleted no longer keeps every later move out with
+  `job_running` and is never taken back, also when the game was uninstalled since: the rest is
+  deleted later, unless the game or another app with that folder is in that library again. A move
+  cut off after its switch whose game was uninstalled meanwhile (also in the Steam client, which
+  leaves the folder with saves and mods) ends with `not_installed` instead of writing the manifest
+  back and deleting the target folder: nothing is deleted, and the old folder that stays is named
+  (`warning: source_not_deleted`). Only while the target library is there: another disk under the
+  target's letter waits like a missing drive. A copy at the target that could not be fully deleted
+  when a move was taken back is deleted at the next start without keeping moves out; a game folder
+  at the target without the move's manifest is never deleted. Each move has its own journal
+  (`jobs\move_pending_<appid>_<time>.json`).
+- When the Steam client does not exit to take a failed move back, the move counts only when Steam
+  had loaded the target library (a new one keeping every library from before), no longer because of
+  the move's own copy of the manifest; else `rollback_failed`. A new library Steam did not take then
+  leaves `libraryfolders.vdf.restore_pending` as for an install, and the next start finishes the
+  move only when Steam lists the target library (else it takes it back), no longer deleting the
+  source and reporting `ok` for a library Steam does not know.
+- An uninstall of a game whose move was cut off after its switch is refused with `job_running` until
+  the move is finished or taken back. Before, the old folder of the move stayed without a record.
+- A move of a game with `appworkshop_<appid>.acf` but no workshop content to a library without a
+  `steamapps\workshop` folder no longer fails with `copy_failed`.
+- A staging folder an interrupted move left on a drive's root is deleted also after that drive got
+  a library.
+- `Uninstall-SteamEngine.ps1` stops while a move is not finished (naming the game, both libraries
+  and a drive that is missing, with the way out when it is gone for good) and names the manifests of
+  failed installs that no job removes after the uninstall.
+
 ### Fixes (integration)
 
+- `game_running` of a move or an uninstall reads "a game or a program from the game's folder is
+  running" in pushes and the card, as the PC counts such a program now. A move cut off whose game
+  was uninstalled meanwhile: the push names the old folder that stays, and the event
+  `steam_engine_moved` carries `warning` on a failure too.
 - Someone who sits down at a PC an automation woke is seen right away: a last input well after the
   first one the agent reports (the logon's own; both by the PC's clock) counts, no longer only input
   five minutes after the PC came on. Before, a plugin's `pc_shutdown_when_idle` that finished within those minutes shut the

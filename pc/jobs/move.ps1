@@ -5,13 +5,15 @@ param([string]$AppId = '', [string]$Drive = '', [switch]$Recover)
 # Steps: checks; copy the game folder (and its workshop content) into a staging folder on the target
 # drive while Steam runs; close the Steam client (not while a game runs); copy what changed meanwhile;
 # compare file count and bytes; a drive without a library gets a new one (New-SteamLibrary, only
-# while Steam is closed); rename the staging folder to the game's folder, move the appmanifest (and
-# appworkshop_<appid>.acf); start the client and wait until Steam loaded the library and shows the game
-# as installed (StateFlags 4); only then delete the source. Any failure before that takes the target
-# back (with the client closed again when it ran) and leaves the source as it was.
-# From the switch on (folder renamed, manifest moved) a journal (jobs\move_pending.json) says what this
-# move did: a move cut off there (PC off, job killed) is finished or taken back by the next move.ps1,
-# or by "move.ps1 -Recover", which the agent starts at its start when the journal is there.
+# while Steam is closed); write the appmanifest (and appworkshop_<appid>.acf) to the target, rename the
+# staging folder to the game's folder, remove the source manifest; start the client and wait until
+# Steam loaded the library and shows the game as installed (StateFlags 4); only then delete the source.
+# Any failure before that takes the target back (with the client closed again when it ran) and leaves
+# the source as it was.
+# From the switch on (manifest written, folder renamed) a journal (jobs\move_pending_<appid>_<time>.json,
+# one per move) says what this move did: a move cut off there (PC off, job killed) is finished or taken
+# back by the next move.ps1, or by "move.ps1 -Recover", which the agent starts at its start when a
+# journal is there.
 # One Steam job at a time: the job lock (mqtt_publish.ps1) is shared with install.ps1 and uninstall.ps1.
 # While the job runs, jobs\move.lock names it (the agent reports steam_moving from it).
 # Dot-sourced (tests), it only defines its functions; the caller loads mqtt_publish.ps1.
@@ -24,8 +26,9 @@ $logFile       = Join-Path $PSScriptRoot 'move.log'
 $installLock   = Join-Path $PSScriptRoot 'install.lock'
 # The PID and app ID of the running move (Write-SteamInstallMarker), removed at its end
 $moveLockFile  = Join-Path $PSScriptRoot 'move.lock'
-# What a move did from the switch on, until it is finished or taken back (see Resume-InterruptedMove)
-$journalFile   = Join-Path $PSScriptRoot 'move_pending.json'
+# What a move did from the switch on, until it is finished or taken back (see Resume-InterruptedMove):
+# one file per move, move_pending_<appid>_<UTC time of its switch>.json next to the jobs
+$journalNameRe = '^move_pending_\d{1,10}_\d{14}\.json$'
 # Test switch: this file next to the jobs pretends free space in GB (the same file as install.ps1 reads)
 $spaceTestFile = Join-Path $PSScriptRoot 'space_test_free_gb.txt'
 # robocopy writes its own log here (overwritten by every copy run)
@@ -50,8 +53,6 @@ $acceptSec = 90
 # While Steam runs, an unreadable manifest stops the copy only after this many checks in a row (Steam
 # rewrites manifests now and then)
 $watchMisses = 3
-# A folder that could not be fully deleted is tried once more after this pause
-$removeRetrySec = 2
 # StateFlags must stay 4 this long after Steam loaded the library
 $acceptStableSec = 5
 # The staging folder: <target library>\steamapps\common\.se-move-<appid> (the workshop content in
@@ -164,77 +165,18 @@ function Measure-SteamMoveFolder([string]$Path, [scriptblock]$OnWait = $null) {
     return $r
 }
 
-# $true when $Path exists and is a junction or symbolic link
-function Test-SteamMoveLink([string]$Path) {
-    try {
-        if (-not $Path -or -not ([System.IO.Directory]::Exists($Path) -or [System.IO.File]::Exists($Path))) { return $false }
-        return (([System.IO.File]::GetAttributes($Path) -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
-    } catch { return $false }
-}
-
 # The bytes under $Path; 0 when it cannot be read right now (robocopy is writing)
 function Get-SteamMoveBytes([string]$Path) {
     try { return (Measure-SteamMoveFolder $Path).Bytes } catch { return [int64]0 }
 }
 
-# Deletes the folder $Path with everything in it. A link inside is removed itself, never what it
-# points to; read-only files are deleted too. An entry that cannot be deleted (locked) is passed over,
-# the rest still goes; then one more try after $removeRetrySec. $true when $Path is gone.
-# $OnWait runs every 500 entries (progress during long deletes).
+# Deletes the folder $Path without following links (Remove-SteamFolder, mqtt_publish.ps1); $true when
+# it is gone, else a warning in the log. $OnWait runs every 500 entries (progress during long deletes).
 function Remove-SteamMoveFolder([string]$Path, [scriptblock]$OnWait = $null) {
-    if (-not $Path -or -not [System.IO.Directory]::Exists($Path)) { return $true }
-    $problem = ''
-    for ($try = 1; $try -le 2; $try++) {
-        $problem = Remove-SteamMoveFolderOnce $Path $OnWait
-        if (-not [System.IO.Directory]::Exists($Path)) { return $true }
-        if ($try -eq 1) { Start-Sleep -Seconds $removeRetrySec }
-    }
+    $problem = Remove-SteamFolder $Path $OnWait
+    if (-not $problem) { return $true }
     Write-Log "Warning: $Path not fully deleted: $problem"
     return $false
-}
-
-# One pass of Remove-SteamMoveFolder; returns what failed ('' when nothing did)
-function Remove-SteamMoveFolderOnce([string]$Path, [scriptblock]$OnWait) {
-    $errors = New-Object System.Collections.ArrayList
-    $root = $null
-    try {
-        $root = [System.IO.DirectoryInfo]::new($Path)
-        if (($root.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { $root.Delete(); return '' }
-    } catch { return $_.Exception.Message }
-    $dirs = New-Object System.Collections.ArrayList
-    $stack = New-Object System.Collections.Stack
-    $stack.Push($root)
-    $n = 0
-    while ($stack.Count -gt 0) {
-        $d = $stack.Pop()
-        [void]$dirs.Add($d)
-        $entries = @()
-        try { $entries = @($d.EnumerateFileSystemInfos()) } catch { [void]$errors.Add("$($d.FullName): $($_.Exception.Message)"); continue }
-        foreach ($e in $entries) {
-            $n++
-            if ($OnWait -and $n % 500 -eq 0) { & $OnWait }
-            try {
-                if (($e.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
-                    if ($e -is [System.IO.DirectoryInfo]) { $e.Delete() } else { $e.Attributes = 'Normal'; $e.Delete() }
-                } elseif ($e -is [System.IO.DirectoryInfo]) {
-                    $stack.Push($e)
-                } else {
-                    if (($e.Attributes -band [System.IO.FileAttributes]::ReadOnly) -ne 0) { $e.Attributes = 'Normal' }
-                    $e.Delete()
-                }
-            } catch { [void]$errors.Add("$($e.FullName): $($_.Exception.Message)") }
-        }
-    }
-    # deepest first; a folder that still holds what could not be deleted stays
-    for ($i = $dirs.Count - 1; $i -ge 0; $i--) {
-        try {
-            $dirs[$i].Refresh()
-            if (($dirs[$i].Attributes -band [System.IO.FileAttributes]::ReadOnly) -ne 0) { $dirs[$i].Attributes = 'Directory' }
-            $dirs[$i].Delete()
-        } catch { if ($errors.Count -eq 0) { [void]$errors.Add("$($dirs[$i].FullName): $($_.Exception.Message)") } }
-    }
-    if ($errors.Count -eq 0) { return '' }
-    return ('{0} entries not deleted, first: {1}' -f $errors.Count, $errors[0])
 }
 
 # StateFlags of a manifest, or -1 when it is missing or cannot be read
@@ -343,6 +285,16 @@ function Assert-SteamStillClosed {
     if ($running -ne 0) { Stop-Move 'game_running' "a game was started while the Steam client had to stay closed (appid=$running)" }
 }
 
+# The game folder moves as a whole (and is deleted afterwards): not when another app of the source
+# library (e.g. an editor of the game) has it too (shared_folder), nor while that cannot be told
+# because a manifest there cannot be read (steam_busy). $Then ends the reason.
+function Assert-SteamMoveOwnFolder([string]$Then) {
+    $m = $script:mv
+    $other = Find-SteamSharedInstallDir $m.SourceApps $AppId $m.InstallDir
+    if ($other -and $other.Unclear) { Stop-Move 'steam_busy' "$($other.Unclear), $Then" }
+    if ($other) { Stop-Move 'shared_folder' "$($m.SourceGame) is also the install folder of $($other.Name) (appid=$($other.AppId)), $Then" }
+}
+
 # --- the steps -------------------------------------------------------------------------------------
 
 function New-SteamMoveState {
@@ -353,7 +305,7 @@ function New-SteamMoveState {
         TargetLib = $null; TargetApps = $null; TargetManifest = $null; TargetGame = $null
         TargetWorkshop = $null; TargetWorkshopAcf = $null
         StageGame = $null; StageWorkshop = $null
-        NewLibrary = $false; Library = $null; LibraryState = ''
+        NewLibrary = $false; Library = $null; LibraryState = ''; TargetLoaded = $false; JournalFile = $null
         GameBytes = [int64]0; WorkshopBytes = [int64]0; TotalBytes = [int64]0; CopiedBytes = [int64]0; Percent = 0; Phase = 'check'
         ManifestBytes = $null; WorkshopAcfBytes = $null
         Process = $null; SteamStopped = $false
@@ -391,9 +343,27 @@ function Set-SteamMovePaths($m) {
     }
 }
 
-# The drive letters whose root may hold a staging folder of a move to a new library
-function Get-SteamMoveRootDrives {
-    return @(Get-SteamCandidateDrives 0 | ForEach-Object { $_.Drive })
+# The drive letters whose root may hold a staging folder of a move to a new library: every fixed, ready
+# drive (also one that has a library by now) and the drive of every ready library of $LibInfos. Other
+# drives are only asked for their type, so no network or removable drive is waited for.
+function Get-SteamMoveRootDrives($LibInfos) {
+    $out = New-Object System.Collections.ArrayList
+    $all = @()
+    try { $all = @([System.IO.DriveInfo]::GetDrives()) } catch { }
+    foreach ($d in $all) {
+        # Every property can throw (a drive going away, a device error)
+        try {
+            if ($d.DriveType -ne [System.IO.DriveType]::Fixed -or -not $d.IsReady) { continue }
+            $l = Get-SteamDriveLetter $d.Name
+            if ($l -and -not $out.Contains($l)) { [void]$out.Add($l) }
+        } catch { }
+    }
+    foreach ($li in @($LibInfos)) {
+        if (-not $li.Ready) { continue }
+        $l = Get-SteamDriveLetter $li.Path
+        if ($l -and -not $out.Contains($l)) { [void]$out.Add($l) }
+    }
+    return @($out.ToArray())
 }
 
 # Staging folders an interrupted move left behind, except $Keep: in steamapps\common and
@@ -418,7 +388,7 @@ function Get-SteamMoveStaleFolders($LibInfos, [string[]]$Keep) {
         & $look ([System.IO.Path]::Combine($li.Path, 'steamapps', 'common')) $stagingNameRe
         & $look ([System.IO.Path]::Combine($li.Path, 'steamapps', 'workshop', 'content')) $stagingNameRe
     }
-    foreach ($letter in @(Get-SteamMoveRootDrives)) { & $look ($letter + '\') $stagingRootNameRe }
+    foreach ($letter in @(Get-SteamMoveRootDrives $LibInfos)) { & $look ($letter + '\') $stagingRootNameRe }
     return @($out | Select-Object -Unique)
 }
 
@@ -454,10 +424,18 @@ function Resolve-Move {
     }
     $m.SourceGame = [System.IO.Path]::Combine($m.SourceApps, 'common', $m.InstallDir)
     if (-not [System.IO.Directory]::Exists($m.SourceGame)) { Stop-Move 'not_installed' "the game folder $($m.SourceGame) is missing" }
+    # A game or workshop folder that is a link would be copied from where it points to, and only the
+    # link deleted afterwards: the files there would stay
+    foreach ($p in @($m.SourceGame, [System.IO.Path]::Combine($m.SourceApps, 'workshop', 'content', $AppId))) {
+        if (Test-SteamLink $p) { Stop-Move 'unexpected_folder' "$p is a junction or symbolic link, it is not moved" }
+    }
+    Assert-SteamMoveOwnFolder 'it is not moved'
     $busy = Get-SteamMoveBusyReason $m
     if ($busy) { Stop-Move 'steam_busy' "Steam works on the game ($busy)" }
     $running = Get-SteamRunningAppId
     if ($running -ne 0) { Stop-Move 'game_running' "a game is running (appid=$running), the Steam client cannot be closed for the move" }
+    $why = Get-SteamGameRunningReason $AppId $m.SourceGame
+    if ($why) { Stop-Move 'game_running' "$why, the game is not moved" }
 
     # The target: never the game's own drive, never a path, only the library there (or a new one)
     if ($m.TargetLetter -eq $m.SourceLetter) { Stop-Move 'same_drive' "the game is on $($m.SourceLetter) already" }
@@ -493,7 +471,7 @@ function Resolve-Move {
     # robocopy /MIR deletes in its target what the source lacks: no folder on the way to the staging
     # folder may lead somewhere else
     foreach ($p in @($m.TargetLib, $m.TargetApps, [System.IO.Path]::Combine($m.TargetApps, 'common'), [System.IO.Path]::Combine($m.TargetApps, 'workshop'), [System.IO.Path]::Combine($m.TargetApps, 'workshop', 'content'))) {
-        if (Test-SteamMoveLink $p) { Stop-Move 'unexpected_folder' "$p is a junction or symbolic link" }
+        if (Test-SteamLink $p) { Stop-Move 'unexpected_folder' "$p is a junction or symbolic link" }
     }
 
     # Leftovers of interrupted moves: staging folders of other moves go; this move's own staging
@@ -503,7 +481,7 @@ function Resolve-Move {
         if (Remove-SteamMoveFolder $p) { Write-Log "Old staging folder $p removed." }
     }
     foreach ($p in @($m.StageGame, $m.StageWorkshop)) {
-        if ((Test-SteamMoveLink $p) -or ($p -eq $m.StageWorkshop -and -not [System.IO.Directory]::Exists($m.SourceWorkshop))) {
+        if ((Test-SteamLink $p) -or ($p -eq $m.StageWorkshop -and -not [System.IO.Directory]::Exists($m.SourceWorkshop))) {
             if (-not (Remove-SteamMoveFolder $p)) { Stop-Move 'unexpected_folder' "the old staging folder $p cannot be removed" }
             Write-Log "Old staging folder $p removed."
         } elseif ([System.IO.File]::Exists($p)) {
@@ -511,9 +489,11 @@ function Resolve-Move {
         }
     }
 
-    # Size, the same as Home Assistant works out from steam/library (size_mb + workshop_mb, see
-    # PROTOCOL.md): SizeOnDisk of the appmanifest (the files when it has none) plus SizeOnDisk of
-    # appworkshop_<appid>.acf (the workshop folder when it has none) plus the reserve of an install
+    # Size, as Home Assistant works it out from steam/library (size_mb + workshop_mb, see PROTOCOL.md),
+    # but each part at least what the folder holds (the whole folder is copied, also files Steam does
+    # not count, e.g. mods): the larger of SizeOnDisk of the appmanifest and the game folder, plus the
+    # larger of SizeOnDisk of appworkshop_<appid>.acf and the workshop folder, plus the reserve of an
+    # install
     $game = $null; $ws = $null
     try {
         $game = Measure-SteamMoveFolder $m.SourceGame
@@ -523,11 +503,12 @@ function Resolve-Move {
     $m.GameBytes = $game.Bytes
     $m.WorkshopBytes = $ws.Bytes
     $m.TotalBytes = $m.GameBytes + $m.WorkshopBytes
-    $size = if ($sizeText -match '^\d+$' -and [int64]$sizeText -gt 0) { [int64]$sizeText } else { $m.GameBytes }
+    $size = $m.GameBytes
+    if ($sizeText -match '^\d+$' -and [int64]$sizeText -gt $size) { $size = [int64]$sizeText }
     $wsSize = $m.WorkshopBytes
     if ([System.IO.File]::Exists($m.SourceWorkshopAcf)) {
         $wsText = Get-AcfValue $m.SourceWorkshopAcf 'SizeOnDisk'
-        if ($wsText -match '^\d+$') { $wsSize = [int64]$wsText }
+        if ($wsText -match '^\d+$' -and [int64]$wsText -gt $wsSize) { $wsSize = [int64]$wsText }
     }
     $staged = (Get-SteamMoveBytes $m.StageGame) + (Get-SteamMoveBytes $m.StageWorkshop)
     $needed = [math]::Max([int64]0, $size + $wsSize + (Get-SteamSpaceReserve $size) - $staged)
@@ -585,9 +566,23 @@ function Complete-MoveWhileSteamClosed {
     $m.ManifestBytes = [System.IO.File]::ReadAllBytes($m.SourceManifest)
     if ([System.IO.File]::Exists($m.SourceWorkshopAcf)) { $m.WorkshopAcfBytes = [System.IO.File]::ReadAllBytes($m.SourceWorkshopAcf) }
     Assert-SteamStillClosed
+    # Nothing may have started from the game folder or taken it meanwhile (the source is deleted after
+    # the switch)
+    $why = Get-SteamGameRunningReason $AppId $m.SourceGame
+    if ($why) { Stop-Move 'game_running' "$why, nothing is switched" }
+    Assert-SteamMoveOwnFolder 'nothing is switched'
     # From here on a cut-off move is finished or taken back by the next start (Resume-InterruptedMove)
-    try { Write-MoveJournal 'switch' } catch { Stop-Move 'unexpected_error' "the move journal $journalFile cannot be written: $($_.Exception.Message)" }
+    try { Write-MoveJournal 'switch' } catch { Stop-Move 'unexpected_error' "the move journal $($m.JournalFile) cannot be written: $($_.Exception.Message)" }
     try {
+        # The manifests first: a game folder at the target is this move's copy only while this move's
+        # manifest is there (Resume-MoveFromJournal)
+        [System.IO.File]::WriteAllBytes($m.TargetManifest, $m.ManifestBytes)
+        $m.ManifestCopied = $true
+        if ($null -ne $m.WorkshopAcfBytes) {
+            [void][System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($m.TargetWorkshopAcf))
+            [System.IO.File]::WriteAllBytes($m.TargetWorkshopAcf, $m.WorkshopAcfBytes)
+            $m.WorkshopAcfCopied = $true
+        }
         [void][System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($m.TargetGame))
         [System.IO.Directory]::Move($m.StageGame, $m.TargetGame)
         $m.TargetPlaced = $true
@@ -595,12 +590,6 @@ function Complete-MoveWhileSteamClosed {
             [void][System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($m.TargetWorkshop))
             [System.IO.Directory]::Move($m.StageWorkshop, $m.TargetWorkshop)
             $m.WorkshopPlaced = $true
-        }
-        [System.IO.File]::WriteAllBytes($m.TargetManifest, $m.ManifestBytes)
-        $m.ManifestCopied = $true
-        if ($null -ne $m.WorkshopAcfBytes) {
-            [System.IO.File]::WriteAllBytes($m.TargetWorkshopAcf, $m.WorkshopAcfBytes)
-            $m.WorkshopAcfCopied = $true
         }
         # The source manifest last: until here Steam would still find the game where it was
         [System.IO.File]::Delete($m.SourceManifest)
@@ -633,6 +622,7 @@ function Start-SteamAndVerify {
         if ($acc.State -ne 'ok') { Stop-Move 'library_not_created' "Steam did not load the new library $($m.Library.Path)" }
         Remove-OldSteamLibraryBackups $m.Library
         $loaded = $true
+        $m.TargetLoaded = $true
     }
     $log = [System.IO.Path]::Combine($seCfg.SteamRoot, 'logs', 'content_log.txt')
     $loadedRe = '(?i)Loaded \d+ apps from install folder "' + [regex]::Escape($m.TargetApps + '\')
@@ -650,6 +640,7 @@ function Start-SteamAndVerify {
             foreach ($line in (Read-SteamLogLines $log ([ref]$offset))) { if ($line -match $loadedRe) { $loaded = $true } }
             if (-not $loaded) { continue }
             $loadedAt = [System.Diagnostics.Stopwatch]::StartNew()
+            $m.TargetLoaded = $true
         }
         $flags = Get-SteamMoveFlags $m.TargetManifest
         if (-not (Test-SteamMoveFlags $flags) -or [System.IO.File]::Exists($m.SourceManifest)) { $since = $null; continue }
@@ -689,18 +680,30 @@ function Remove-MoveSource {
 }
 
 # Deletes what is left of the game in the source library once the game lives in the target: its
-# folder, its workshop content and appworkshop_<appid>.acf (only when the target has them) and its
-# shader cache (Steam builds it again). Only the game's own folders, never a library or common itself.
+# folder, its workshop content and appworkshop_<appid>.acf (only when the target has them, or with
+# -Orphaned: the source library has the game no more, so they belong to nothing) and its shader cache
+# (Steam builds it again). Only the game's own folders, never a library or common itself. The game
+# folder stays when another app of the source library has it as its install folder (it is that app's
+# now). Nothing is deleted while a program runs from the game folder, or while it cannot be told
+# whether another app has it (Find-SteamSharedInstallDir): that is tried again later.
 # Returns what could not be deleted.
-function Remove-MoveSourceFolders($m, [scriptblock]$OnWait = { Send-MoveProgress 'cleanup' }) {
+function Remove-MoveSourceFolders($m, [scriptblock]$OnWait = { Send-MoveProgress 'cleanup' }, [switch]$Orphaned) {
+    $other = Find-SteamSharedInstallDir $m.SourceApps $AppId $m.InstallDir
+    if ($other -and $other.Unclear) { return @("$($m.SourceGame) ($($other.Unclear))") }
+    if ([System.IO.Directory]::Exists($m.SourceGame)) {
+        $p = $null
+        try { $p = @(Get-SteamFolderProcesses @($m.SourceGame)) | Select-Object -First 1 } catch { return @("$($m.SourceGame) (the programs running cannot be listed: $($_.Exception.Message))") }
+        if ($p) { return @("$($m.SourceGame) ($($p.Name) (PID $($p.Id)) runs from it)") }
+    }
     $left = @()
-    $paths = @($m.SourceGame)
-    if ([System.IO.Directory]::Exists($m.TargetWorkshop)) { $paths += $m.SourceWorkshop }
+    $paths = @()
+    if ($other) { Write-Log "$($m.SourceGame) stays: it is the install folder of $($other.Name) (appid=$($other.AppId)) too." } else { $paths += $m.SourceGame }
+    if ($Orphaned -or [System.IO.Directory]::Exists($m.TargetWorkshop)) { $paths += $m.SourceWorkshop }
     foreach ($p in $paths) {
         if (-not $p.StartsWith($m.SourceApps + '\', [System.StringComparison]::OrdinalIgnoreCase)) { $left += $p; continue }
         if (-not (Remove-SteamMoveFolder $p $OnWait)) { $left += $p }
     }
-    if ([System.IO.File]::Exists($m.TargetWorkshopAcf) -and [System.IO.File]::Exists($m.SourceWorkshopAcf)) {
+    if (($Orphaned -or [System.IO.File]::Exists($m.TargetWorkshopAcf)) -and [System.IO.File]::Exists($m.SourceWorkshopAcf)) {
         try { [System.IO.File]::Delete($m.SourceWorkshopAcf) } catch { $left += $m.SourceWorkshopAcf }
     }
     [void](Remove-SteamMoveFolder ([System.IO.Path]::Combine($m.SourceApps, 'shadercache', $AppId)) $OnWait)
@@ -709,52 +712,77 @@ function Remove-MoveSourceFolders($m, [scriptblock]$OnWait = { Send-MoveProgress
 
 # --- the journal: a move cut off after the switch ----------------------------------------------------
 
-# Writes what the running move needs to be finished or taken back later (phase 'switch' from the
-# rename on, 'cleanup' once Steam took the game at the target). Written to a .tmp file first.
+# Writes what the running move needs to be finished or taken back later to its own journal file, named
+# at the first write; phase 'switch' from the switch on, 'undo' once a take-back put the source
+# manifest back (what is left at the target is only this move's copy), 'cleanup' once Steam took the
+# game at the target. library_state: what Steam made of a new library (Wait-SteamLibraryAccepted,
+# '' before the start). Written to a .tmp file first.
 function Write-MoveJournal([string]$Phase) {
     $m = $script:mv
-    $j = [ordered]@{
-        version      = 1
-        phase        = $Phase
-        started      = $script:started
-        appid        = [string]$AppId
-        name         = $m.Name
-        installdir   = $m.InstallDir
-        source_lib   = $m.SourceLib
-        target_lib   = $m.TargetLib
-        new_library  = [bool]$m.NewLibrary
-        manifest     = [Convert]::ToBase64String($m.ManifestBytes)
-        workshop_acf = $(if ($null -ne $m.WorkshopAcfBytes) { [Convert]::ToBase64String($m.WorkshopAcfBytes) } else { $null })
+    if (-not $m.JournalFile) {
+        $stamp = [DateTime]::UtcNow.ToString('yyyyMMddHHmmss', [System.Globalization.CultureInfo]::InvariantCulture)
+        $m.JournalFile = [System.IO.Path]::Combine($PSScriptRoot, ('move_pending_{0}_{1}.json' -f $AppId, $stamp))
     }
-    $tmp = $journalFile + '.tmp'
+    $j = [ordered]@{
+        version       = 1
+        phase         = $Phase
+        started       = $script:started
+        appid         = [string]$AppId
+        name          = $m.Name
+        installdir    = $m.InstallDir
+        source_lib    = $m.SourceLib
+        target_lib    = $m.TargetLib
+        new_library   = [bool]$m.NewLibrary
+        library_state = [string]$m.LibraryState
+        manifest      = [Convert]::ToBase64String($m.ManifestBytes)
+        workshop_acf  = $(if ($null -ne $m.WorkshopAcfBytes) { [Convert]::ToBase64String($m.WorkshopAcfBytes) } else { $null })
+    }
+    $tmp = $m.JournalFile + '.tmp'
     [System.IO.File]::WriteAllText($tmp, (ConvertTo-Json -InputObject $j -Depth 3), (New-Object System.Text.UTF8Encoding $false))
-    if ([System.IO.File]::Exists($journalFile)) { [System.IO.File]::Replace($tmp, $journalFile, [NullString]::Value) }
-    else { [System.IO.File]::Move($tmp, $journalFile) }
+    if ([System.IO.File]::Exists($m.JournalFile)) { [System.IO.File]::Replace($tmp, $m.JournalFile, [NullString]::Value) }
+    else { [System.IO.File]::Move($tmp, $m.JournalFile) }
 }
 
+# Removes the journal of the move in $script:mv (only one it wrote or was resumed from)
 function Remove-MoveJournal {
+    $f = if ($script:mv) { $script:mv.JournalFile } else { $null }
+    if (-not $f) { return }
     try {
-        if ([System.IO.File]::Exists($journalFile)) { [System.IO.File]::Delete($journalFile) }
-    } catch { Write-Log "Warning: the move journal $journalFile could not be deleted: $($_.Exception.Message)" }
+        if ([System.IO.File]::Exists($f)) { [System.IO.File]::Delete($f) }
+    } catch { Write-Log "Warning: the move journal $f could not be deleted: $($_.Exception.Message)" }
 }
 
-# Finishes or takes back a move cut off after the switch (PC off, job killed, a rollback that could
-# not be done), from the journal. $null without a journal; else Done ($false: the journal stays and
-# the next start tries again), Code and Reason. The game lives where its manifest is:
-# - the target has the manifest and the game folder, the source no manifest: the move counts, the
-#   rest of the source is deleted (an 'ok' end state, unless the journal was in 'cleanup');
-# - else it is taken back like Undo-Move (the client closed when Steam could see both): the source
-#   manifest is written back, what the move put at the target is removed (the target copy only while
-#   the source folder is there); end state 'error' with interrupted.
-# Runs under the job lock; $AppId, $Drive, $script:mv and $script:started are the journal's meanwhile.
+# The journal files next to the jobs
+function Get-MoveJournalFiles {
+    $files = @()
+    try { $files = @([System.IO.Directory]::GetFiles($PSScriptRoot, 'move_pending_*.json')) } catch { }
+    return @($files | Where-Object { [System.IO.Path]::GetFileName($_) -match $journalNameRe } | Sort-Object)
+}
+
+# Deals with every journal (Resume-MoveJournal). Returns the result of the first one that keeps new
+# moves out, else $null: a move in phase 'switch' that can be neither finished nor taken back yet. A
+# journal in phase 'cleanup' or 'undo' only names the rest of a move whose library is decided (target
+# or source) and never keeps them out.
 function Resume-InterruptedMove {
-    if (-not [System.IO.File]::Exists($journalFile)) { return $null }
+    $open = $null
+    foreach ($f in @(Get-MoveJournalFiles)) {
+        $r = Resume-MoveJournal $f
+        if (-not $open -and $r -and -not $r.Done -and $r.Phase -eq 'switch') { $open = $r }
+    }
+    return $open
+}
+
+# Finishes or takes back the move of the journal $File, cut off after the switch (PC off, job killed, a
+# rollback that could not be done). $null for a journal that is not usable (it is removed); else Done
+# ($false: the journal stays and the next start tries again), Phase, Code and Reason.
+# Runs under the job lock; $AppId, $Drive, $script:mv and $script:started are the journal's meanwhile.
+function Resume-MoveJournal([string]$File) {
     $j = $null
-    try { $j = (Read-SharedTextFile $journalFile) | ConvertFrom-Json } catch { $j = $null }
-    if (-not $j -or [string]$j.appid -notmatch '^\d{1,10}$' -or -not (Test-SteamMoveInstallDir ([string]$j.installdir)) -or
+    try { $j = (Read-SharedTextFile $File) | ConvertFrom-Json } catch { $j = $null }
+    if (-not $j -or [string]$j.phase -notmatch '^(switch|undo|cleanup)$' -or [string]$j.appid -notmatch '^\d{1,10}$' -or -not (Test-SteamMoveInstallDir ([string]$j.installdir)) -or
         -not ([string]$j.source_lib -match '^[A-Za-z]:\\') -or -not ([string]$j.target_lib -match '^[A-Za-z]:\\') -or -not $j.manifest) {
-        Write-Log "Warning: the move journal $journalFile is not usable, removed."
-        Remove-MoveJournal
+        Write-Log "Warning: the move journal $File is not usable, removed."
+        try { [System.IO.File]::Delete($File) } catch { }
         return $null
     }
     $keep = @{ AppId = $script:AppId; Drive = $script:Drive; Mv = $script:mv; Started = $script:started }
@@ -766,6 +794,8 @@ function Resume-InterruptedMove {
     $m.SourceLib = [string]$j.source_lib
     $m.TargetLib = [string]$j.target_lib
     $m.NewLibrary = [bool]$j.new_library
+    $m.LibraryState = [string]$j.library_state
+    $m.JournalFile = $File
     Set-SteamMovePaths $m
     $script:Drive = $m.TargetLetter
     $script:mv = $m
@@ -781,9 +811,31 @@ function Resume-InterruptedMove {
     }
 }
 
+# The game lives where its manifest is:
+# - phase 'cleanup' (Steam had taken the game at the target): never taken back. The rest of the source
+#   goes (Remove-MoveSourceFolders), also when the game is gone from the target since, unless the game
+#   is installed in the source library again. Only the source drive is needed.
+# - phase 'switch', the target has the manifest and the game folder, the source no manifest, and Steam
+#   lists the target library: the move counts, the rest of the source is deleted (end state 'ok'; a
+#   rest that cannot be deleted gives warning source_not_deleted and turns the journal to phase
+#   'cleanup'). Nothing is done while libraryfolders.vdf waits to be put back by hand after a new
+#   library Steam did not take (Set-SteamLibraryRestorePending).
+# - phase 'switch', neither library has the manifest (a move never leaves it so) and the target library
+#   is there: the game was uninstalled meanwhile; nothing is written back or deleted (end state 'error'
+#   with not_installed, warning source_not_deleted while the old folder stays).
+# - else it is taken back like Undo-Move (the client closed while Steam could see the game in the
+#   target): the source manifest is written back and the journal turns to phase 'undo', the target
+#   manifest goes, then the copies at the target; end state 'error' with interrupted.
+# - phase 'undo' (the source manifest is back): the rest of this move at the target goes, no end state;
+#   nothing goes when the game is in the target and not in the source (installed or moved there since).
+# The game folder at the target is this move's copy only while this move's manifest is there or in
+# phase 'undo' (else Steam may have left it after an uninstall, with files made since); it is never
+# deleted while it is the only copy of a game installed in the source.
 function Resume-MoveFromJournal($m, [string]$Phase) {
-    $pending = { param($c, $t) return [pscustomobject]@{ Done = $false; Code = $c; Reason = $t } }
-    foreach ($l in @($m.SourceLetter, $m.TargetLetter)) {
+    $pending = { param($c, $t) return [pscustomobject]@{ Done = $false; Phase = $Phase; Code = $c; Reason = $t } }
+    $finished = [pscustomobject]@{ Done = $true; Phase = $Phase; Code = $null; Reason = $null }
+    $letters = if ($Phase -eq 'cleanup') { @($m.SourceLetter) } else { @($m.SourceLetter, $m.TargetLetter) }
+    foreach ($l in $letters) {
         $ready = $false
         try { $ready = ([System.IO.DriveInfo]::new($l + '\')).IsReady } catch { }
         if (-not $ready) { return (& $pending 'drive_unavailable' "drive $l is not available") }
@@ -791,26 +843,80 @@ function Resume-MoveFromJournal($m, [string]$Phase) {
     $srcMan = [System.IO.File]::Exists($m.SourceManifest)
     $tgtMan = [System.IO.File]::Exists($m.TargetManifest)
 
-    if (-not $srcMan -and $tgtMan -and [System.IO.Directory]::Exists($m.TargetGame)) {
-        # The game lives in the target: only the rest of the source goes
-        $left = @(Remove-MoveSourceFolders $m $null)
-        foreach ($p in @($m.StageGame, $m.StageWorkshop)) { [void](Remove-SteamMoveFolder $p) }
+    if ($Phase -eq 'cleanup') {
+        if ($srcMan) {
+            Write-Log "Rest of the move not deleted: the game is installed in $($m.SourceLib) again."
+            return $finished
+        }
+        $left = @(Remove-MoveSourceFolders $m $null -Orphaned)
         if ($left.Count -gt 0) { return (& $pending 'source_not_deleted' "not fully deleted: $($left -join ', ')") }
-        Write-Log "Interrupted move finished: the game is in $($m.TargetLib), the source is deleted."
-        if ($Phase -ne 'cleanup') {
+        Write-Log "Rest of the move deleted from $($m.SourceLib)."
+        return $finished
+    }
+
+    if ($Phase -eq 'switch' -and -not $srcMan -and $tgtMan -and [System.IO.Directory]::Exists($m.TargetGame)) {
+        # The game lives in the target only when Steam lists that library: a new library Steam did not
+        # take may wait for libraryfolders.vdf to be put back by hand, or be gone from it after that
+        $marker = Get-SteamLibraryRestorePendingFile $seCfg.SteamRoot
+        if ($m.NewLibrary -and $m.LibraryState -ne 'ok' -and [System.IO.File]::Exists($marker)) {
+            return (& $pending 'library_not_restored' "libraryfolders.vdf waits to be put back by hand ($marker)")
+        }
+        $listed = $false
+        try { $listed = @(Get-SteamLibraryInfo $seCfg.SteamRoot | Where-Object { $_.Path -ieq $m.TargetLib.TrimEnd('\') }).Count -gt 0 } catch {
+            return (& $pending 'library_unreadable' "libraryfolders.vdf cannot be read: $($_.Exception.Message)")
+        }
+        if ($listed) {
+            # The move counts, only the rest of the source goes
+            $left = @(Remove-MoveSourceFolders $m $null)
+            foreach ($p in @($m.StageGame, $m.StageWorkshop)) { [void](Remove-SteamMoveFolder $p) }
             $r = [ordered]@{ State = 'ok'; reason_code = $null; reason = 'finished after an interruption'; warning = $null }
+            if ($left.Count -gt 0) {
+                # Only a rest from now on: never taken back, keeps no move out
+                $r['warning'] = 'source_not_deleted'
+                $r['reason'] += "; not fully deleted on $($m.SourceLetter): $($left -join ', ')"
+                try { Write-MoveJournal 'cleanup' } catch { Write-Log "Warning: the move journal could not be updated: $($_.Exception.Message)" }
+                $Phase = 'cleanup'
+                Write-Log "Interrupted move finished: the game is in $($m.TargetLib), the source is not fully deleted (tried again later)."
+            } else {
+                Write-Log "Interrupted move finished: the game is in $($m.TargetLib), the source is deleted."
+            }
             $r['source_free_gb'] = Get-SteamMoveFreeGb $m.SourceLetter
             $r['target_free_gb'] = Get-SteamMoveFreeGb $m.TargetLetter
             $r['library'] = $m.TargetLib
             $r['new_library'] = [bool]$m.NewLibrary
             Send-MoveEnd $r
+            if ($left.Count -gt 0) { return (& $pending 'source_not_deleted' "not fully deleted: $($left -join ', ')") }
+            return $finished
         }
-        return [pscustomobject]@{ Done = $true; Code = $null; Reason = $null }
+        Write-Log "Steam does not list the library $($m.TargetLib): the interrupted move is taken back."
     }
 
-    # Taken back. Steam must be closed when it could see the game in the target (or nowhere).
+    if ($Phase -eq 'switch' -and -not $srcMan -and -not $tgtMan) {
+        # Uninstalled meanwhile in the Steam client (uninstall.ps1 refuses while this journal is in
+        # phase 'switch'). Only while the target library is there:
+        # another disk that got the target's drive letter lacks the manifest as well.
+        if (-not [System.IO.Directory]::Exists($m.TargetApps)) { return (& $pending 'drive_unavailable' "the library $($m.TargetLib) is not there") }
+        $stay = @(@($m.SourceGame, $m.TargetGame) | Where-Object { [System.IO.Directory]::Exists($_) })
+        $rest = if ($stay.Count -gt 0) { "; left as they are: $($stay -join ', ')" } else { '' }
+        Write-Log "Interrupted move ended: the game is installed in neither library any more, nothing taken back$rest."
+        # The old folder is a whole copy of the game: Home Assistant names it
+        $warning = if ([System.IO.Directory]::Exists($m.SourceGame)) { 'source_not_deleted' } else { $null }
+        Send-MoveEnd ([ordered]@{ State = 'error'; reason_code = 'not_installed'; reason = "the move was interrupted and the game was uninstalled meanwhile, nothing taken back$rest"; warning = $warning })
+        return $finished
+    }
+
+    if ($Phase -eq 'undo' -and $tgtMan -and -not $srcMan) {
+        # The take-back had put the game into the source; now it is in the target and not in the source:
+        # installed there or moved there since, so what is there is Steam's game, not a rest of this move
+        Write-Log "Rest of the take-back not deleted: the game is installed in $($m.TargetLib) since."
+        return $finished
+    }
+
+    # Taken back (phase 'switch'), or the rest of a take-back (phase 'undo'). Steam must be closed while
+    # it could see the game in the target.
+    $ours = $tgtMan -or $Phase -eq 'undo'
     $stopped = $false
-    if (($tgtMan -or -not $srcMan) -and (Test-SteamClientRunning)) {
+    if ($tgtMan -and (Test-SteamClientRunning)) {
         $running = Get-SteamRunningAppId
         if ($running -ne 0) { return (& $pending 'game_running' "a game runs (appid=$running), the Steam client cannot be closed") }
         Write-Log 'Stopping the Steam client to take the interrupted move back.'
@@ -821,33 +927,47 @@ function Resume-MoveFromJournal($m, [string]$Phase) {
         Start-Sleep -Seconds $settleSec
     }
     $notes = @()
+    $undo = $false
     try {
-        if (-not $srcMan) { [System.IO.File]::WriteAllBytes($m.SourceManifest, $m.ManifestBytes) }
-        if ($null -ne $m.WorkshopAcfBytes -and -not [System.IO.File]::Exists($m.SourceWorkshopAcf)) { [System.IO.File]::WriteAllBytes($m.SourceWorkshopAcf, $m.WorkshopAcfBytes) }
+        if ($Phase -eq 'switch') {
+            if (-not $srcMan) { [System.IO.File]::WriteAllBytes($m.SourceManifest, $m.ManifestBytes) }
+            if ($null -ne $m.WorkshopAcfBytes -and -not [System.IO.File]::Exists($m.SourceWorkshopAcf)) { [System.IO.File]::WriteAllBytes($m.SourceWorkshopAcf, $m.WorkshopAcfBytes) }
+            # The game is in the source again: what is left at the target is this move's
+            if ($ours) { Write-MoveJournal 'undo'; $undo = $true }
+        }
         if ($tgtMan) { [System.IO.File]::Delete($m.TargetManifest) }
         # The target's appworkshop file is this move's: the target had none before (target_exists)
-        if ($null -ne $m.WorkshopAcfBytes -and [System.IO.File]::Exists($m.TargetWorkshopAcf)) { [System.IO.File]::Delete($m.TargetWorkshopAcf) }
+        if ($ours -and $null -ne $m.WorkshopAcfBytes -and [System.IO.File]::Exists($m.TargetWorkshopAcf)) { [System.IO.File]::Delete($m.TargetWorkshopAcf) }
     } catch {
         $notes += "the manifests could not be put back: $($_.Exception.Message)"
     }
+    $kept = ''
     if ($notes.Count -eq 0) {
-        # The copies at the target only while the source still has them
-        if ([System.IO.Directory]::Exists($m.SourceGame)) {
-            if (-not (Remove-SteamMoveFolder $m.TargetGame)) { $notes += "$($m.TargetGame) not fully deleted" }
-        } elseif ([System.IO.Directory]::Exists($m.TargetGame)) {
-            $notes += "$($m.SourceGame) is missing, $($m.TargetGame) kept"
+        $installed = [System.IO.File]::Exists($m.SourceManifest)
+        if (-not $ours) {
+            if ([System.IO.Directory]::Exists($m.TargetGame)) { $kept = ", $($m.TargetGame) stays (no manifest of this move there)" }
+        } elseif ($installed -and -not [System.IO.Directory]::Exists($m.SourceGame)) {
+            if ([System.IO.Directory]::Exists($m.TargetGame)) { $notes += "$($m.SourceGame) is missing, $($m.TargetGame) kept" }
+        } elseif (-not (Remove-SteamMoveFolder $m.TargetGame)) {
+            $notes += "$($m.TargetGame) not fully deleted"
         }
-        if ([System.IO.Directory]::Exists($m.SourceWorkshop) -and -not (Remove-SteamMoveFolder $m.TargetWorkshop)) { $notes += "$($m.TargetWorkshop) not fully deleted" }
+        if ($ours -and ([System.IO.Directory]::Exists($m.SourceWorkshop) -or -not $installed) -and -not (Remove-SteamMoveFolder $m.TargetWorkshop)) { $notes += "$($m.TargetWorkshop) not fully deleted" }
         foreach ($p in @($m.StageGame, $m.StageWorkshop)) { if (-not (Remove-SteamMoveFolder $p)) { $notes += "$p not fully deleted" } }
     }
     if ($stopped) {
         try { if (Start-SteamClient -WaitExitSec 60) { Write-Log 'Steam client started again.' } } catch { Write-Log "Warning: the Steam client could not be started again: $($_.Exception.Message)" }
     }
+    if ($Phase -eq 'switch' -and ($undo -or $notes.Count -eq 0)) {
+        # The game is in the source again; a rest at the target goes later (phase 'undo')
+        $rest = if ($notes.Count -gt 0) { "; not fully deleted yet (tried again later): $($notes -join '; ')" } else { '' }
+        Write-Log "Interrupted move taken back: the game is in $($m.SourceLib)$kept$rest."
+        if ($m.NewLibrary) { Write-Log "The library $($m.TargetLib) the move added stays (empty)." }
+        Send-MoveEnd ([ordered]@{ State = 'error'; reason_code = 'interrupted'; reason = "the move was interrupted and taken back, the game stays in $($m.SourceLib)$kept$rest"; warning = $null })
+    }
+    if ($undo) { $Phase = 'undo' }
     if ($notes.Count -gt 0) { return (& $pending 'unexpected_error' ($notes -join '; ')) }
-    Write-Log "Interrupted move taken back: the game is in $($m.SourceLib)."
-    if ($m.NewLibrary) { Write-Log "The library $($m.TargetLib) the move added stays (empty)." }
-    Send-MoveEnd ([ordered]@{ State = 'error'; reason_code = 'interrupted'; reason = "the move was interrupted and taken back, the game stays in $($m.SourceLib)"; warning = $null })
-    return [pscustomobject]@{ Done = $true; Code = 'interrupted'; Reason = $null }
+    if ($Phase -eq 'undo' -and -not $undo) { Write-Log "Rest of the taken back move deleted from $($m.TargetLib)." }
+    return $finished
 }
 
 function Get-SteamMoveFreeGb([string]$Letter) {
@@ -866,6 +986,7 @@ function Undo-Move {
         $m.Process = $null
     }
     $placed = $m.TargetPlaced -or $m.WorkshopPlaced -or $m.ManifestCopied -or $m.WorkshopAcfCopied -or $m.SourceManifestRemoved -or $m.Library
+    $backups = if ($m.Library) { @($m.Library.Files | Where-Object { $_.Backup } | ForEach-Object { $_.Backup }) -join ', ' } else { '' }
     $wait = { Send-MoveProgress 'rollback' }
     if ($placed -or [System.IO.Directory]::Exists($m.StageGame) -or [System.IO.Directory]::Exists($m.StageWorkshop)) { Send-MoveProgress 'rollback' -Force }
     if ($placed -and (Test-SteamClientRunning)) {
@@ -873,9 +994,12 @@ function Undo-Move {
         Write-Log 'Stopping the Steam client to take the move back.'
         $m.SteamStopped = $true
         if (-not (Stop-SteamClient $steamExitSec) -and -not (Wait-SteamClientExit $steamExitMoreSec)) {
-            # Steam runs with the game in the target: when it shows it installed there now, the move
-            # counts after all (Invoke-Move deletes the source)
-            if ($m.SourceManifestRemoved -and -not [System.IO.File]::Exists($m.SourceManifest) -and [System.IO.Directory]::Exists($m.TargetGame) -and (Test-SteamMoveFlags (Get-SteamMoveFlags $m.TargetManifest))) {
+            # Steam runs with the game in the target: the move counts after all (Invoke-Move deletes
+            # the source) only when Steam loaded the target library (its log said so; a new library
+            # also kept every library from before) and shows the game installed there now. The
+            # target manifest alone proves nothing: it is this move's copy.
+            $loadedBySteam = $m.TargetLoaded -and (-not $m.Library -or $m.LibraryState -eq 'ok')
+            if ($loadedBySteam -and $m.SourceManifestRemoved -and -not [System.IO.File]::Exists($m.SourceManifest) -and [System.IO.Directory]::Exists($m.TargetGame) -and (Test-SteamMoveFlags (Get-SteamMoveFlags $m.TargetManifest))) {
                 Write-Log "The Steam client did not exit, but it shows the game installed in $($m.TargetLib) now: the move is finished."
                 $m.KeepTarget = $true
                 $m.SteamStopped = $false
@@ -883,6 +1007,16 @@ function Undo-Move {
             }
             $m.RollbackFailed = $true
             $where = if ($m.SourceManifestRemoved) { "the game stays in $($m.TargetLib), its old folder $($m.SourceGame) too (finished or taken back at the next start of the agent or a move)" } else { "the copy $($m.TargetGame) stays" }
+            if ($m.Library -and $m.LibraryState -ne 'ok') {
+                # Steam writes its libraries back when it exits: nothing is restored under a running
+                # client. Until the backups are put back the journal does not count the move.
+                Set-SteamLibraryRestorePending $m.Library 'the Steam client did not exit'
+                $where += "; libraryfolders.vdf NOT restored, put it back by hand from $backups first"
+            }
+            # The journal (written at the switch) keeps what Steam made of the new library
+            if ($m.JournalFile -and $m.Library) {
+                try { Write-MoveJournal 'switch' } catch { Write-Log "Warning: the move journal could not be updated: $($_.Exception.Message)" }
+            }
             Write-Log "Warning: the Steam client did not exit, nothing taken back: $where."
             return "; the Steam client did not exit, nothing taken back: $where"
         }
@@ -899,6 +1033,11 @@ function Undo-Move {
         $notes += "the manifest could not be put back to $($m.SourceApps), the game stays in $($m.TargetLib)"
     }
     if ($sourceBack) {
+        # The game is in the source again: what is left at the target is only this move's copy, deleted
+        # by the next start when it cannot be now (Resume-MoveFromJournal, phase 'undo')
+        if ($m.JournalFile -and ($m.TargetPlaced -or $m.WorkshopPlaced)) {
+            try { Write-MoveJournal 'undo' } catch { Write-Log "Warning: the move journal could not be updated: $($_.Exception.Message)" }
+        }
         foreach ($f in @(@($m.ManifestCopied, $m.TargetManifest), @($m.WorkshopAcfCopied, $m.TargetWorkshopAcf))) {
             if ($f[0] -and [System.IO.File]::Exists($f[1])) {
                 try { [System.IO.File]::Delete($f[1]) } catch { $notes += "$($f[1]) not deleted" }
@@ -916,7 +1055,6 @@ function Undo-Move {
     }
     if ($m.Library -and $m.LibraryState -ne 'ok') {
         # A library Steam loaded stays (empty); one it did not load, or after which it lost others, goes
-        $backups = @($m.Library.Files | Where-Object { $_.Backup } | ForEach-Object { $_.Backup }) -join ', '
         if (Restore-SteamLibraryConfig $m.Library) {
             Write-Log "libraryfolders.vdf restored from the backups ($backups)."
             if ($m.LibraryState -eq 'lost') {
@@ -1013,15 +1151,14 @@ if ($script:mqttCreds.Problem) {
 }
 
 if ($Recover) {
-    # Started by the agent at its start: only an interrupted move, nothing new
-    if (-not [System.IO.File]::Exists($journalFile)) { exit 0 }
+    # Started by the agent at its start: only interrupted moves, nothing new
+    if (@(Get-MoveJournalFiles).Count -eq 0) { exit 0 }
     $jobLock = Enter-SteamEngineJobLock ($jobLockWaitSec * 1000)
     if (-not $jobLock) { Write-Log 'Interrupted move not looked at: another Steam job runs (the next move does it).'; exit 1 }
     $exitCode = 1
     try {
         Write-SteamInstallMarker $moveLockFile @()
-        $rec = Resume-InterruptedMove
-        if (-not $rec -or $rec.Done) { $exitCode = 0 }
+        if (-not (Resume-InterruptedMove)) { $exitCode = 0 }
     } catch {
         Write-Log "ERROR: the interrupted move could not be looked at: $($_.Exception.Message)"
     } finally {
@@ -1062,9 +1199,10 @@ $exitCode = 1
 try {
     # The agent reports steam_moving while this file names a running move.ps1
     try { Write-SteamInstallMarker $moveLockFile @($AppId) } catch { Write-Log "Warning: $moveLockFile not written: $($_.Exception.Message)" }
-    # A move cut off earlier comes first; one that cannot be finished yet keeps new moves out
+    # Moves cut off earlier come first; one in phase 'switch' that cannot be finished or taken back yet
+    # keeps new moves out (a rest left in phase 'cleanup' does not)
     $rec = Resume-InterruptedMove
-    if ($rec -and -not $rec.Done) {
+    if ($rec) {
         $why = "an interrupted move is not finished yet ($($rec.Code): $($rec.Reason))"
         Write-Log "ERROR: appid=$AppId - job_running ($why)"
         Send-MoveEnd ([ordered]@{ State = 'error'; reason_code = 'job_running'; reason = $why; warning = $null })

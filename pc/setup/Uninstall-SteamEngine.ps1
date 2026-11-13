@@ -5,7 +5,11 @@ Removes the PC side of Steam Engine. Counterpart of Install-SteamEngine.ps1.
   Really remove:                powershell -ExecutionPolicy Bypass -File Uninstall-SteamEngine.ps1 -Yes
 
 What it does (with -Yes):
-  1. Stops when a Steam job (install or uninstall of a game) runs right now; run it again afterwards.
+  1. Stops when a Steam job (install, uninstall or move of a game) runs right now, or a move is not
+     finished (jobs\move_pending_*.json, finished by Steam Engine; the message says how, also for a
+     drive that is gone for good); run it again afterwards. Names manifests a failed install left for
+     the next job to remove (jobs\pending_manifest_cleanup.txt), which no job removes after the
+     uninstall.
   2. Removes the scheduled tasks "Steam Engine Agent" and "Steam Engine Lock" and stops the agent and the other scripts of Steam Engine that
      run from %LOCALAPPDATA%\SteamEngine (e.g. a library report). Windows autologon itself stays as
      it is (to turn it off: Set-Autologon.ps1 -State off, or Install.cmd -Update -Autologon off before
@@ -39,8 +43,8 @@ function Invoke-Step($text, [scriptblock]$action) {
 if (-not $Yes) { Write-Host 'Dry run, nothing is changed. Use -Yes to really remove.' -ForegroundColor Yellow }
 
 # --- 1. No Steam job may run (it would stay half done, maybe with the Steam client closed) -----------
-# The job lock of install.ps1 and uninstall.ps1 (see mqtt_publish.ps1). Held until this script ends,
-# so no job starts meanwhile.
+# The job lock of install.ps1, uninstall.ps1 and move.ps1 (see mqtt_publish.ps1). Held until this
+# script ends, so no job starts meanwhile.
 $jobLock = New-Object System.Threading.Mutex($false, 'Local\SteamEngineJob')
 $free = $false
 try {
@@ -50,7 +54,44 @@ try {
     $free = ($_.Exception -is [System.Threading.AbandonedMutexException] -or $_.Exception.InnerException -is [System.Threading.AbandonedMutexException])
 }
 if (-not $free) {
-    Warn 'Steam Engine is installing or uninstalling a game right now. Run this again when it is done.'
+    Warn 'Steam Engine is installing, uninstalling or moving a game right now. Run this again when it is done.'
+    if ($Yes) { exit 1 }
+}
+# Interrupted moves (move.ps1): their journal is the only record of the old folder or the copy left
+# behind; the agent finishes them at its start ("jobs\move.ps1 -Recover")
+$jobs = Join-Path $root 'jobs'
+$journals = @(Get-ChildItem -LiteralPath $jobs -Filter 'move_pending_*.json' -File -ErrorAction SilentlyContinue)
+foreach ($f in $journals) {
+    $j = $null
+    try { $j = [System.IO.File]::ReadAllText($f.FullName) | ConvertFrom-Json } catch { }
+    if (-not $j) { Warn "A move is not finished ($($f.Name), not readable)."; continue }
+    $what = switch ($j.phase) {
+        'cleanup' { "its old folder is not fully deleted: $($j.source_lib)\steamapps\common\$($j.installdir)" }
+        'undo' { "its copy is not fully deleted: $($j.target_lib)\steamapps\common\$($j.installdir)" }
+        default { 'it is neither finished nor taken back' }
+    }
+    # The drives it needs (only the source for the rest of a finished move)
+    $missing = @()
+    foreach ($lib in $(if ($j.phase -eq 'cleanup') { @($j.source_lib) } else { @($j.source_lib, $j.target_lib) })) {
+        $letter = "$lib".Substring(0, [Math]::Min(2, "$lib".Length))
+        $there = $false
+        try { $there = ([System.IO.DriveInfo]::new($letter + '\')).IsReady } catch { }
+        if (-not $there) { $missing += $letter }
+    }
+    if ($missing.Count -gt 0) {
+        $what += ". Drive $($missing -join ', ') is not there: connect it; if it is gone for good, delete $($f.FullName) by hand (the folder named stays then)"
+    }
+    Warn "A move is not finished: $($j.name) (appid $($j.appid)) from $($j.source_lib) to $($j.target_lib), $what."
+}
+# Manifests of first installs that failed, left for the next install job to remove (install.ps1)
+$pendingText = $null
+try { $pendingText = [System.IO.File]::ReadAllText((Join-Path $jobs 'pending_manifest_cleanup.txt')) } catch { }
+$pendingManifests = @("$pendingText" -split "`r?`n" | Where-Object { $_ -match '^\d+\|' } | ForEach-Object { ($_ -split '\|', 2)[1] })
+if ($pendingManifests.Count -gt 0) {
+    Warn ('Manifests of failed installs wait for the next install job to remove them (jobs\pending_manifest_cleanup.txt); after the uninstall none does, and Steam may download these games. Delete them by hand if not wanted: ' + ($pendingManifests -join ', '))
+}
+if ($journals.Count -gt 0) {
+    Warn ('Steam Engine finishes a move at the next start of its agent, or now with: powershell -ExecutionPolicy Bypass -File "' + (Join-Path $jobs 'move.ps1') + '" -Recover. A folder that stays because a program uses it: close that program (or delete the folder by hand), then run -Recover.')
     if ($Yes) { exit 1 }
 }
 

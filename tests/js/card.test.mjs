@@ -1788,6 +1788,10 @@ test('a move: its answer, its end as a message and its row while it runs', () =>
     /^Old F moved to E:; the old folder could not be deleted completely/);
   assert.deepEqual(card.completionMessage('de', tracked, undefined, undefined, end({ result: 'error', reason_code: 'copy_failed' })),
     { type: 'error', text: 'Old F: nicht verschoben, Kopieren fehlgeschlagen' });
+  // game_running of a move: also a program from the game's folder (the code alone stays as it was)
+  assert.equal(card.completionMessage('en', tracked, undefined, undefined, end({ result: 'error', reason_code: 'game_running' })).text,
+    "Old F: not moved, a game or a program from the game's folder is running");
+  assert.equal(card.reasonText('en', 'game_running'), 'a game is running');
   // The end seen when it was sent, another game's end, none: not done yet
   assert.equal(card.completionMessage('en', tracked, undefined, undefined, end({ result: 'ok', updated: '2026-11-10T10:00:00+00:00' })), null);
   assert.equal(card.completionMessage('en', tracked, undefined, undefined, end({ appid: '21', result: 'ok' })), null);

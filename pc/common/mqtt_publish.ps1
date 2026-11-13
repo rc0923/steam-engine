@@ -5,7 +5,8 @@
 # because plugins dot-source it by this path (they use Get-SteamEngineConfig, Get-MqttCredentials and
 # Publish-MqttRetained). It defines only functions with Steam or Mqtt in their name plus Get-AcfValue,
 # Read-FileTail and Read-SharedTextFile, and two variables, $SteamAppState and $SteamEngineTopic, so it
-# never replaces a caller's own Write-Log or similar.
+# never replaces a caller's own Write-Log or similar. The process helpers add the type
+# SteamEngineProcess on their first use (Initialize-SteamProcessType).
 # ASCII only in this file (Windows PowerShell 5.1 reads .ps1 without BOM as ANSI).
 #
 # Security note: CONNECT carries user name and password in plain text (port 1883, unencrypted).
@@ -251,6 +252,40 @@ function Find-SteamGameLibrary($LibInfos, [string]$AppId) {
         if (-not $li.DriveReady -and $li.AppIds.Contains([string]$AppId)) { $offline = $li.Path; break }
     }
     return [pscustomobject]@{ Library = $null; Manifest = $null; OfflineLibrary = $offline }
+}
+
+# Another app of the library folder $SteamApps (<library>\steamapps) whose appmanifest names the same
+# install folder as $AppId (Steam lets apps share one, e.g. a game and its editor). Only reads.
+# $null when there is none; else AppId, Name and Unclear: '' for the first app found, or what could
+# not be read (the folder, or a manifest that has no installdir after 3 tries; Steam rewrites
+# manifests now and then): then it is not known whether another app shares the folder, and the
+# folder must not be deleted. A manifest that stays gone counts for nothing (Steam removed it).
+# installdir is compared without case, as Windows names folders.
+function Find-SteamSharedInstallDir([string]$SteamApps, [string]$AppId, [string]$InstallDir) {
+    if (-not $InstallDir -or -not [System.IO.Directory]::Exists($SteamApps)) { return $null }
+    $files = @()
+    try { $files = @([System.IO.Directory]::GetFiles($SteamApps, 'appmanifest_*.acf')) } catch {
+        return [pscustomobject]@{ AppId = ''; Name = ''; Unclear = "$SteamApps cannot be read: $($_.Exception.Message)" }
+    }
+    foreach ($f in $files) {
+        if ([System.IO.Path]::GetFileName($f) -notmatch '^appmanifest_(\d+)\.acf$' -or $matches[1] -eq $AppId) { continue }
+        $other = $matches[1]
+        $text = $null
+        $dir = $null
+        for ($try = 1; $try -le 3 -and -not $dir; $try++) {
+            if ($try -gt 1) { Start-Sleep -Milliseconds 200 }
+            $text = Read-SharedTextFile $f
+            if ($text) { $dir = Get-AcfValue -Key 'installdir' -Text $text }
+        }
+        if (-not $dir) {
+            if (-not [System.IO.File]::Exists($f)) { continue }
+            return [pscustomobject]@{ AppId = $other; Name = ''; Unclear = "$f cannot be read or names no installdir" }
+        }
+        if (-not [string]::Equals([string]$dir, $InstallDir, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+        $name = Get-AcfValue -Key 'name' -Text $text
+        return [pscustomobject]@{ AppId = $other; Name = $(if ($name) { $name } else { $other }); Unclear = '' }
+    }
+    return $null
 }
 
 # The userdata folder of the Steam account whose settings count, or $null:
@@ -917,6 +952,186 @@ function Wait-SteamLibraryAccepted([string]$SteamRoot, $Library, [int64]$Offset,
     if (-not $loaded) { return [pscustomobject]@{ State = 'refused'; Note = '' } }
     $note = if (-not $written) { "Note: Steam loaded the new library $($Library.Path), no write of libraryfolders.vdf seen." } else { '' }
     return [pscustomobject]@{ State = 'ok'; Note = $note }
+}
+
+# --- game folders and what runs from them (move.ps1, uninstall.ps1, the agent) ---------------------
+
+# $true when $Path exists and is a junction or symbolic link
+function Test-SteamLink([string]$Path) {
+    try {
+        if (-not $Path -or -not ([System.IO.Directory]::Exists($Path) -or [System.IO.File]::Exists($Path))) { return $false }
+        return (([System.IO.File]::GetAttributes($Path) -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
+    } catch { return $false }
+}
+
+# Deletes the folder $Path with everything in it, without following links: a junction or symbolic
+# link (also $Path itself) is removed itself, never what it points to (Remove-Item -Recurse of Windows
+# PowerShell 5.1 deletes the files behind a junction). Read-only files are deleted too. An entry that
+# cannot be deleted (locked) is passed over, the rest still goes; then one more try after $RetrySec.
+# Returns '' when $Path is gone (or was no folder), else what failed. $OnWait runs every 500 entries
+# (progress during long deletes).
+function Remove-SteamFolder([string]$Path, [scriptblock]$OnWait = $null, [int]$RetrySec = 2) {
+    if (-not $Path -or -not [System.IO.Directory]::Exists($Path)) { return '' }
+    $problem = ''
+    for ($try = 1; $try -le 2; $try++) {
+        $problem = Remove-SteamFolderOnce $Path $OnWait
+        if (-not [System.IO.Directory]::Exists($Path)) { return '' }
+        if ($try -eq 1) { Start-Sleep -Seconds $RetrySec }
+    }
+    if (-not $problem) { $problem = "$Path is still there" }
+    return $problem
+}
+
+# One pass of Remove-SteamFolder; returns what failed ('' when nothing did)
+function Remove-SteamFolderOnce([string]$Path, [scriptblock]$OnWait) {
+    $errors = New-Object System.Collections.ArrayList
+    $root = $null
+    try {
+        $root = [System.IO.DirectoryInfo]::new($Path)
+        if (($root.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { $root.Delete(); return '' }
+    } catch { return $_.Exception.Message }
+    $dirs = New-Object System.Collections.ArrayList
+    $stack = New-Object System.Collections.Stack
+    $stack.Push($root)
+    $n = 0
+    while ($stack.Count -gt 0) {
+        $d = $stack.Pop()
+        [void]$dirs.Add($d)
+        $entries = @()
+        try { $entries = @($d.EnumerateFileSystemInfos()) } catch { [void]$errors.Add("$($d.FullName): $($_.Exception.Message)"); continue }
+        foreach ($e in $entries) {
+            $n++
+            if ($OnWait -and $n % 500 -eq 0) { & $OnWait }
+            try {
+                if (($e.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+                    if ($e -is [System.IO.DirectoryInfo]) { $e.Delete() } else { $e.Attributes = 'Normal'; $e.Delete() }
+                } elseif ($e -is [System.IO.DirectoryInfo]) {
+                    $stack.Push($e)
+                } else {
+                    if (($e.Attributes -band [System.IO.FileAttributes]::ReadOnly) -ne 0) { $e.Attributes = 'Normal' }
+                    $e.Delete()
+                }
+            } catch { [void]$errors.Add("$($e.FullName): $($_.Exception.Message)") }
+        }
+    }
+    # deepest first; a folder that still holds what could not be deleted stays
+    for ($i = $dirs.Count - 1; $i -ge 0; $i--) {
+        try {
+            $dirs[$i].Refresh()
+            if (($dirs[$i].Attributes -band [System.IO.FileAttributes]::ReadOnly) -ne 0) { $dirs[$i].Attributes = 'Directory' }
+            $dirs[$i].Delete()
+        } catch { if ($errors.Count -eq 0) { [void]$errors.Add("$($dirs[$i].FullName): $($_.Exception.Message)") } }
+    }
+    if ($errors.Count -eq 0) { return '' }
+    return ('{0} entries not deleted, first: {1}' -f $errors.Count, $errors[0])
+}
+
+# The type SteamEngineProcess: the path of a process's executable (also of an elevated one, whose
+# Process.Path cannot be read without admin rights) and the final path of a folder. Added once per
+# PowerShell process, on first use; throws when it cannot be compiled.
+function Initialize-SteamProcessType {
+    if ('SteamEngineProcess' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class SteamEngineProcess {
+    [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr process, int flags, StringBuilder name, ref int size);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    // null when the process cannot be opened (protected, gone)
+    public static string ImagePath(int pid) {
+        IntPtr h = OpenProcess(0x1000, false, pid);   // PROCESS_QUERY_LIMITED_INFORMATION
+        if (h == IntPtr.Zero) { return null; }
+        try {
+            StringBuilder sb = new StringBuilder(32768);
+            int size = sb.Capacity;
+            if (!QueryFullProcessImageName(h, 0, sb, ref size)) { return null; }
+            return sb.ToString(0, size);
+        } finally { CloseHandle(h); }
+    }
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern IntPtr CreateFile(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern uint GetFinalPathNameByHandle(IntPtr file, StringBuilder path, uint size, uint flags);
+    // The path of a folder with junctions and symbolic links followed (as the kernel reports an
+    // image path); null when it cannot be opened
+    public static string FinalPath(string path) {
+        // No access rights needed; FILE_FLAG_BACKUP_SEMANTICS (0x02000000) opens a directory
+        IntPtr h = CreateFile(path, 0, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);   // share all, OPEN_EXISTING
+        if (h == new IntPtr(-1)) { return null; }
+        try {
+            StringBuilder sb = new StringBuilder(32768);
+            uint n = GetFinalPathNameByHandle(h, sb, (uint)sb.Capacity, 0);
+            if (n == 0 || n >= (uint)sb.Capacity) { return null; }
+            string s = sb.ToString(0, (int)n);
+            if (s.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) { return @"\\" + s.Substring(8); }
+            if (s.StartsWith(@"\\?\")) { return s.Substring(4); }
+            return s;
+        } finally { CloseHandle(h); }
+    }
+}
+'@
+}
+
+# The path of the executable of process $Id, or $null (gone, protected)
+function Get-SteamProcessImagePath([int]$Id) {
+    Initialize-SteamProcessType
+    return [SteamEngineProcess]::ImagePath($Id)
+}
+
+# The processes whose executable lies in one of $Folders (full paths, compared without case and with a
+# trailing backslash), each as Id, Name (with .exe), Path, SessionId and the Process object. A folder
+# behind a junction or symbolic link is matched by its target path as well (the kernel reports that).
+# Left out: this process, the system's (PID 4 and below) and those whose path cannot be read.
+function Get-SteamFolderProcesses([string[]]$Folders) {
+    Initialize-SteamProcessType
+    $prefixes = New-Object System.Collections.ArrayList
+    foreach ($f in @($Folders)) {
+        if (-not $f) { continue }
+        foreach ($p in @($f, [SteamEngineProcess]::FinalPath($f))) {
+            if (-not $p) { continue }
+            $p = $p.TrimEnd('\') + '\'
+            # never a drive root
+            if ($p.Length -gt 3 -and -not ($prefixes | Where-Object { $_ -ieq $p })) { [void]$prefixes.Add($p) }
+        }
+    }
+    if ($prefixes.Count -eq 0) { return @() }
+    $result = New-Object System.Collections.ArrayList
+    foreach ($proc in [System.Diagnostics.Process]::GetProcesses()) {
+        try {
+            if ($proc.Id -le 4 -or $proc.Id -eq $PID) { continue }
+            $path = [SteamEngineProcess]::ImagePath($proc.Id)
+            if (-not $path) { continue }
+            foreach ($p in $prefixes) {
+                if (-not $path.StartsWith($p, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+                [void]$result.Add([pscustomobject]@{ Id = $proc.Id; Name = $proc.ProcessName + '.exe'; Path = $path; SessionId = $proc.SessionId; Process = $proc })
+                break
+            }
+        } catch { }
+    }
+    return @($result.ToArray())
+}
+
+# The app IDs Steam runs right now (strings): RunningAppID and every app with Running = 1 under
+# HKCU\Software\Valve\Steam\Apps (several games at once)
+function Get-RunningSteamAppIds {
+    $ids = New-Object System.Collections.ArrayList
+    $id = Get-SteamRunningAppId
+    if ($id -ne 0) { [void]$ids.Add("$id") }
+    foreach ($key in @(Get-ChildItem 'HKCU:\Software\Valve\Steam\Apps' -ErrorAction SilentlyContinue)) {
+        if ($key.PSChildName -notmatch '^\d+$' -or $ids.Contains($key.PSChildName)) { continue }
+        if ("$($key.GetValue('Running'))" -eq '1') { [void]$ids.Add($key.PSChildName) }
+    }
+    return @($ids.ToArray())
+}
+
+# Why the game $AppId counts as running for a job that copies or deletes its install folder $GameDir,
+# or '': Steam runs it (Get-RunningSteamAppIds), or a program runs from that folder, also one Steam did
+# not start (e.g. a tool started with Windows): its files are in use all the same
+function Get-SteamGameRunningReason([string]$AppId, [string]$GameDir) {
+    if (@(Get-RunningSteamAppIds) -contains [string]$AppId) { return "Steam runs the game (appid=$AppId)" }
+    $p = @(Get-SteamFolderProcesses @($GameDir)) | Select-Object -First 1
+    if ($p) { return "$($p.Name) (PID $($p.Id)) runs from $GameDir" }
+    return ''
 }
 
 # --- Steam client --------------------------------------------------------------------------------
