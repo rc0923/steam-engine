@@ -205,7 +205,7 @@ Attributes:
 | `needed_gb` / `free_gb` | space needed and free for a game skipped for lack of space |
 | `ok`, `failed`, `skipped` | lists of app IDs; `skipped` only holds games the Steam client was already handling, games without space are in `no_space`, games held back by a running game in `game_running` |
 | `no_space` | list of `{appid, needed_gb, free_gb, drive}`; `needed_gb` includes the reserve (the missing part of the game plus max(5 GB, 10 % of its size)), `drive` is the letter in upper case (`"F:"`) |
-| `new` | app IDs installed for the first time |
+| `new` | app IDs installed for the first time (also a first install sent again before Steam finished it, e.g. after `game_running`) |
 | `game_running` | app IDs not started because a game was running |
 | `game_appid` | with `game_running`: the app ID of the game running when the end was sent (missing when none runs by then). Home Assistant then waits for that game to close before it sends the games again, also while the agent does not report it yet (it reads `RunningAppID` once a round); if the agent still reports no game 30 s later, the game was closed before that and they go out |
 

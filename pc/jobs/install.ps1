@@ -918,6 +918,10 @@ function Install-Game([string]$appId) {
         $gameLibrary = $where.Library
         $manifestPath = $where.Manifest
         if ($script:targets.ContainsKey($appId)) { Write-Log "appid=$appId is installed in $gameLibrary, the target drive $($script:targets[$appId]) is ignored." }
+        # A first install Steam has not finished yet (held for a game, cut off, sent again) still
+        # counts as new: Steam never had the game fully installed
+        $flagsBefore = Get-AppStateFlags $manifestPath
+        if ($null -ne $flagsBefore -and ($flagsBefore -band $SteamAppState.FullyInstalled) -eq 0) { $script:gameIsNew = $true }
     } elseif ($script:targets.ContainsKey($appId)) {
         # A first install to the drive chosen in HA: the library there by the rule of the drives list
         # (Get-SteamDriveLibrary), never another drive. A suitable drive without any library gets a
