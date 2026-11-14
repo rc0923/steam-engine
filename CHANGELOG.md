@@ -4,6 +4,8 @@
 
 ### Fixes (PC)
 
+- A download Steam goes on with (paused, held for a game, a job sent again) shows its progress from
+  what Steam had staged already, no longer from 0 %.
 - A game whose folder another installed app uses too (e.g. a game and its editor) is no longer
   uninstalled or moved: the new reason `shared_folder` (with texts in Home Assistant and the card).
   Before, the folder went as a whole and the other app was left without its files. A move checks

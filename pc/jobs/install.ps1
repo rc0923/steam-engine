@@ -677,7 +677,7 @@ function Invoke-ClientInstall($appId, $appName, $installDir, $manifestPath, [boo
     # $runCancel: the reason of the last 'update canceled' line, until its 'scheduler finished' line
     $activity = $false; $started = $false; $finished = $null; $lastCancel = ''; $runCancel = ''; $lastResult = ''
     $failSinceUtc = $null; $suspendLogged = $false; $heldForGame = $false
-    $phase = 'prepare'; $dlTotal = [int64]0; $stTotal = [int64]0; $maxPct = 0.0; $verifyPct = 0.0
+    $phase = 'prepare'; $dlTotal = [int64]0; $stTotal = [int64]0; $stDone = [int64]0; $maxPct = 0.0; $verifyPct = 0.0
     $ioPid = $null; $baseW = [int64]0; $baseR = [int64]0; $accW = [int64]0; $accR = [int64]0; $lastW = [int64]0; $lastR = [int64]0
     $written = [int64]0; $readBytes = [int64]0; $lastWritten = [int64]0; $lastRead = [int64]0
     $lastActivityUtc = [DateTime]::UtcNow; $noSteamSinceUtc = $null; $revalidated = 0
@@ -710,10 +710,16 @@ function Invoke-ClientInstall($appId, $appName, $installDir, $manifestPath, [boo
                 $started = $true
                 $dlTotal = [int64]$matches[2]
                 $stTotal = [int64]$matches[4]
-                # count the writes from here
+                # A download Steam goes on with (paused, held for a game, a job sent again) starts with
+                # what is staged already: the progress counts from there, the writes from here
+                $stDone = [math]::Min([int64]$matches[3], $stTotal)
                 $ioPid = $null
                 $accW = [int64]0; $accR = [int64]0; $lastWritten = [int64]0; $lastRead = [int64]0
-                Write-Log ("appid={0}: Steam started the download ({1:N2} GB to download, {2:N2} GB to write)." -f $appId, ($dlTotal / 1GB), ($stTotal / 1GB))
+                if ($stDone -gt 0) {
+                    Write-Log ("appid={0}: Steam goes on with the download ({1:N2} of {2:N2} GB written, {3:N2} GB to download)." -f $appId, ($stDone / 1GB), ($stTotal / 1GB), ($dlTotal / 1GB))
+                } else {
+                    Write-Log ("appid={0}: Steam started the download ({1:N2} GB to download, {2:N2} GB to write)." -f $appId, ($dlTotal / 1GB), ($stTotal / 1GB))
+                }
             } elseif ($line -match 'App update changed : (.+)$') {
                 $change = $matches[1]
                 # Steam works on the game (again)
@@ -845,7 +851,7 @@ function Invoke-ClientInstall($appId, $appName, $installDir, $manifestPath, [boo
         $attrs = [ordered]@{ appid = $appId; position = $position; count = $count }
         if ($started -and $stTotal -gt 0) {
             # round down: 100 % is only reported as 'installed'
-            $pct = [math]::Floor([math]::Min(0.999, $written / $stTotal) * 1000) / 10
+            $pct = [math]::Floor([math]::Min(0.999, ($stDone + $written) / $stTotal) * 1000) / 10
             if ($pct -gt $maxPct) { $maxPct = $pct }
             $attrs['downloaded_gb'] = [math]::Round(($dlTotal * $maxPct / 100) / 1GB, 2)
             $attrs['total_gb'] = [math]::Round($dlTotal / 1GB, 2)
