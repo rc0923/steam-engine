@@ -2,7 +2,45 @@
 
 ## Unreleased
 
+### Changes (setup)
+
+- `Uninstall.cmd` asks whether to turn Windows autologon off too while it signs in this account
+  (`Uninstall-SteamEngine.ps1 -AutologonOff` without asking). That comes first: if autologon stays
+  on, nothing is removed and the lock stays. From a folder `Set-Autologon.ps1` refuses (below) it
+  says how instead of asking. Kept, the uninstall warns in its dry run and its real run that the PC
+  then starts with its desktop open (the lock goes with Steam Engine) and the password stays stored.
+  Before, the lock went without a word.
+- `Set-Autologon.ps1` no longer starts itself with administrator rights from a folder other Windows
+  accounts can change (e.g. one directly under `C:\` or on another drive): it names the account and
+  says to extract the zip again under the user profile. `Install.cmd` and `Uninstall.cmd` start Windows PowerShell by its full path. The
+  README says to extract the zip under the user profile (e.g. `C:\Users\<you>\SteamEngine`) and to
+  keep that folder.
+- The setup sets up the lock before autologon comes on, `-Update -Autologon on` offers it too while
+  the task is missing, and the end of the setup warns about autologon without the lock. While
+  autologon stays with another Windows account the lock is not offered, as it would lock every
+  sign-in of this account by hand (`-LockAtLogon on` still sets it up).
+- The setup sees autologon set up for another Windows account (local name or Microsoft account): it
+  warns and asks whether to set it up for this account instead (default no), and its end says so.
+- `Set-Autologon.ps1 -Query` tells, for scripts, whether autologon signs in the account that runs
+  it and whether `-State` would refuse to run from this folder.
+- README: the commands use the paths of the extracted zip (`setup\...`; `pc\setup\...` in the
+  repository), and the uninstall without asking is a full command.
+
 ### Fixes (PC)
+
+- `Set-Autologon.ps1`: an administrator window closed with its X after it was done no longer reads
+  "Autologon was not changed"; the result then comes from the registry (if autologon already was as
+  asked, e.g. on again after a new Windows password, it says it cannot tell), and the state is
+  always shown at the end. The setup's closing hint reads the state again too.
+- `Uninstall-SteamEngine.ps1` keeps `%LOCALAPPDATA%\SteamEngine` with the MQTT login when not one
+  topic could be cleared (Home Assistant or its broker not reachable), so a second run can clean up
+  Home Assistant; it stops trying after three failures with none cleared, and names this PC's device
+  when only some were cleared.
+- `Install.cmd` and `Uninstall.cmd` see negative exit codes of PowerShell (e.g. the script not
+  found), and say to extract the whole zip first when `setup\` is not next to them. Before,
+  `Uninstall.cmd` still asked to remove.
+- A package folder with square brackets in its path (e.g. `SteamEngine [0.9.0]`) no longer stops the
+  setup with "Source missing".
 
 - A download Steam goes on with (paused, held for a game, a job sent again) shows its progress from
   what Steam had staged already, no longer from 0 %.

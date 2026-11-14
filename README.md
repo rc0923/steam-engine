@@ -84,15 +84,26 @@ settings page (see below).
 
 Download `SteamEngine-PC-<version>.zip` from the
 [releases](https://github.com/dust51490-spec/steam-engine/releases) (the same version as the
-integration), extract it anywhere and double-click **`Install.cmd`**. Windows may ask once whether
+integration), extract it into a folder under your user profile, e.g. `C:\Users\<you>\SteamEngine`,
+and double-click **`Install.cmd`** in the extracted folder. Not directly under `C:\` or on another
+drive (nor into a *Downloads* folder moved to another drive): other Windows accounts can change files
+there, and the autologon part, which runs as administrator, does not start from such a folder; then
+extract the zip again under your user profile. Keep the extracted folder: later changes (below) and `Uninstall.cmd` need it (or
+download the zip of the same version again). Windows may ask once whether
 to run a file from the internet; choose *Run*. With **Smart App Control** on (Windows 11), Windows
 blocks the downloaded scripts, which are not signed: before extracting, right-click the zip,
-*Properties*, tick *Unblock* at the bottom, *OK*, then extract it (again). Instead of the zip you can also use the `pc` folder of
-this repository; `Install.cmd` is the same as running in Windows PowerShell:
+*Properties*, tick *Unblock* at the bottom, *OK*, then extract it (again).
+
+The commands below are run in the extracted folder (a command prompt or Windows PowerShell opened
+there); `Install.cmd` is the same as:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File pc\setup\Install-SteamEngine.ps1
+powershell -ExecutionPolicy Bypass -File setup\Install-SteamEngine.ps1
 ```
+
+Instead of the zip you can also use the `pc` folder of a clone of this repository (cloned into a
+folder under your user profile too): it holds the same files, so from the repository's root the commands start with
+`pc\setup\` instead of `setup\`.
 
 Options of the setup (below) can be given to `Install.cmd` too, e.g. `Install.cmd -Update -MqttLogin`
 in a command prompt (without `-Update` it runs the whole setup again). The setup asks for the MQTT broker address and login and tries the login with the
@@ -106,13 +117,13 @@ PC), not from programs running as your own user. MQTT on port 1883 sends the log
 the network: use an MQTT user just for Steam Engine. To enter a new MQTT login later:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File pc\setup\Install-SteamEngine.ps1 -Update -MqttLogin
+powershell -ExecutionPolicy Bypass -File setup\Install-SteamEngine.ps1 -Update -MqttLogin
 ```
 
 To change the MQTT address later:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File pc\setup\Install-SteamEngine.ps1 -Update -MqttHost 192.168.1.10
+powershell -ExecutionPolicy Bypass -File setup\Install-SteamEngine.ps1 -Update -MqttHost 192.168.1.10
 ```
 
 The setup changes only that value in `%LOCALAPPDATA%\SteamEngine\settings.psd1` and keeps the old
@@ -163,7 +174,8 @@ integration reloads by itself to pick up the agent's entities. Until then *Setti
 that the PC side has not reported yet.
 
 For waking to be useful the PC has to start without anyone logging in: Windows autologon. The setup
-offers to set it up while it is off. It works like
+offers to set it up while it is off or set up for another Windows account (then it warns: Steam
+Engine of your account would not start after a wake-up). It works like
 [Sysinternals Autologon](https://learn.microsoft.com/sysinternals/downloads/autologon): the password
 is checked with a real logon first and then stored encrypted by Windows (as the LSA secret
 `DefaultPassword`), never in plain text. Windows asks for administrator rights for this part, and the
@@ -172,16 +184,20 @@ address and account password (not the PIN; a passwordless Microsoft account need
 and the setup offers to turn off "only allow Windows Hello sign-in", which would hide the password
 sign-in. Domain and work or school accounts are not supported. After changing the Windows password,
 run it again. To try it without changing anything, run
-`powershell -ExecutionPolicy Bypass -File pc\setup\Set-Autologon.ps1 -State on -DryRun`.
+`powershell -ExecutionPolicy Bypass -File setup\Set-Autologon.ps1 -State on -DryRun`.
 
-The setup also offers to lock the screen right after each logon at the PC itself while autologon is
-set up, so a woken PC does not stand open (Steam and the agent keep running; a remote desktop session
-is not locked; without autologon the lock does nothing, so it can be set up first). To turn either
-on or off later (`off` turns autologon off and deletes the stored password, or removes the lock):
+With autologon, the setup offers to lock the screen right after each logon at the PC itself while
+autologon is set up, so a woken PC does not stand open (Steam and the agent keep running; a remote
+desktop session is not locked; without autologon the lock does nothing). It sets the lock up before
+autologon comes on, `-Autologon on` offers it too while it is missing, and the end of the setup
+warns about autologon without the lock. While autologon signs in another Windows account, the lock
+is not offered: it would lock every sign-in of your account by hand (`-LockAtLogon on` still sets it
+up). To turn either on or off later (`off` turns autologon off and deletes the stored password, or removes the
+lock):
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File pc\setup\Install-SteamEngine.ps1 -Update -Autologon on
-powershell -ExecutionPolicy Bypass -File pc\setup\Install-SteamEngine.ps1 -Update -LockAtLogon on
+powershell -ExecutionPolicy Bypass -File setup\Install-SteamEngine.ps1 -Update -Autologon on
+powershell -ExecutionPolicy Bypass -File setup\Install-SteamEngine.ps1 -Update -LockAtLogon on
 ```
 
 Before it locks, the lock script looks for a note from Home Assistant that a game start woke the PC
@@ -215,11 +231,12 @@ new purchases by itself. A dashboard card shows one PC: add a card per PC and se
 Update the integration in the Marketplace (HACS before Home Assistant 2026.11; the manual way: replace
 the folder) and restart Home Assistant (then reload the browser page so the dashboard card is the
 new one too). Then update the PC side with the scripts
-of the same version: extract the new `SteamEngine-PC-<version>.zip` and double-click `Install.cmd`
-(it keeps your settings and MQTT login), or run:
+of the same version: extract the new `SteamEngine-PC-<version>.zip` (in your user profile, as
+above; keep this folder instead of the old one) and double-click `Install.cmd` (it keeps your
+settings and MQTT login), or run in that folder:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File pc\setup\Install-SteamEngine.ps1 -Update
+powershell -ExecutionPolicy Bypass -File setup\Install-SteamEngine.ps1 -Update
 ```
 
 It only replaces changed scripts (the old one stays as `.bak_<time>`, only the newest per script)
@@ -229,15 +246,35 @@ command again.
 
 ### Uninstalling
 
-Double-click `Uninstall.cmd`: it shows what it would remove and asks before it does. The same
-without asking is `pc\setup\Uninstall-SteamEngine.ps1 -Yes`. It removes the scheduled tasks, stops
+Double-click `Uninstall.cmd` in the extracted folder: it shows what it would remove and asks before
+it does. The same without asking, run in that folder (add `-AutologonOff` to turn autologon off
+too, see below):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File setup\Uninstall-SteamEngine.ps1 -Yes
+```
+
+It removes the scheduled tasks, stops
 the agent, removes the agent's entities (plugin entities too) in Home Assistant and deletes
-`%LOCALAPPDATA%\SteamEngine` (without `-Yes` it only shows what it would do). While a game is being
+`%LOCALAPPDATA%\SteamEngine` (without `-Yes` it only shows what it would do). If not one entity
+could be removed in Home Assistant (Home Assistant or its MQTT broker not reachable), that folder
+stays with the MQTT login: run it again once Home Assistant is reachable. While a game is being
 installed, uninstalled or moved, or a move is not finished (cut off, or the old folder of a moved
 game not fully deleted yet), it stops, says what to do (also for a drive that is gone for good) and
 asks you to run it again later. Games and the Steam client stay, and so do the files of your
 plugins; their entries in `agent\plugins.psd1` go with the folder, so keep a copy if you set Steam
 Engine up again.
+
+Windows autologon stays unless you turn it off: while it signs in your account, `Uninstall.cmd`
+warns and asks whether to turn it off too (Windows asks for administrator rights). That comes first:
+if autologon stays on (e.g. the Windows prompt declined), nothing is removed and the lock stays. From
+a folder other Windows accounts can change it cannot turn autologon off; it says so instead of
+asking (extract the zip again under your user profile and run `Uninstall.cmd` there). Kept, Windows
+signs in by itself at every start, and without the lock of Steam Engine the PC then stands open; the
+Windows password stays stored (encrypted by Windows).
+"Only allow Windows Hello sign-in", if the setup turned it off, stays off (*Settings → Accounts →
+Sign-in options*).
+
 Then remove the integration under *Settings → Devices & services*.
 
 ## Settings

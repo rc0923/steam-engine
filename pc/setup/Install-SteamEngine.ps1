@@ -35,11 +35,14 @@ What it does:
      on a new setup. Of the task definitions saved in agent\task_backup the newest three per task
      stay. With -Autologon on|off it turns Windows autologon on or off with Set-Autologon.ps1
      (password checked first and stored encrypted, asked for in a window with administrator rights);
-     a setup without -Update asks for it while autologon is off.
-     With -LockAtLogon on the task "Steam Engine Lock": it locks the screen right
-     after an autologon at the PC itself (Steam and the agent keep running), so a woken PC does not
-     stand open; -LockAtLogon off removes it. A setup without -Update asks for it if the task is
-     missing and -LockAtLogon is not given.
+     a setup without -Update asks for it while autologon does not sign in this account (off, or set
+     up for another account). With -LockAtLogon on the task "Steam Engine Lock": it locks the screen
+     right after an autologon at the PC itself (Steam and the agent keep running), so a woken PC does
+     not stand open; -LockAtLogon off removes it. A setup without -Update, and -Autologon on, ask for
+     it if the task is missing and -LockAtLogon is not given (without autologon it does nothing), not
+     while autologon stays with another account (it would lock every sign-in by hand). The lock is
+     set up before autologon comes on. The end says when autologon is off, signs in another account
+     or comes without the lock.
   5. Restarts the agent, checks that it runs and says what is left to do in Home Assistant.
 Plugins (e.g. a backup script) bring their own parts; their entries in agent\plugins.psd1 stay.
 For the PC to start without anyone logging in after a wake-up, it needs autologon (step 4).
@@ -68,7 +71,12 @@ $taskLock    = 'Steam Engine Lock'
 # Written into a new settings.psd1; -New keeps the port of the old one
 $mqttPortSetting = 1883
 
-function Step($text) { Write-Host ''; Write-Host "== $text" -ForegroundColor Cyan }
+# The same header twice in a row shows once (step 4: a question, then what is done)
+function Step($text) {
+    if ($text -eq $script:lastStep) { return }
+    $script:lastStep = $text
+    Write-Host ''; Write-Host "== $text" -ForegroundColor Cyan
+}
 function Info($text) { Write-Host "   $text" }
 function Warn($text) { Write-Host "   $text" -ForegroundColor Yellow }
 
@@ -263,7 +271,7 @@ $copies = @(
     @('jobs\move.ps1', $dirJobs),
     @('library\report.ps1', $dirLibrary))
 foreach ($c in $copies) {
-    if (-not (Test-Path (Join-Path $repoPc $c[0]))) { throw "Source missing: $(Join-Path $repoPc $c[0]). Start the script from the repository folder pc\setup." }
+    if (-not (Test-Path -LiteralPath (Join-Path $repoPc $c[0]))) { throw "Source missing: $(Join-Path $repoPc $c[0]). Start the script from the folder setup of the extracted package (pc\setup in the repository)." }
 }
 
 # --- 2. Copy scripts ------------------------------------------------------------------
@@ -453,37 +461,52 @@ if (-not $Update -and $loginOk) {
     }
 }
 
-# --- 4. Scheduled task -------------------------------------------------------------------
+# --- 4. Scheduled tasks and autologon -------------------------------------------------------
 if (-not $Update -or -not (Get-ScheduledTask -TaskName $taskAgent -ErrorAction SilentlyContinue)) {
     Step 'Scheduled task'
     Register-Task $taskAgent (Join-Path $dirAgent 'steam-agent.ps1') 'PT1M' 'PT0S'
 }
-# Autologon: a setup without -Update asks while it is off. Set-Autologon.ps1 asks for the password
-# in a window with administrator rights; this script keeps running without them.
-$winlogon = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' -ErrorAction SilentlyContinue
-$autologonAsked = $false
-if (-not $Update -and -not $Autologon -and $winlogon.AutoAdminLogon -ne '1') {
-    Step 'Autologon'
-    $autologonAsked = $true
-    Info 'When Home Assistant wakes this PC, Windows has to sign in by itself (autologon), or Steam cannot work.'
-    Info 'The password is checked first and stored encrypted by Windows, as Sysinternals Autologon does.'
-    if (Read-YesNo 'Set up autologon now?' $true) { $Autologon = 'on' } else { Info 'Not set up (later: Install.cmd -Update -Autologon on).' }
+# Autologon: a setup without -Update asks while it does not sign in this account (off, or set up for
+# another one); it is set up after the lock below. Set-Autologon.ps1 asks for the password in a window
+# with administrator rights; this script keeps running without them.
+$autologonScript = Join-Path $PSScriptRoot 'Set-Autologon.ps1'
+$autologonState = $null
+if (-not $Update -and -not $Autologon) {
+    $autologonState = & $autologonScript -Query
+    if (-not $autologonState.ThisAccount) {
+        Step 'Autologon'
+        Info 'When Home Assistant wakes this PC, Windows has to sign in by itself (autologon), or Steam cannot work.'
+        Info 'The password is checked first and stored encrypted by Windows, as Sysinternals Autologon does.'
+        if ($autologonState.ForeignWriter) {
+            # Set-Autologon.ps1 would refuse to run as administrator from here: no question, the way
+            Warn "It cannot be set up from this folder: other Windows accounts can change files here ($($autologonState.ForeignWriter))."
+            Info "Extract the zip again into a folder under $env:USERPROFILE and run there: Install.cmd -Update -Autologon on"
+        } elseif ($autologonState.On) {
+            Warn "Autologon signs in $($autologonState.User), not this account: after a wake-up Steam Engine does not start."
+            $answer = Read-YesNo "Set it up for this account instead (no longer for $($autologonState.User))?" $false
+        } else {
+            $answer = Read-YesNo 'Set up autologon now?' $true
+        }
+        if ($answer) { $Autologon = 'on' } elseif (-not $autologonState.ForeignWriter) { Info 'Not set up (later: Install.cmd -Update -Autologon on).' }
+    }
 }
-if ($Autologon) {
-    if (-not $autologonAsked) { Step 'Autologon' }
-    & (Join-Path $PSScriptRoot 'Set-Autologon.ps1') -State $Autologon
-}
-# A setup without -Update asks once (the task does nothing while autologon is off, so it can come first)
-$lockAsked = $false
-if (-not $Update -and -not $LockAtLogon -and -not (Get-ScheduledTask -TaskName $taskLock -ErrorAction SilentlyContinue)) {
+# The lock before autologon comes on, so that never happens without it being offered (it does nothing
+# while autologon is off): a setup without -Update asks once while the task is missing, and so does
+# -Autologon on. Not while autologon stays with another account: lock-at-logon.ps1 would then lock
+# every sign-in of this account by hand (-LockAtLogon on still sets it up).
+if (-not $LockAtLogon -and (-not $Update -or $Autologon -eq 'on') -and -not (Get-ScheduledTask -TaskName $taskLock -ErrorAction SilentlyContinue)) {
     Step 'Lock at logon'
-    $lockAsked = $true
-    Info 'When Home Assistant wakes this PC, Windows signs in by itself (autologon) and the PC stands open.'
-    Info 'Steam Engine can lock the screen right after such a logon; Steam and the agent keep running.'
-    if (Read-YesNo 'Lock the screen after an automatic logon?' $true) { $LockAtLogon = 'on' } else { Info 'Not set up (later: Install.cmd -Update -LockAtLogon on).' }
+    if ($autologonState.On -and -not $autologonState.ThisAccount -and -not $Autologon) {
+        Info "Not offered while autologon signs in $($autologonState.User), not this account: the lock would lock every sign-in"
+        Info 'of this account by hand. To set it up anyway: Install.cmd -Update -LockAtLogon on'
+    } else {
+        Info 'When Home Assistant wakes this PC, Windows signs in by itself (autologon) and the PC stands open.'
+        Info 'Steam Engine can lock the screen right after such a logon (Steam and the agent keep running); without autologon it does nothing.'
+        if (Read-YesNo 'Lock the screen after an automatic logon?' $true) { $LockAtLogon = 'on' } else { Info 'Not set up (later: Install.cmd -Update -LockAtLogon on).' }
+    }
 }
 if ($LockAtLogon -eq 'on') {
-    if (-not $lockAsked) { Step 'Lock at logon' }
+    Step 'Lock at logon'
     Register-Task $taskLock (Join-Path $dirAgent 'lock-at-logon.ps1') 'PT0S' 'PT1M'
     Info 'After an autologon at the PC the screen is locked at once; Steam and the agent keep running.'
 } elseif ($LockAtLogon -eq 'off' -and (Get-ScheduledTask -TaskName $taskLock -ErrorAction SilentlyContinue)) {
@@ -491,6 +514,10 @@ if ($LockAtLogon -eq 'on') {
     [void](Save-TaskDefinition $taskLock)
     Unregister-ScheduledTask -TaskName $taskLock -Confirm:$false
     Info "Task $taskLock removed."
+}
+if ($Autologon) {
+    Step 'Autologon'
+    & $autologonScript -State $Autologon
 }
 
 # --- 5. Restart the agent ------------------------------------------------------------------
@@ -540,10 +567,21 @@ if ($firstSetup) {
 } else {
     Info 'Home Assistant needs the Steam Engine integration of the same version as these scripts.'
 }
+# Read again: the window of Set-Autologon.ps1 may have been closed early, or by its X after it was done
 if (-not $Update -or $Autologon) {
-    $w = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' -ErrorAction SilentlyContinue
-    if ($w.AutoAdminLogon -ne '1') {
+    $autologonState = & $autologonScript -Query
+    if (-not $autologonState.On) {
         Warn 'Autologon is off. For Home Assistant to wake the PC and let Steam work without anyone logging in,'
         Warn 'set it up with: Install.cmd -Update -Autologon on'
+    } elseif (-not $autologonState.ThisAccount) {
+        Warn "Autologon signs in $($autologonState.User), not this account, so Steam Engine does not start after a wake-up."
+        Warn 'To set it up for this account: Install.cmd -Update -Autologon on'
+        # E.g. the lock set up for an autologon that then did not come on
+        if (Get-ScheduledTask -TaskName $taskLock -ErrorAction SilentlyContinue) {
+            Warn 'Until then the lock locks every sign-in of this account by hand (Install.cmd -Update -LockAtLogon off removes it).'
+        }
+    } elseif (-not (Get-ScheduledTask -TaskName $taskLock -ErrorAction SilentlyContinue)) {
+        Warn 'Autologon is on without the lock: a woken PC stands open. To lock the screen after it:'
+        Warn 'Install.cmd -Update -LockAtLogon on'
     }
 }
