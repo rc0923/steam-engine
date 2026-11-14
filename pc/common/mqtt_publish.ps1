@@ -1171,12 +1171,52 @@ function Stop-SteamClient([int]$TimeoutSec = 90) {
     return (Wait-SteamClientExit $TimeoutSec)
 }
 
+# --- Input caused by own Steam calls ------------------------------------------------------------
+# A steam:// command or a client start brings Steam's window up, and Windows counts that as input
+# (GetLastInputInfo jumps to that second although nobody is at the PC; seen with steam://validate on
+# a locked PC). The jobs note the time of such a call here, and the agent does not report an input
+# that comes up right after it (Get-Telemetry), so HA does not take an automatically woken PC for one
+# used by hand. Plain text, one UTC tick count per line, the last few calls.
+$SteamEngineOwnCallFile = Join-Path $env:LOCALAPPDATA 'SteamEngine\own_steam_calls.txt'
+# How long after an own call an input still counts as caused by it
+$SteamEngineOwnCallWindowSec = 30
+
+function Write-SteamEngineOwnCall {
+    try {
+        $now = [DateTime]::UtcNow
+        $keep = @(Get-SteamEngineOwnCalls | Where-Object { ($now - $_).TotalHours -lt 1 } | Select-Object -Last 9)
+        $lines = @($keep | ForEach-Object { $_.Ticks.ToString([System.Globalization.CultureInfo]::InvariantCulture) }) + $now.Ticks.ToString([System.Globalization.CultureInfo]::InvariantCulture)
+        [System.IO.File]::WriteAllText($SteamEngineOwnCallFile, ($lines -join "`r`n") + "`r`n")
+    } catch { }
+}
+
+# The UTC times of the noted calls (oldest first), empty when there are none
+function Get-SteamEngineOwnCalls {
+    $text = Read-SharedTextFile $SteamEngineOwnCallFile
+    if (-not $text) { return }
+    foreach ($line in ($text -split "`r?`n")) {
+        $t = [int64]0
+        if ([int64]::TryParse($line.Trim(), [ref]$t) -and $t -gt 0) { New-Object DateTime $t, ([DateTimeKind]::Utc) }
+    }
+}
+
+# $true when an input at $InputUtc came up right after an own Steam call (from 2 s before the call,
+# clocks are read in different processes, to $SteamEngineOwnCallWindowSec after it)
+function Test-SteamEngineOwnCallInput([datetime]$InputUtc) {
+    foreach ($call in @(Get-SteamEngineOwnCalls)) {
+        $d = ($InputUtc - $call).TotalSeconds
+        if ($d -ge -2 -and $d -le $SteamEngineOwnCallWindowSec) { return $true }
+    }
+    return $false
+}
+
 # Starts the client in the background (-silent). -WaitExitSec first waits that long for a client that
 # is still shutting down. $true when started, $false when a client still runs (nothing started).
 # Throws when steam.exe cannot be started.
 function Start-SteamClient([int]$WaitExitSec = 0) {
     if ($WaitExitSec -gt 0) { [void](Wait-SteamClientExit $WaitExitSec) }
     if (Test-SteamClientRunning) { return $false }
+    Write-SteamEngineOwnCall
     Start-Process -FilePath (Get-SteamClientExe) -ArgumentList '-silent'
     return $true
 }

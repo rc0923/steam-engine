@@ -210,6 +210,15 @@ function Get-Telemetry {
     $lastInput = [datetime]::UtcNow.AddMilliseconds(-[double]$idleMs)
     # Smooth out rounding noise: less than 3 s apart = the same input, otherwise a new state in HA
     if ($script:lastInput -and [math]::Abs(($lastInput - $script:lastInput).TotalSeconds) -lt 3) { $lastInput = $script:lastInput }
+    elseif ($script:lastInput -and $lastInput -gt $script:lastInput -and (Test-SteamEngineOwnCallInput $lastInput)) {
+        # Steam's window after a job's own steam:// call or client start, not a person (mqtt_publish.ps1):
+        # keep reporting the input before it. A later real input is newer and is reported again.
+        if (-not $script:ownCallInput -or [math]::Abs(($lastInput - $script:ownCallInput).TotalSeconds) -ge 3) {
+            Write-Log ("Input at {0} came with an own Steam call, not reported." -f (Format-SteamEngineUtc $lastInput))
+        }
+        $script:ownCallInput = $lastInput
+        $lastInput = $script:lastInput
+    }
     $script:lastInput = $lastInput
     # Rate at the adapter with the default route (Wi-Fi or Ethernet, whatever the PC uses). The route
     # is looked up again every 5 minutes and after an error (two CIM queries cost time every round).

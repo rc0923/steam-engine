@@ -670,6 +670,7 @@ function Invoke-ClientInstall($appId, $appName, $installDir, $manifestPath, [boo
         # The log is read from before the client start ($logOffset above): Steam may have begun the
         # update by itself right after starting. Only the start timeout counts from the validate.
         $triggerUtc = [DateTime]::UtcNow
+        Write-SteamEngineOwnCall
         Start-Process ("steam://validate/{0}" -f $appId)
         Write-Log "Update of appid=$appId started with steam://validate."
     }
@@ -805,6 +806,7 @@ function Invoke-ClientInstall($appId, $appName, $installDir, $manifestPath, [boo
                 $revalidated++
                 $finished = $null
                 Write-Log "appid=$appId still needs an update after the check (StateFlags=$flags), steam://validate again."
+                Write-SteamEngineOwnCall
                 Start-Process ("steam://validate/{0}" -f $appId)
                 continue
             }

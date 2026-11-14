@@ -28,6 +28,10 @@
 
 ### Fixes (PC)
 
+- A PC woken for a game update shuts down again afterwards: Steam's window after `steam://validate`
+  (or a client start by a job) counted as input for Windows, so the woken PC was taken for one used
+  by hand. The jobs note their own Steam calls (`own_steam_calls.txt`), and the agent does not
+  report an input that comes up within 30 s after one (its log says so).
 - `Set-Autologon.ps1`: an administrator window closed with its X after it was done no longer reads
   "Autologon was not changed"; the result then comes from the registry (if autologon already was as
   asked, e.g. on again after a new Windows password, it says it cannot tell), and the state is
