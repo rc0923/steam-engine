@@ -115,7 +115,7 @@
       },
       "settings": {
         "title": "Settings for {pc}",
-        "description": "Filled in with the settings of the first PC. You can change them later under Configure.",
+        "description": "Filled in with the settings of the first PC, except the fields of the PC itself (PC reachable, Turn on with, Start games without the lock): set them for this PC. You can change everything later under Configure.",
         "sections": {
           "pc": {
             "name": "PC",
@@ -585,7 +585,7 @@
   },
   "exceptions": {
     "not_loaded": {
-      "message": "Steam Engine is not loaded (set up, or starting again). Try again in a moment."
+      "message": "Steam Engine is not loaded for the PC (not set up, disabled, or starting again). Try again in a moment."
     },
     "no_game_picked": {
       "message": "Pick a game first."
@@ -611,23 +611,23 @@
   },
   "issues": {
     "agent_missing": {
-      "title": "The PC side of Steam Engine has not reported yet",
+      "title": "{pc}The PC side of Steam Engine has not reported yet",
       "description": "Home Assistant has not seen the Steam agent of the PC yet. Set up the PC side: unzip the SteamEngine-PC zip of the release (SteamEngine-PC-x.y.z.zip) on the gaming PC and double-click Install.cmd (see the README). Steam Engine reloads by itself within a minute after the agent's first start, and this message goes away."
     },
     "api_key_invalid": {
-      "title": "Steam rejects the Steam Web API key",
+      "title": "{pc}Steam rejects the Steam Web API key",
       "description": "The owned games cannot be checked (games that are not installed, new purchases). Enter the key again under Settings > Devices & services > Steam Engine > Configure > Steam (from steamcommunity.com/dev/apikey). This message goes away after the next successful check."
     },
     "profile_private": {
-      "title": "Steam shows no games for the Steam profile",
+      "title": "{pc}Steam shows no games for the Steam profile",
       "description": "The owned games cannot be checked. Set \"Game details\" to Public in the Steam privacy settings (steamcommunity.com/my/edit/settings), and check the Steam ID under Settings > Devices & services > Steam Engine > Configure > Steam. This message goes away after the next successful check (every hour)."
     },
     "steam_not_logged_on": {
-      "title": "The Steam client on the PC is not signed in",
+      "title": "{pc}The Steam client on the PC is not signed in",
       "description": "A Steam job failed because the Steam client did not sign in when it started. On the PC, sign in to Steam with \"Remember me\" and leave offline mode, then start the job again. This message goes away after the next successful job."
     },
     "agent_not_running": {
-      "title": "The Steam agent does not run on the PC",
+      "title": "{pc}The Steam agent does not run on the PC",
       "description": "The PC has been reachable for {minutes} minutes, but the Steam agent has not reported, so Steam jobs and automatic shutdown do not work. On the PC, check the scheduled task \"Steam Engine Agent\" or run Install.cmd -Update. This message goes away once the agent reports."
     }
   },

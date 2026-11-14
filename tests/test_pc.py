@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import pytest
 
+from homeassistant.config_entries import SOURCE_IGNORE
 from homeassistant.core import HomeAssistant
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_mock_service
 
@@ -196,6 +197,8 @@ async def test_pc_name_in_titles_only_with_several_pcs(hass: HomeAssistant) -> N
     """With one PC its name would only take room in the push; the tag and buttons stay its own."""
     pushes = async_mock_service(hass, "notify", "phone")
     kids = pc_names("Kinder-PC")
+    # A found PC that was ignored is none
+    MockConfigEntry(domain=const.DOMAIN, source=SOURCE_IGNORE, unique_id="office", data={}).add_to_hass(hass)
     MockConfigEntry(domain=const.DOMAIN, data={"pc_name": "Kinder-PC"}).add_to_hass(hass)
     send_push(hass, {const.CONF_NOTIFY_SERVICE: "phone"}, PUSH, kids)
     await hass.async_block_till_done()

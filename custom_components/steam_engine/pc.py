@@ -14,9 +14,10 @@ PCs on one Home Assistant) gets names of its own, the same as the PC side makes 
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import dataclass
 import re
+
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 
 # The agent's entities the integration reads: field -> (domain, key). Unique ID steam_pc_<key>, entity
 # ID <domain>.steam_pc_<key> (steam_pc_<id>_<key> for a named PC), as the PC side makes them.
@@ -201,21 +202,23 @@ def entry_pc_names(data: dict) -> PcNames:
     return pc_names(str(data.get(CONF_PC_NAME) or ""))
 
 
-def pick_entry[T](entries: list[T], pc: str | None, data_of: Callable[[T], dict]) -> tuple[T | None, str]:
+def pick_entry[E: ConfigEntry](entries: list[E], pc: str | None) -> tuple[E | None, str]:
     """The entry of the PC asked for by name; without a name the only one, else the one of the
-    unnamed PC. (None, "unknown_pc" / "pc_needed") when there is none; the entries in the order
-    Home Assistant loaded them."""
+    unnamed PC. entries: every PC set up, loaded or not (in the order they were set up), so the
+    pick never falls to another PC while one is not loaded (reloading, disabled, failed to set
+    up). (None, "not_loaded") when the PC picked is not loaded or none is set up, (None,
+    "unknown_pc" / "pc_needed") when there is none."""
+    if not entries:
+        return None, "not_loaded"
     if pc and pc.strip():
-        for entry in entries:
-            if matches(entry_pc_names(data_of(entry)), pc):
-                return entry, ""
-        return None, "unknown_pc"
-    if len(entries) == 1:
-        return entries[0], ""
-    for entry in entries:
-        if not entry_pc_names(data_of(entry)).named:
-            return entry, ""
-    return None, "pc_needed"
+        entry, problem = next((e for e in entries if matches(entry_pc_names(e.data), pc)), None), "unknown_pc"
+    elif len(entries) == 1:
+        entry, problem = entries[0], ""
+    else:
+        entry, problem = next((e for e in entries if not entry_pc_names(e.data).named), None), "pc_needed"
+    if entry is None:
+        return None, problem
+    return (entry, "") if entry.state is ConfigEntryState.LOADED else (None, "not_loaded")
 
 
 def matches(names: PcNames, pc: str) -> bool:

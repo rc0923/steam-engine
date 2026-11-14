@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 from unittest.mock import patch
 
-from homeassistant.config_entries import SOURCE_MQTT, SOURCE_USER
+from homeassistant.config_entries import SOURCE_IGNORE, SOURCE_MQTT, SOURCE_USER
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers.service_info.mqtt import MqttServiceInfo
@@ -22,7 +22,9 @@ from custom_components.steam_engine.const import (
     CONF_OVERFLOW_DRIVE,
     CONF_PUSH_KINDS,
     CONF_QUIET_AUTO_UPDATES,
+    CONF_REACHABLE_ENTITY,
     CONF_STEAM_ID,
+    CONF_WAKE_ENTITY,
     DEFAULT_OPTIONS,
     DOMAIN,
     SECTION_ACTIVE_HOURS,
@@ -47,6 +49,19 @@ def _form_input(api_key: str = "", steam_id: str = "", options: dict | None = No
     data[SECTION_STEAM][CONF_STEAM_ID] = steam_id
     data[SECTION_STEAM][CONF_OVERFLOW_DRIVE] = data[SECTION_STEAM][CONF_OVERFLOW_DRIVE] or "none"
     return data
+
+
+def _shown(result: dict[str, Any], section: str) -> dict[str, Any]:
+    """What a form shows in one section: the suggested values and the defaults."""
+    shown: dict[str, Any] = {}
+    for key, value in result["data_schema"].schema.items():
+        if key == section:
+            for field in value.schema.schema:
+                if field.description and "suggested_value" in field.description:
+                    shown[str(field)] = field.description["suggested_value"]
+                elif callable(field.default):
+                    shown[str(field)] = field.default()
+    return shown
 
 
 async def _start(hass: HomeAssistant) -> str:
@@ -277,6 +292,29 @@ async def test_second_pc_asks_its_name(hass: HomeAssistant, aioclient_mock: Aioh
     assert result["errors"] == {"base": "pc_exists"}
 
 
+async def test_further_pc_keeps_no_pc_fields_of_the_first(hass: HomeAssistant) -> None:
+    """A further PC's settings are the first PC's, but not its own fields: PC reachable and Turn on
+    with are the first PC's entities (the new PC would count as on while that one is), Start games
+    without the lock is decided for each PC, and the overflow drive is one of the first PC's drives."""
+    first_options = merged_options(
+        {
+            SECTION_PC: {
+                CONF_REACHABLE_ENTITY: "binary_sensor.pc_ping",
+                CONF_WAKE_ENTITY: "input_button.wake_pc",
+                CONF_LAUNCH_UNLOCKED: True,
+            },
+            SECTION_NOTIFY: {CONF_NOTIFY_SERVICE: "mobile_app_phone"},
+            SECTION_STEAM: {CONF_OVERFLOW_DRIVE: "e"},
+        }
+    )
+    MockConfigEntry(domain=DOMAIN, data={}, options=first_options).add_to_hass(hass)
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {"pc_name": "Kinder-PC"})
+    assert result["step_id"] == "settings"
+    assert _shown(result, SECTION_PC) == {CONF_LAUNCH_UNLOCKED: False}
+    assert _shown(result, SECTION_NOTIFY)[CONF_NOTIFY_SERVICE] == "mobile_app_phone"
+    assert _shown(result, SECTION_STEAM)[CONF_OVERFLOW_DRIVE] == "none"
+
 
 def _info(topic: str, payload: str) -> MqttServiceInfo:
     return MqttServiceInfo(topic=topic, payload=payload, qos=0, retain=True, subscribed_topic=topic, timestamp=0)
@@ -348,3 +386,39 @@ async def test_found_first_pc(hass: HomeAssistant) -> None:
     assert result["title"] == "Steam Engine"
     assert result["data"] == {}
     assert result["result"].unique_id == "steampc"
+
+
+async def test_ignored_pc_is_no_pc(hass: HomeAssistant) -> None:
+    """A found PC the user ignored is an entry without data, so it would look like the PC without a
+    name; it is no PC. The PC without a name is still found and set up as the first PC, a further
+    PC's settings are filled in with its (not the ignored entry's), and the ignored PC stays ignored."""
+    hass.services.async_register("notify", "mobile_app_phone", lambda call: None)
+    MockConfigEntry(domain=DOMAIN, source=SOURCE_IGNORE, unique_id="kinderpc", data={}).add_to_hass(hass)
+
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_MQTT}, data=_info("steam/agent/info", '{"computer": "PC", "pc_id": "", "pc_name": ""}')
+    )
+    assert result["step_id"] == "found"
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+    assert result["step_id"] == "user"
+    first_options = merged_options({SECTION_NOTIFY: {CONF_NOTIFY_SERVICE: "mobile_app_phone"}})
+    with patch("custom_components.steam_engine.async_setup_entry", return_value=True):
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], _form_input(options=first_options))
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["result"].unique_id == "steampc"
+
+    payload = '{"computer": "OFFICE", "pc_id": "buero", "pc_name": "Büro"}'
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_MQTT}, data=_info("steam/pc/buero/agent/info", payload)
+    )
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+    assert result["step_id"] == "settings"
+    assert _shown(result, SECTION_NOTIFY)[CONF_NOTIFY_SERVICE] == "mobile_app_phone"
+    hass.config_entries.flow.async_abort(result["flow_id"])
+
+    payload = '{"computer": "KIDS-1", "pc_id": "kinderpc", "pc_name": "Kinder-PC"}'
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_MQTT}, data=_info("steam/pc/kinderpc/agent/info", payload)
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "already_configured"

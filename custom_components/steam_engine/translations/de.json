@@ -115,7 +115,7 @@
       },
       "settings": {
         "title": "Einstellungen für {pc}",
-        "description": "Vorbelegt mit den Einstellungen des ersten PCs. Du kannst sie später unter Konfigurieren ändern.",
+        "description": "Vorbelegt mit den Einstellungen des ersten PCs, außer den Feldern des PCs selbst (PC erreichbar, Einschalten mit, Spiele ohne Sperre starten): Stelle sie für diesen PC ein. Du kannst alles später unter Konfigurieren ändern.",
         "sections": {
           "pc": {
             "name": "PC",
@@ -585,7 +585,7 @@
   },
   "exceptions": {
     "not_loaded": {
-      "message": "Steam Engine ist nicht geladen (nicht eingerichtet oder startet gerade neu). Gleich noch einmal versuchen."
+      "message": "Steam Engine ist für den PC nicht geladen (nicht eingerichtet, deaktiviert oder startet gerade neu). Gleich noch einmal versuchen."
     },
     "no_game_picked": {
       "message": "Erst ein Spiel auswählen."
@@ -611,23 +611,23 @@
   },
   "issues": {
     "agent_missing": {
-      "title": "Die PC-Seite der Steam Engine hat sich noch nicht gemeldet",
+      "title": "{pc}Die PC-Seite der Steam Engine hat sich noch nicht gemeldet",
       "description": "Home Assistant hat den Steam-Agenten des PCs noch nicht gesehen. Richte die PC-Seite ein: die SteamEngine-PC-ZIP des Release (SteamEngine-PC-x.y.z.zip) auf dem Spiele-PC entpacken und Install.cmd doppelklicken (siehe README). Die Steam Engine lädt sich nach dem ersten Start des Agenten innerhalb einer Minute selbst neu, dann verschwindet dieser Hinweis."
     },
     "api_key_invalid": {
-      "title": "Steam lehnt den Steam-Web-API-Schlüssel ab",
+      "title": "{pc}Steam lehnt den Steam-Web-API-Schlüssel ab",
       "description": "Die gekauften Spiele können nicht abgefragt werden (nicht installierte Spiele, Neukäufe). Trage den Schlüssel unter Einstellungen > Geräte & Dienste > Steam Engine > Konfigurieren > Steam neu ein (von steamcommunity.com/dev/apikey). Der Hinweis verschwindet nach der nächsten erfolgreichen Prüfung."
     },
     "profile_private": {
-      "title": "Steam zeigt für das Steam-Profil keine Spiele",
+      "title": "{pc}Steam zeigt für das Steam-Profil keine Spiele",
       "description": "Die gekauften Spiele können nicht abgefragt werden. Stelle in den Steam-Privatsphäre-Einstellungen (steamcommunity.com/my/edit/settings) „Spieldetails“ auf Öffentlich und prüfe die Steam-ID unter Einstellungen > Geräte & Dienste > Steam Engine > Konfigurieren > Steam. Der Hinweis verschwindet nach der nächsten erfolgreichen Prüfung (stündlich)."
     },
     "steam_not_logged_on": {
-      "title": "Der Steam-Client auf dem PC ist nicht angemeldet",
+      "title": "{pc}Der Steam-Client auf dem PC ist nicht angemeldet",
       "description": "Ein Steam-Auftrag ist gescheitert, weil sich der Steam-Client beim Start nicht angemeldet hat. Melde dich auf dem PC in Steam mit „Angemeldet bleiben“ an, verlasse den Offlinemodus und starte den Auftrag erneut. Der Hinweis verschwindet nach dem nächsten erfolgreichen Auftrag."
     },
     "agent_not_running": {
-      "title": "Der Steam-Agent läuft nicht auf dem PC",
+      "title": "{pc}Der Steam-Agent läuft nicht auf dem PC",
       "description": "Der PC ist seit {minutes} Minuten erreichbar, aber der Steam-Agent meldet sich nicht. Steam-Aufträge und das automatische Ausschalten funktionieren deshalb nicht. Prüfe auf dem PC die geplante Aufgabe „Steam Engine Agent“ oder führe Install.cmd -Update aus. Der Hinweis verschwindet, sobald sich der Agent meldet."
     }
   },

@@ -23,7 +23,8 @@ from homeassistant.util import dt as dt_util
 from . import protocol
 from .const import CONF_REACHABLE_ENTITY, DOMAIN, SECTION_PC
 from .parts import Part
-from .pc import UNNAMED, PcNames
+from .pc import UNNAMED, UNNAMED_PC, PcNames
+from .push import several_pcs
 
 if TYPE_CHECKING:
     from .agent_entities import AgentEntities
@@ -47,8 +48,10 @@ def set_issue(
     placeholders: dict[str, str] | None = None,
     names: PcNames = UNNAMED,
 ) -> None:
-    """Show or remove a hint (issue_id: one of ISSUES, its translation key), one per PC."""
+    """Show or remove a hint (issue_id: one of ISSUES, its translation key), one per PC. While
+    there is more than one PC its title starts with the PC's name ({pc}), as push titles do."""
     if active:
+        pc = f"{names.pc_name or UNNAMED_PC}: " if several_pcs(hass) else ""
         ir.async_create_issue(
             hass,
             DOMAIN,
@@ -58,7 +61,7 @@ def set_issue(
             is_persistent=issue_id == ISSUE_STEAM_LOGON,
             severity=ir.IssueSeverity.WARNING,
             translation_key=issue_id,
-            translation_placeholders=placeholders,
+            translation_placeholders={**(placeholders or {}), "pc": pc},
         )
     else:
         ir.async_delete_issue(hass, DOMAIN, names.issue_id(issue_id))

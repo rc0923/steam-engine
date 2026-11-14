@@ -71,6 +71,12 @@ def for_pc(data: dict[str, Any], names: PcNames, show_name: bool = True) -> dict
     return data
 
 
+def several_pcs(hass: HomeAssistant) -> bool:
+    """Whether Steam Engine is set up for more than one PC: only then is a PC's name shown (push
+    titles, hints under Repairs); with one PC it would just take room. An ignored found PC is none."""
+    return len(hass.config_entries.async_entries(DOMAIN, include_ignore=False)) > 1
+
+
 def wanted(notify: dict[str, Any], kind: str | None) -> bool:
     """A push of this kind goes out (a service is chosen and, for a kind, it is chosen too)."""
     if not notify.get(CONF_NOTIFY_SERVICE):
@@ -89,8 +95,7 @@ def send_push(
         _LOGGER.debug("Push of kind %s not chosen, not sent: %s", kind, data.get("title"))
         return
     service = str(notify[CONF_NOTIFY_SERVICE])
-    # The PC's name only while there is more than one: with one PC it would just take room
-    data = for_pc(data, names, len(hass.config_entries.async_entries(DOMAIN)) > 1)
+    data = for_pc(data, names, several_pcs(hass))
     if not hass.services.has_service("notify", service):
         _LOGGER.warning("Notify service notify.%s not found, message dropped: %s", service, data.get("title"))
         return

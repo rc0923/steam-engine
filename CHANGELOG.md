@@ -69,6 +69,8 @@
 - The end state of a move that could not be sent (broker or network down at its end) is kept in
   `jobs\move_final.json` and sent later (`late`) by the next move or `report.ps1`; before, it was
   lost. Home Assistant never takes such an end for the answer to a new move of the same game.
+- `Uninstall-SteamEngine.ps1` names this PC's device (its PC name, "Steam PC" without one) when Home
+  Assistant has to be cleaned up by hand, no longer always "Steam PC", the first PC's device.
 
 ### Fixes (integration)
 
@@ -105,6 +107,21 @@
   time; if the agent still reports no game 30 s later, it was closed meanwhile and they go out.
 - The end of a move whose progress push is out is told after a restart of HA too, so its progress
   push no longer stays.
+- A changed Steam ID no longer makes the games of the new account new purchases (a push with all of
+  them and, with *Install new purchases* on, their install): the owned games are kept over a
+  restart or reload only for the account they were checked for, so the first check of another
+  account stays quiet like a first check. Without key and Steam ID the list is empty, no longer the
+  last one known.
+- A further PC no longer takes over the first PC's own fields when it is set up: *PC reachable* and
+  *Turn on with* start empty, *Start games without the lock* off. Before, the new PC counted as on
+  whenever the first one was (no wake, jobs ending with `agent_offline`, a wrong hint under Repairs).
+- An action or a card without `pc` while the PC without a name is not loaded (reloading, disabled,
+  failed to set up) fails with `not_loaded` instead of going to the other PC.
+- A found PC that was ignored no longer counts as a PC: the PC without a name is still found, a
+  further PC's settings are filled in with the first PC's, and push titles, the card editor and the
+  removal of the last PC no longer count it.
+- Hints under Repairs name the PC at the start of their title while there is more than one PC, as
+  push titles do (the PC without a name as "Steam PC").
 
 ### Fixes (dashboard card)
 

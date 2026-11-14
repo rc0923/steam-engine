@@ -79,7 +79,7 @@ class SteamOwned(Part):
         self._lock = asyncio.Lock()
         self._again = False
         self._empty_answers = 0  # empty answers of Steam in a row (profile_private hint)
-        # Public state for the sensor
+        # Public state for the sensor, always of the account steam_id (see restore)
         self.missing: list[dict[str, str]] = []  # owned, not installed: [{appid, name}] by name
         self.owned: list[str] = []
         self.new: list[str] = []
@@ -100,8 +100,14 @@ class SteamOwned(Part):
         start_task(self.hass, self._entry, self.async_check(), "owned check at start")
 
     @callback
-    def restore(self, missing: list[dict[str, str]] | None, owned: list[str] | None) -> None:
-        """Take over the last known result after a restart (from the sensor's restore state)."""
+    def restore(self, missing: list[dict[str, str]] | None, owned: list[str] | None, steam_id: str | None) -> None:
+        """Take over the last known result after a restart or reload (from the sensor's restore
+        state), only when it was checked for the Steam account set now (steam_id). The lists of
+        another account would make its games look like new purchases, and without key and Steam ID
+        nothing would check them again: they are dropped, so the first check stays quiet as on a
+        first start."""
+        if not self.api_key or not self.steam_id or steam_id != self.steam_id:
+            return
         if missing is not None and not self.missing:
             self.missing = missing
         if owned is not None and not self.owned:

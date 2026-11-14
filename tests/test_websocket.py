@@ -7,6 +7,7 @@ from __future__ import annotations
 from datetime import timedelta
 from unittest.mock import AsyncMock
 
+from homeassistant.config_entries import SOURCE_IGNORE
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
@@ -91,8 +92,10 @@ async def test_entities_by_unique_id(hass: HomeAssistant, hass_ws_client: WebSoc
 
 
 async def test_one_card_per_pc(hass: HomeAssistant, hass_ws_client: WebSocketGenerator) -> None:
-    """steam_engine/pcs names the PCs; entities answers the PC asked for (pc), without one the PC
-    without a name, an unknown PC is refused."""
+    """steam_engine/pcs names the PCs (a found PC that was ignored is none); entities answers the PC
+    asked for (pc), without one the PC without a name, an unknown PC is refused, and so is a PC that
+    is not loaded: never with another PC's entities."""
+    MockConfigEntry(domain=DOMAIN, source=SOURCE_IGNORE, unique_id="office", data={}).add_to_hass(hass)
     first = MockConfigEntry(domain=DOMAIN, data={}, options=merged_options({}))
     first.add_to_hass(hass)
     assert await hass.config_entries.async_setup(first.entry_id)
@@ -122,8 +125,19 @@ async def test_one_card_per_pc(hass: HomeAssistant, hass_ws_client: WebSocketGen
     assert not msg["success"]
     assert msg["error"]["code"] == "unknown_pc"
 
-    for entry in (kids, first):
-        assert await hass.config_entries.async_unload(entry.entry_id)
+    # The PC without a name not loaded (a reload, disabled): a card without pc is refused, not
+    # answered with the Kinder-PC
+    assert await hass.config_entries.async_unload(first.entry_id)
+    await hass.async_block_till_done()
+    await client.send_json_auto_id({"type": "steam_engine/entities"})
+    msg = await client.receive_json()
+    assert not msg["success"]
+    assert msg["error"]["code"] == "not_loaded"
+    await client.send_json_auto_id({"type": "steam_engine/entities", "pc": "Kinder-PC"})
+    msg = await client.receive_json()
+    assert msg["success"]
+
+    assert await hass.config_entries.async_unload(kids.entry_id)
     await hass.async_block_till_done()
 
 

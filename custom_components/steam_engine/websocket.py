@@ -52,17 +52,20 @@ from .steam_images import images_signal
 # Agent entities the card reads besides those of AgentEntities (the logic does not need them): the
 # keys of CARD_AGENT_ENTITIES (pc.py)
 PC_FIELD = {vol.Optional("pc"): str}
+# The error messages of _entry, by code (pick_entry)
+ENTRY_ERRORS = {
+    "not_loaded": "Steam Engine is not loaded for this PC",
+    "pc_needed": "Say which PC (pc)",
+    "unknown_pc": "Unknown PC",
+}
 
 
 def _entry(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> Any:
-    """The entry of the PC in the message ("pc", as in the actions), or None after an error message."""
-    entries = hass.config_entries.async_loaded_entries(DOMAIN)
-    if not entries:
-        connection.send_error(msg["id"], "not_loaded", "Steam Engine is not set up")
-        return None
-    entry, problem = pick_entry(entries, msg.get("pc"), lambda e: e.data)
+    """The loaded entry of the PC in the message ("pc", as in the actions), or None after an error
+    message; while that PC's entry is not loaded never another PC's."""
+    entry, problem = pick_entry(hass.config_entries.async_entries(DOMAIN, include_ignore=False), msg.get("pc"))
     if entry is None:
-        connection.send_error(msg["id"], problem, "Say which PC (pc)" if problem == "pc_needed" else "Unknown PC")
+        connection.send_error(msg["id"], problem, ENTRY_ERRORS[problem])
     return entry
 
 
@@ -78,7 +81,7 @@ def async_register_websocket(hass: HomeAssistant) -> None:
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/pcs"})
 @callback
 def ws_pcs(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
-    entries = hass.config_entries.async_entries(DOMAIN)
+    entries = hass.config_entries.async_entries(DOMAIN, include_ignore=False)  # an ignored found PC is none
     connection.send_result(msg["id"], {"pcs": [{"pc": entry_pc_names(e.data).pc_name} for e in entries]})
 
 

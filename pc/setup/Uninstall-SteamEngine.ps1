@@ -39,6 +39,12 @@ function Warn($text) { Write-Host "   $text" -ForegroundColor Yellow }
 function Invoke-Step($text, [scriptblock]$action) {
     if ($Yes) { Info $text; & $action } else { Info "(would) $text" }
 }
+# This PC's device in Home Assistant, for a clean-up by hand: named as the PC ("Steam PC" without a
+# name; $SteamEngineNames of mqtt_publish.ps1), unknown while that is not loaded
+function Get-DeviceText {
+    if ($SteamEngineNames) { return "device ""$($SteamEngineNames.DeviceName)""" }
+    return 'the device of this PC: "Steam PC", or its PcName in settings.psd1'
+}
 
 if (-not $Yes) { Write-Host 'Dry run, nothing is changed. Use -Yes to really remove.' -ForegroundColor Yellow }
 
@@ -141,11 +147,11 @@ try {
     if ($announced) { $topics += @($announced -split "`r?`n" | Where-Object { $_ -match '^homeassistant/' }) }
     $topics = @(@($topics) + @(Get-SteamEngineRetainedTopics) | Select-Object -Unique)
 } catch {
-    Warn "Home Assistant has to be cleaned up by hand (device ""Steam PC""): $($_.Exception.Message)"
+    Warn "Home Assistant has to be cleaned up by hand ($(Get-DeviceText)): $($_.Exception.Message)"
     $topics = @()
 }
 if ($topics.Count -gt 0 -and $cred.Problem) {
-    Warn "MQTT login not usable ($($cred.Problem)), Home Assistant has to be cleaned up by hand (device ""Steam PC"")."
+    Warn "MQTT login not usable ($($cred.Problem)), Home Assistant has to be cleaned up by hand ($(Get-DeviceText))."
     $topics = @()
 }
 foreach ($t in $topics) {

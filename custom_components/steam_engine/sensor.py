@@ -11,7 +11,7 @@ from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import Event, EventStateChangedData, HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.event import async_track_state_change_event
-from homeassistant.helpers.restore_state import RestoreEntity
+from homeassistant.helpers.restore_state import RestoredExtraData, RestoreEntity
 from homeassistant.util import dt as dt_util
 
 from .agent_entities import AgentEntities, library_games
@@ -162,11 +162,18 @@ class SteamNotInstalledSensor(_SourceSensor[SteamOwned], RestoreEntity):
         if last is not None:
             games = last.attributes.get("games")
             owned = last.attributes.get("owned")
+            extra = await self.async_get_last_extra_data()
             self._source.restore(
                 list(games) if isinstance(games, list) else None,
                 [str(i) for i in owned] if isinstance(owned, list) else None,
+                extra.as_dict().get("steam_id") if extra is not None else None,
             )
         await super().async_added_to_hass()
+
+    @property
+    def extra_restore_state_data(self) -> RestoredExtraData:
+        """The Steam account the lists were checked for (kept for the restore, not shown)."""
+        return RestoredExtraData({"steam_id": self._source.steam_id})
 
     @property
     def native_value(self) -> int:

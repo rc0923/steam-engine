@@ -198,13 +198,14 @@ PC up as above; it needs no name. For every further PC:
 1. On that PC, run `Install.cmd` and give it a name when the setup asks (e.g. `Kids PC`). The setup
    checks that no other computer uses that name.
 2. In Home Assistant, the PC shows as found under *Settings → Devices & services* once its agent
-   runs: *Add*, then its settings follow, filled in with those of the first PC. Set *Turn on with*
-   to what wakes this PC. (Or add the integration again by hand: it asks for the PC's name, the same
-   as on the PC.)
+   runs: *Add*, then its settings follow, filled in with those of the first PC except the PC's own
+   fields: set *PC reachable* and *Turn on with* for this PC, and *Start games without the lock* if
+   wanted. (Or add the integration again by hand: it asks for the PC's name, the same as on the PC.)
 
 Each PC gets a device "Steam Engine <name>" with entities of its own (`switch.steam_engine_<id>_pc`,
 ...; the ID is the name in lower case, letters and digits only). The actions take an optional field
-`pc`; without it they go to the PC without a name. The PC's name shows in push titles only while there
+`pc`; without it they go to the PC without a name (while its entry is not loaded they fail, they
+never go to another PC). The PC's name shows in push titles and hints under Repairs only while there
 is more than one PC. When several PCs share one Steam account, a new purchase is reported once, with
 a button per PC to install it there; only the PC without a name (else the first one set up) installs
 new purchases by itself. A dashboard card shows one PC: add a card per PC and set its `pc` option.
@@ -363,7 +364,8 @@ days daylight saving time changes. `sensor.steam_engine_updates` shows the setti
 The Steam ID field takes the SteamID64, the address of your Steam profile or its custom name; it is
 saved as SteamID64. When you change the key or the Steam ID, Steam Engine checks both with Steam
 before it saves them and says what is wrong (key rejected, profile not found, game details not
-public). If Steam cannot be reached, a SteamID64 is saved unchecked.
+public). If Steam cannot be reached, a SteamID64 is saved unchecked. With another Steam ID the list
+of owned games starts anew: its first check reports no new purchases.
 
 **Start games without the lock** (section PC, off by default) is a security trade-off. With the lock
 at logon set up on the PC (see [The PC](#2-the-pc)), a game started from Home Assistant on a

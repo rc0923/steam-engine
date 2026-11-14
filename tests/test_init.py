@@ -17,16 +17,20 @@ from homeassistant.helpers import device_registry as dr, entity_registry as er, 
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
+    async_capture_events,
     async_fire_time_changed,
     async_mock_service,
     mock_restore_cache,
+    mock_restore_cache_with_extra_data,
 )
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
 
 from custom_components.steam_engine import INSTALL_SCHEMA, const
 from custom_components.steam_engine.steam_api import OWNED_URL
+from custom_components.steam_engine.steam_events import EVENT_PURCHASED
 from custom_components.steam_engine.const import (
     DOMAIN,
+    ENTITY_AUTO_INSTALL_PURCHASES,
     ENTITY_AUTO_UPDATE_PICKED,
     ENTITY_CURRENT_GAME,
     ENTITY_GAME_TO_INSTALL,
@@ -34,6 +38,7 @@ from custom_components.steam_engine.const import (
     ENTITY_INSTALL_GAME,
     ENTITY_LAUNCH_GAME,
     ENTITY_UNINSTALL_GAME,
+    NOT_INSTALLED_SENSOR_ENTITY_ID,
     merged_options,
 )
 
@@ -357,6 +362,155 @@ async def test_one_steam_account_on_two_pcs(hass: HomeAssistant, aioclient_mock:
 
     for item in (kids, first):
         assert await hass.config_entries.async_unload(item.entry_id)
+    await hass.async_block_till_done()
+
+
+async def test_action_without_pc_never_goes_to_another_pc(hass: HomeAssistant, entry: MockConfigEntry) -> None:
+    """While the PC without a name is not loaded (a reload, disabled, failed to set up), an action
+    without "pc" says so; it does not go to the other PC, the only one loaded then."""
+    kids = MockConfigEntry(domain=DOMAIN, data={"pc_name": "Kinder-PC"}, options=merged_options({}), unique_id="kinderpc")
+    kids.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(kids.entry_id)
+    await hass.async_block_till_done()
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+    with pytest.raises(ServiceValidationError) as err:
+        await hass.services.async_call(DOMAIN, "set_auto_update", {"appid": "10", "enabled": True}, blocking=True)
+    assert err.value.translation_key == "not_loaded"
+    assert kids.runtime_data.jobs.auto_update == []
+    # Asked for by its name, the other PC still answers
+    await hass.services.async_call(
+        DOMAIN, "set_auto_update", {"appid": "20", "enabled": True, "pc": "Kinder-PC"}, blocking=True
+    )
+    assert kids.runtime_data.jobs.auto_update == ["20"]
+
+    # Loaded again: the action without "pc" goes to it
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    await hass.services.async_call(DOMAIN, "set_auto_update", {"appid": "10", "enabled": True}, blocking=True)
+    assert entry.runtime_data.jobs.auto_update == ["10"]
+    assert kids.runtime_data.jobs.auto_update == ["20"]
+    assert await hass.config_entries.async_unload(kids.entry_id)
+    await hass.async_block_till_done()
+
+
+async def test_hints_name_the_pc_only_with_several_pcs(hass: HomeAssistant, entry: MockConfigEntry) -> None:
+    """A hint under Repairs is one per PC; while there is more than one PC its title starts with the
+    PC's name ({pc}), as push titles do, the PC without a name as "Steam PC"."""
+    issues = ir.async_get(hass)
+    assert issues.async_get_issue(DOMAIN, "agent_missing").translation_placeholders == {"pc": ""}
+    kids = MockConfigEntry(domain=DOMAIN, data={"pc_name": "Kinder-PC"}, options=merged_options({}), unique_id="kinderpc")
+    kids.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(kids.entry_id)
+    await hass.async_block_till_done()
+    assert issues.async_get_issue(DOMAIN, "agent_missing_kinderpc").translation_placeholders == {"pc": "Kinder-PC: "}
+    # The first PC's hint names it once it is set again (here by a reload)
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert issues.async_get_issue(DOMAIN, "agent_missing").translation_placeholders == {"pc": "Steam PC: "}
+    assert await hass.config_entries.async_unload(kids.entry_id)
+    await hass.async_block_till_done()
+
+
+STEAM_ID = "76561198000000001"
+OTHER_STEAM_ID = "76561198000000002"
+
+
+def _owned(*appids: str) -> dict:
+    """The Steam Web API's answer with these owned games."""
+    return {"response": {"game_count": len(appids), "games": [{"appid": int(a), "name": f"Game {a}"} for a in appids]}}
+
+
+def _account(steam_id: str) -> dict[str, dict]:
+    return merged_options(
+        {
+            const.SECTION_NOTIFY: {const.CONF_NOTIFY_SERVICE: "phone"},
+            const.SECTION_STEAM: {const.CONF_API_KEY: "KEY", const.CONF_STEAM_ID: steam_id},
+        }
+    )
+
+
+def _purchase_pushes(pushes: list) -> list:
+    return [c for c in pushes if c.data.get("data", {}).get("tag", "").startswith("steam_engine_new_purchase")]
+
+
+async def test_another_steam_account_brings_no_purchases(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """A Steam ID changed on the settings page (the integration reloads): the owned games of the
+    account before are not taken over, so the first check of the new account stays quiet like a
+    first check: no event, no push, no install, also with "Install new purchases" on."""
+    pushes = async_mock_service(hass, "notify", "phone")
+    purchased = async_capture_events(hass, EVENT_PURCHASED)
+    aioclient_mock.get(OWNED_URL, json=_owned("10", "60", "70"))
+    hass.states.async_set(LIBRARY, str(len(GAMES)), {"games": GAMES})
+    entry = MockConfigEntry(domain=DOMAIN, data={}, options=_account(STEAM_ID))
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert entry.runtime_data.owned.owned == ["10", "60", "70"]
+    await hass.services.async_call("switch", "turn_on", {ATTR_ENTITY_ID: ENTITY_AUTO_INSTALL_PURCHASES}, blocking=True)
+
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(OWNED_URL, json=_owned("10", "80", "90"))
+    hass.config_entries.async_update_entry(entry, options=_account(OTHER_STEAM_ID))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    owned = entry.runtime_data.owned
+    assert owned.steam_id == OTHER_STEAM_ID
+    assert owned.owned == ["10", "80", "90"]
+    assert [g["appid"] for g in owned.missing] == ["80", "90"]
+    assert owned.new == []
+    assert purchased == []
+    assert _purchase_pushes(pushes) == []
+    assert entry.runtime_data.jobs.job == []
+    assert entry.runtime_data.jobs.purchased == []
+    assert hass.states.get(ENTITY_AUTO_INSTALL_PURCHASES).state == "on"
+
+    # A purchase of the new account is one (pushed only: the switch is off now)
+    await hass.services.async_call("switch", "turn_off", {ATTR_ENTITY_ID: ENTITY_AUTO_INSTALL_PURCHASES}, blocking=True)
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(OWNED_URL, json=_owned("10", "80", "90", "95"))
+    await hass.services.async_call(DOMAIN, "check_owned", {}, blocking=True, return_response=True)
+    await hass.async_block_till_done()
+    assert [e.data["games"] for e in purchased] == [[{"appid": "95", "name": "Game 95"}]]
+    assert len(_purchase_pushes(pushes)) == 1
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+
+@pytest.mark.parametrize(
+    ("stored_id", "new"),
+    [(STEAM_ID, ["70"]), (OTHER_STEAM_ID, []), (None, [])],
+    ids=["same account", "another account", "account not stored"],
+)
+async def test_owned_games_restored_only_for_their_account(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, stored_id: str | None, new: list[str]
+) -> None:
+    """After a restart the owned games of the last check are taken over only when they were checked
+    for the account set now (kept with them): a game bought meanwhile is a new purchase. Those of
+    another account, or of an account not known, are dropped: the first check stays quiet."""
+    last = State(
+        NOT_INSTALLED_SENSOR_ENTITY_ID,
+        "1",
+        {"games": [{"appid": "60", "name": "Game 60"}], "owned": ["10", "60"], "new": []},
+    )
+    if stored_id is None:
+        mock_restore_cache(hass, [last])
+    else:
+        mock_restore_cache_with_extra_data(hass, [(last, {"steam_id": stored_id})])
+    async_mock_service(hass, "notify", "phone")
+    purchased = async_capture_events(hass, EVENT_PURCHASED)
+    aioclient_mock.get(OWNED_URL, json=_owned("10", "60", "70"))
+    hass.states.async_set(LIBRARY, str(len(GAMES)), {"games": GAMES})
+    entry = MockConfigEntry(domain=DOMAIN, data={}, options=_account(STEAM_ID))
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert entry.runtime_data.owned.owned == ["10", "60", "70"]
+    assert entry.runtime_data.owned.new == new
+    assert len(purchased) == len(new)
+    assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
 
 

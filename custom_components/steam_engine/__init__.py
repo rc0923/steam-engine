@@ -240,8 +240,9 @@ async def async_remove_entry(hass: HomeAssistant, entry: SteamEngineConfigEntry)
     # A new entry starts with empty lists (no old job or queue that starts by itself)
     await Store(hass, STORAGE_VERSION, names.store_key).async_remove()
     await async_remove_images(hass, names)
-    # The game sizes are kept for all PCs together: removed with the last one
-    if not [e for e in hass.config_entries.async_entries(DOMAIN) if e.entry_id != entry.entry_id]:
+    # The game sizes are kept for all PCs together: removed with the last one (an ignored found PC
+    # is none)
+    if not [e for e in hass.config_entries.async_entries(DOMAIN, include_ignore=False) if e.entry_id != entry.entry_id]:
         await async_remove_game_sizes(hass)
 
 
@@ -252,11 +253,12 @@ async def _async_options_updated(hass: HomeAssistant, entry: SteamEngineConfigEn
 def _loaded_entry(hass: HomeAssistant, pc: str | None = None) -> SteamEngineConfigEntry:
     """The loaded entry of the PC asked for (the action's field "pc"). Without one: the only PC,
     else the PC without a name, else an error; so automations of one PC keep working when a second
-    PC comes. The services stay registered while an entry reloads."""
-    entries: list[SteamEngineConfigEntry] = hass.config_entries.async_loaded_entries(DOMAIN)
-    if not entries:
-        raise ServiceValidationError(translation_domain=DOMAIN, translation_key="not_loaded")
-    entry, problem = pick_entry(entries, pc, lambda e: e.data)
+    PC comes. While that PC's entry is not loaded the action fails, it never goes to another PC
+    (pick_entry). The services stay registered while an entry reloads."""
+    entries: list[SteamEngineConfigEntry] = hass.config_entries.async_entries(DOMAIN, include_ignore=False)
+    entry, problem = pick_entry(entries, pc)
+    if problem == "not_loaded":
+        raise ServiceValidationError(translation_domain=DOMAIN, translation_key=problem)
     if entry is None:
         known = ", ".join(entry_pc_names(e.data).pc_name or "Steam PC" for e in entries)
         raise ServiceValidationError(

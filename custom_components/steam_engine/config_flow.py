@@ -319,13 +319,19 @@ async def _checked(hass: HomeAssistant, user_input: dict[str, Any], before: dict
 class SteamEngineConfigFlow(ConfigFlow, domain=DOMAIN):
     """Set up Steam Engine, one entry per PC. The first PC has no name; every further one is asked
     for the name it was given in its setup (PcName in settings.psd1), then for its settings, filled
-    in with those of the first PC. Settings live in the options (Configure)."""
+    in with those of the first PC except the PC's own fields. Settings live in the options
+    (Configure)."""
 
     VERSION = 1
 
     def __init__(self) -> None:
         self._pc_name = ""
         self._computer = ""
+
+    def _pcs(self) -> list[ConfigEntry]:
+        """The PCs set up. A found PC the user ignored is an entry too, but none: its data is
+        empty, so it would look like the PC without a name."""
+        return self._async_current_entries(include_ignore=False)
 
     async def async_step_mqtt(self, discovery_info: MqttServiceInfo) -> ConfigFlowResult:
         """A PC's agent reported itself (retained steam/agent/info, steam/pc/<id>/agent/info for a
@@ -344,9 +350,8 @@ class SteamEngineConfigFlow(ConfigFlow, domain=DOMAIN):
         if discovery_info.topic != pc_names(name).topic("agent/info"):
             return self.async_abort(reason="not_supported")
         await self.async_set_unique_id(pc_id or UNNAMED_UNIQUE_ID)
-        self._abort_if_unique_id_configured()
-        entries = self._async_current_entries()
-        if any(entry_pc_names(e.data).pc_id == pc_id for e in entries):
+        self._abort_if_unique_id_configured()  # also when this PC was ignored
+        if any(entry_pc_names(e.data).pc_id == pc_id for e in self._pcs()):
             return self.async_abort(reason="already_configured")  # e.g. a first PC set up by hand
         self._pc_name = name
         self._computer = str(info.get("computer") or "")
@@ -356,7 +361,7 @@ class SteamEngineConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_found(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Confirm the found PC, then its settings."""
         if user_input is not None:
-            if not self._async_current_entries() and not self._pc_name:
+            if not self._pcs() and not self._pc_name:
                 return await self.async_step_user()
             return await self.async_step_settings()
         return self.async_show_form(
@@ -365,7 +370,7 @@ class SteamEngineConfigFlow(ConfigFlow, domain=DOMAIN):
         )
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        if self._async_current_entries():
+        if self._pcs():
             return await self.async_step_pc()
         options, errors = merged_options(DEFAULT_OPTIONS), {}
         if user_input is not None:
@@ -385,7 +390,7 @@ class SteamEngineConfigFlow(ConfigFlow, domain=DOMAIN):
                 pc_id = pc_id_of(name)
             except ValueError:
                 pc_id = ""
-            taken = [e for e in self._async_current_entries() if matches(entry_pc_names(e.data), name)]
+            taken = [e for e in self._pcs() if matches(entry_pc_names(e.data), name)]
             if not pc_id:
                 errors["base"] = "pc_name_invalid"
             elif taken:
@@ -400,10 +405,14 @@ class SteamEngineConfigFlow(ConfigFlow, domain=DOMAIN):
         )
 
     async def async_step_settings(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """The settings of a further PC, filled in with those of the first one (if there is one)."""
-        entries = self._async_current_entries()
+        """The settings of a further PC, filled in with those of the first one (if there is one)
+        except the PC's own fields."""
+        entries = self._pcs()
         before = merged_options(dict(entries[0].options) if entries else DEFAULT_OPTIONS)
-        # The overflow drive is one of the first PC's drives: not taken over
+        # Not taken over: PC reachable and Turn on with are the first PC's entities (this PC would
+        # count as on while that one is), starting games without the lock is decided for each PC,
+        # and the overflow drive is one of the first PC's drives
+        before[SECTION_PC] = dict(DEFAULT_OPTIONS[SECTION_PC])
         before[SECTION_STEAM][CONF_OVERFLOW_DRIVE] = ""
         options, errors = before, {}
         if user_input is not None:
