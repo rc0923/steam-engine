@@ -673,9 +673,10 @@ async def test_named_pc(hass: HomeAssistant, hass_storage: dict[str, Any]) -> No
     other = _pushes(pushes, f"{TAG}_kinderpc")[-1]
     assert other["data"]["actions"][0] == {"action": "STEAM_ENGINE_DRIVE_40_e@kinderpc", "title": "E: HDD"}
     await _press(hass, "STEAM_ENGINE_DRIVE_40_e@kinderpc")
-    assert [c.data for c in publishes if str(c.data.get("payload", "")).startswith("install:")] == [
-        {"topic": "steam/pc/kinderpc/agent/command", "payload": "install:40@e,"}
+    assert [c.data["topic"] for c in publishes if str(c.data.get("payload", "")).startswith("install:")] == [
+        "steam/pc/kinderpc/agent/command"
     ]
+    assert _installs(publishes) == ["install:40@e,"]
 
     assert await hass.config_entries.async_unload(kids.entry_id)
     await hass.async_block_till_done()

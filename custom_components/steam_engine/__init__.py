@@ -219,6 +219,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: SteamEngineConfigEntry) 
     def _start(_hass: HomeAssistant) -> None:
         for part in parts:
             part.async_start()
+        # Now that every part listens: the end of the job handed over, when it came while HA was down
+        progress.async_found_end()
 
     entry.async_on_unload(async_at_started(hass, _start))
     for part in parts:

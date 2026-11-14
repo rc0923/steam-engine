@@ -1,6 +1,7 @@
 """The riskiest paths of the logic: Steam busy between two games of a job and between a job and the
 queued one (no shutdown in the middle), the job queue (an aborted job, the retained end state after
-a restart or an MQTT reconnect, a hand-over a reload stopped), the wake flag without the optional
+a restart or an MQTT reconnect: the end of the job handed over told once by its job ID, an older end
+that keeps the next job of the same game; a hand-over a reload stopped), the wake flag without the optional
 "PC reachable" sensor (also during an MQTT outage and before HA's MQTT connection is up), who sits at
 the PC (input right after the logon counts, the logon itself and a clock set right after the start
 do not, also after the agent reconnects; a start by hand through the PC switch with an old wake
@@ -23,6 +24,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from datetime import timedelta
+import re
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -72,7 +74,7 @@ from custom_components.steam_engine.const import (
     merged_options,
 )
 from custom_components.steam_engine.push import TAG_NO_SPACE, TAG_PC_IDLE, TAG_PC_LOCK, TAG_PROGRESS, TAG_STALLED
-from custom_components.steam_engine.steam_jobs import QUEUE_DELAY
+from custom_components.steam_engine.steam_jobs import GAME_SEEN_WAIT, QUEUE_DELAY
 from custom_components.steam_engine.steam_notify import ACTION_INSTALL_ALL
 from custom_components.steam_engine.steam_progress import _progress_time
 from custom_components.steam_engine.steam_updates import BUILD_URL
@@ -115,7 +117,14 @@ def _store(hass_storage: dict[str, Any], **lists: Any) -> None:
 
 
 def _installs(calls: list[ServiceCall]) -> list[str]:
-    return [str(c.data["payload"]) for c in calls if str(c.data.get("payload", "")).startswith("install:")]
+    """The install commands sent, without their job ID (install:<job>:<appids>, a new one per job)."""
+    payloads = [str(c.data["payload"]) for c in calls if str(c.data.get("payload", "")).startswith("install:")]
+    return [re.sub(r"^install:[0-9a-f]{8}:", "install:", p) for p in payloads]
+
+
+def _job_ids(calls: list[ServiceCall]) -> list[str]:
+    """The job IDs of the install commands sent."""
+    return [m.group(1) for c in calls if (m := re.match(r"install:([0-9a-f]{8}):", str(c.data.get("payload", ""))))]
 
 
 def _update_pushes(calls: list[ServiceCall]) -> list[ServiceCall]:
@@ -580,20 +589,116 @@ async def test_interrupted_job_does_not_block_installs(hass: HomeAssistant, setu
 async def test_retained_end_after_restart(
     hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup
 ) -> None:
-    """The job ended while HA was down: its retained end state names its games."""
-    _store(hass_storage, job=["10"], queue=["20"])
+    """The job handed over ended while HA was down: its end, found at the start, is told once (the
+    games it names leave the job list, the result push replaces the progress push)."""
+    pushes = async_mock_service(hass, "notify", PHONE)
+    _store(hass_storage, job=["10"], queue=["20"], job_id="0000000b", end_id="0000000a")
     _pc_on(hass)
-    hass.states.async_set(STATUS, "done", _done(ok=["10"]))
-    entry = await setup_entry()
+    hass.states.async_set(STATUS, "done", {**_done(ok=["10"]), "job": "0000000b"})
+    entry = await setup_entry(NOTIFY)
     jobs = entry.runtime_data.jobs
     publishes = async_mock_service(hass, "mqtt", "publish")
     await _settle(hass)
     assert jobs.job == []
     assert jobs.queue == ["20"]
+    [result] = [c for c in pushes if c.data.get("data", {}).get("tag") == TAG_PROGRESS]
+    assert result.data["data"]["sticky"] is False
+    assert entry.runtime_data.progress.end_id == "0000000b"
 
     await _settle(hass, QUEUE_DELAY + 1)
     assert _installs(publishes) == ["install:20,"]
     assert jobs.job == ["20"]
+
+
+async def test_old_end_read_again_keeps_the_next_job(
+    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup
+) -> None:
+    """The end of the last job, told already, read again after a restart while the next job of the
+    same game waits for the PC: the game stays in the job list and goes out with a new job ID; an
+    MQTT reconnect reading that old end again does not end the job handed over either."""
+    _store(hass_storage, job=["10"], job_id="0000000a", end_id="0000000a")
+    _pc_on(hass)
+    old_end = {**_done(ok=["10"]), "job": "0000000a"}
+    hass.states.async_set(STATUS, "done", old_end)
+    entry = await setup_entry()
+    jobs = entry.runtime_data.jobs
+    publishes = async_mock_service(hass, "mqtt", "publish")
+    await _settle(hass)
+    assert jobs.job == ["10"]
+
+    await _settle(hass, QUEUE_DELAY + 1)
+    assert _installs(publishes) == ["install:10,"]
+    [job] = _job_ids(publishes)
+    assert job != "0000000a"
+    assert entry.runtime_data.progress.job_id == job
+
+    hass.states.async_set(STATUS, "unavailable")
+    hass.states.async_set(STATUS, "done", old_end)
+    await _settle(hass)
+    assert jobs.job == ["10"]
+
+
+async def test_end_missed_while_the_connection_was_down(hass: HomeAssistant, setup_entry: Setup) -> None:
+    """The end of the job handed over came while HA's MQTT connection was down: read after the
+    reconnect it is told once, its result replacing the progress push; read again, it is not."""
+    pushes = async_mock_service(hass, "notify", PHONE)
+    _pc_on(hass)
+    entry = await setup_entry(NOTIFY)
+    jobs = entry.runtime_data.jobs
+    publishes = async_mock_service(hass, "mqtt", "publish")
+    await hass.services.async_call(DOMAIN, "install", {"appid": "10"}, blocking=True)
+    await _settle(hass)
+    [job] = _job_ids(publishes)
+    downloading = {"appid": "10", "position": 1, "count": 1, "percent": 40.0, "phase": "download", "job": job}
+    hass.states.async_set(STATUS, "started", {"appids": ["10"], "count": 1, "job": job})
+    hass.states.async_set(STATUS, "downloading", downloading)
+    await _settle(hass, 3)
+    progress = [c for c in pushes if c.data.get("data", {}).get("tag") == TAG_PROGRESS]
+    assert progress[-1].data["data"]["sticky"] is True
+
+    # The connection drops and the job ends meanwhile: HA writes the state it had, then gets the end
+    done = {**_done(ok=["10"]), "job": job}
+    hass.states.async_set(STATUS, "unavailable")
+    hass.states.async_set(STATUS, "downloading", downloading)
+    hass.states.async_set(STATUS, "done", done)
+    await _settle(hass)
+    assert jobs.job == []
+    result = [c for c in pushes if c.data.get("data", {}).get("tag") == TAG_PROGRESS][-1]
+    assert result.data["data"]["sticky"] is False
+    assert not entry.runtime_data.progress.job_running
+
+    count = len(pushes)
+    hass.states.async_set(STATUS, "unavailable")
+    hass.states.async_set(STATUS, "done", done)
+    await _settle(hass)
+    assert len(pushes) == count
+
+
+async def test_end_of_the_job_seen_running(
+    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup
+) -> None:
+    """A command sent again while a job ran unseen (HA restarted between two of its games) is left
+    out by the PC: the job seen running is the one whose end counts (its job ID is taken over and
+    kept), also when that end is read only after an MQTT reconnect."""
+    _store(hass_storage, job=["10", "20"], job_id="0000000c", end_id="0000000a")
+    _pc_on(hass)
+    hass.states.async_set(STATUS, "done", {**_done(ok=["5"]), "job": "0000000a"})
+    entry = await setup_entry()
+    jobs = entry.runtime_data.jobs
+    progress = entry.runtime_data.progress
+    downloading = {"appid": "20", "position": 2, "count": 2, "percent": 40.0, "phase": "download", "job": "0000000b"}
+    hass.states.async_set(STATUS, "downloading", downloading)
+    await _settle(hass)
+    assert progress.job_id == "0000000b"
+    assert hass_storage[STORAGE_KEY]["data"]["job_id"] == "0000000b"
+
+    # The connection drops and the job ends meanwhile: HA writes the state it had, then gets the end
+    hass.states.async_set(STATUS, "unavailable")
+    hass.states.async_set(STATUS, "downloading", downloading)
+    hass.states.async_set(STATUS, "done", {**_done(ok=["10", "20"]), "job": "0000000b"})
+    await _settle(hass)
+    assert jobs.job == []
+    assert progress.end_id == "0000000b"
 
 
 async def test_retained_end_of_another_job(
@@ -1304,6 +1409,51 @@ async def test_target_drive_when_the_game_closed_meanwhile(hass: HomeAssistant, 
     assert _installs(publishes) == ["install:10@e,", "install:10@e,"]
 
 
+async def _game_started_during_the_job(hass: HomeAssistant, setup_entry: Setup) -> tuple[MockConfigEntry, list[ServiceCall]]:
+    """A game started during the job ends it (Steam holds the download) before the agent's next round
+    shows the game: the end names the game running (game_appid), the agent shows none yet."""
+    _pc_on(hass)
+    entry = await setup_entry()
+    publishes = async_mock_service(hass, "mqtt", "publish")
+    await hass.services.async_call(DOMAIN, "install", {"appid": "10"}, blocking=True)
+    await _settle(hass)
+    hass.states.async_set(STATUS, "started", {"appids": ["10"], "count": 1})
+    await _settle(hass, 3)
+    hass.states.async_set(STATUS, "done_with_errors", {**_done(game_running=["10"]), "game_appid": "99"})
+    await _settle(hass, 3)
+    assert entry.runtime_data.jobs.waiting == ["10"]
+    assert entry.runtime_data.jobs.queue == []
+    return entry, publishes
+
+
+async def test_game_started_during_the_job_waits_for_it(hass: HomeAssistant, setup_entry: Setup) -> None:
+    """The game waits in after_game, not sent again at once; the agent shows the game with its next
+    round, and the game goes out once that game is closed."""
+    entry, publishes = await _game_started_during_the_job(hass, setup_entry)
+    hass.states.async_set(GAME_RUNNING, "on", {"appid": "99"})
+    await _settle(hass, QUEUE_DELAY + 1)
+    await _settle(hass, GAME_SEEN_WAIT + 1)
+    assert _installs(publishes) == ["install:10,"]
+    assert entry.runtime_data.jobs.waiting == ["10"]
+
+    hass.states.async_set(GAME_RUNNING, "off", {"appid": 0})
+    await _settle(hass)
+    assert _installs(publishes) == ["install:10,", "install:10,"]
+    assert entry.runtime_data.jobs.waiting == []
+
+
+async def test_game_closed_before_the_agent_showed_it(hass: HomeAssistant, setup_entry: Setup) -> None:
+    """The game was closed before the agent's next round: the agent never shows it, so what waits
+    goes out once that round is over (Steam busy until then), not left in after_game."""
+    entry, publishes = await _game_started_during_the_job(hass, setup_entry)
+    await _settle(hass, QUEUE_DELAY + 1)
+    assert _installs(publishes) == ["install:10,"]
+    assert hass.states.get(ENTITY_STEAM_BUSY).state == "on"
+    await _settle(hass, GAME_SEEN_WAIT + 1)
+    assert _installs(publishes) == ["install:10,", "install:10,"]
+    assert entry.runtime_data.jobs.waiting == []
+
+
 async def test_game_waiting_during_a_drain_goes_too(hass: HomeAssistant, setup_entry: Setup) -> None:
     """A game that joins after_game while the waiting games are being sent (and whose game is closed
     again meanwhile) is installed once that run ends, not only at the next game or agent change."""
@@ -1347,3 +1497,7 @@ def test_install_command() -> None:
     assert protocol.install_command(["440", "570"], {"440": "e", "999": "d"}) == "install:440@e,570,"
     # Only a single lower-case letter is ever sent
     assert protocol.install_command(["440"], {"440": "E:"}) == "install:440,"
+    # The job ID goes first
+    assert protocol.install_command(["440"], {"440": "e"}, "0a1b2c3d") == "install:0a1b2c3d:440@e,"
+    assert protocol.job_id({"job": "0a1b2c3d"}) == "0a1b2c3d"
+    assert protocol.job_id({}) == ""

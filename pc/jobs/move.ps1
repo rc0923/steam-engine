@@ -1,7 +1,8 @@
 param([string]$AppId = '', [string]$Drive = '', [switch]$Recover)
 # Moves an installed Steam game to the Steam library on another drive. Started by the Steam agent
 # (command move:<appid>@<letter>, see PROTOCOL.md); progress and result go to Home Assistant over MQTT
-# (topic steam/move) with a reason code on errors.
+# (topic steam/move) with a reason code on errors. An end state that cannot be sent (MQTT down) is kept
+# in jobs\move_final.json and sent later (retained) by the next move.ps1 or report.ps1.
 # Steps: checks; copy the game folder (and its workshop content) into a staging folder on the target
 # drive while Steam runs; close the Steam client (not while a game runs); copy what changed meanwhile;
 # compare file count and bytes; a drive without a library gets a new one (New-SteamLibrary, only
@@ -33,6 +34,8 @@ $journalNameRe = '^move_pending_\d{1,10}_\d{14}\.json$'
 $spaceTestFile = Join-Path $PSScriptRoot 'space_test_free_gb.txt'
 # robocopy writes its own log here (overwritten by every copy run)
 $robocopyLog   = Join-Path $PSScriptRoot 'move_robocopy.log'
+# The end state a move could not send (MQTT down): the next move.ps1 or report.ps1 sends it (retained)
+$finalFile     = Join-Path $PSScriptRoot 'move_final.json'
 $mqttClientId  = ($env:COMPUTERNAME.ToLower() + '-steam-move')
 $mqttCredFile  = Join-Path $seRoot 'mqtt_credentials.txt'
 # Waiting for the job lock while an uninstall or another move runs (an install job is answered at once)
@@ -121,8 +124,12 @@ function Send-MoveProgress([string]$Phase, [switch]$Force) {
     [void](Send-MoveState $body)
 }
 
-# The end state, tried for about 20 s (the result is retained, a later reconnect of HA still gets it)
+# The end state, tried for about 20 s (the result is retained, a later reconnect of HA still gets it).
+# Not sent: kept in move_final.json as it would have gone out, marked late (it never answers a newer
+# move command), for the next move.ps1 or report.ps1 (Home Assistant knows an end it had by started,
+# state, reason_code and updated)
 function Send-MoveEnd($Result) {
+    if (-not $script:mqttReady) { return }
     $body = New-MoveBody $Result.State
     foreach ($k in @('reason_code', 'reason', 'warning', 'needed_gb', 'source_free_gb', 'target_free_gb', 'library', 'new_library')) {
         if ($Result.Contains($k)) { $body[$k] = $Result[$k] }
@@ -131,6 +138,27 @@ function Send-MoveEnd($Result) {
     foreach ($pause in @(0, 5, 15)) {
         if ($pause) { Start-Sleep -Seconds $pause }
         if (Send-MoveState $body) { return }
+    }
+    $body['late'] = $true
+    try {
+        [System.IO.File]::WriteAllText($finalFile, (ConvertTo-Json -InputObject $body -Compress -Depth 5), (New-Object System.Text.UTF8Encoding $false))
+        Write-Log "End state '$($body['state'])' not sent, kept for later ($finalFile)."
+    } catch {
+        Write-Log "Warning: end state '$($body['state'])' neither sent nor kept: $($_.Exception.Message)"
+    }
+}
+
+# The end state an earlier move could not send (move_final.json), sent before anything of this job;
+# kept when it cannot be sent now. Under the job lock, so no end of a newer move went out before it.
+function Send-PendingMoveEnd {
+    if (-not $script:mqttReady) { return }
+    try {
+        if (Send-SteamPendingEnd -Path $finalFile -BrokerHost $script:mqttHost -Port $script:mqttPort -ClientId $mqttClientId `
+                -Username $script:mqttCreds.Username -Password $script:mqttCreds.Password -Topic $script:mqttTopic) {
+            Write-Log 'End state of an earlier move sent late.'
+        }
+    } catch {
+        Write-Log "Warning: end state of an earlier move not sent: $($_.Exception.Message)"
     }
 }
 
@@ -1158,6 +1186,7 @@ if ($Recover) {
     $exitCode = 1
     try {
         Write-SteamInstallMarker $moveLockFile @()
+        Send-PendingMoveEnd
         if (-not (Resume-InterruptedMove)) { $exitCode = 0 }
     } catch {
         Write-Log "ERROR: the interrupted move could not be looked at: $($_.Exception.Message)"
@@ -1199,6 +1228,8 @@ $exitCode = 1
 try {
     # The agent reports steam_moving while this file names a running move.ps1
     try { Write-SteamInstallMarker $moveLockFile @($AppId) } catch { Write-Log "Warning: $moveLockFile not written: $($_.Exception.Message)" }
+    # An end an earlier move could not send goes out before this move's messages
+    Send-PendingMoveEnd
     # Moves cut off earlier come first; one in phase 'switch' that cannot be finished or taken back yet
     # keeps new moves out (a rest left in phase 'cleanup' does not)
     $rec = Resume-InterruptedMove

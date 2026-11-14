@@ -1,6 +1,7 @@
 # Installs or updates Steam games with the Steam client. Started by the Steam agent for the command
-# install:<appid>[@<letter>],<appid>[@<letter>],... (see PROTOCOL.md) and reports its progress on
-# steam/job. The letter is the target drive of a first install; without it Steam's default library.
+# install:[<job>:]<appid>[@<letter>],<appid>[@<letter>],... (see PROTOCOL.md) and reports its progress
+# on steam/job, every state with the job ID <job> Home Assistant gave the job (-JobId; none when started
+# without one). The letter is the target drive of a first install; without it Steam's default library.
 # A suitable drive without a library gets a new one (<letter>:\SteamLibrary, New-SteamLibrary) while
 # the client is closed for the first install; the job checks that Steam took it after the start.
 # A first install writes a minimal appmanifest and restarts the client, an update is started with
@@ -12,7 +13,7 @@
 # job start). Every job ends with done or done_with_errors on steam/job, also after an unexpected error.
 # ASCII only in this file (Windows PowerShell 5.1 reads .ps1 without BOM as ANSI).
 # Not -AppIds: a parameter and a later variable of the same name are the same variable in PowerShell.
-param([string]$JobAppIds = '')
+param([string]$JobAppIds = '', [string]$JobId = '')
 $ErrorActionPreference = 'Stop'
 
 $seRoot        = Join-Path $env:LOCALAPPDATA 'SteamEngine'
@@ -40,6 +41,9 @@ $clientStartTimeout = 300
 $clientIdleTimeout  = 3600
 # An error Steam does not get past within this time ends the job (Steam retries by itself every ~30 s)
 $clientRetryTimeout = 600
+# A round of the wait for Steam (10 s) that took longer than this: the PC slept (standby, hibernation),
+# and that time counts for none of the limits above
+$sleepGapSec = 120
 # A new library: Steam must load it within this time after its start (content_log)
 $libraryAcceptSec = 90
 # Less than this written (or read while checking) since the last progress is no progress:
@@ -84,6 +88,8 @@ $newManifestFlags = $SteamAppState.UpdateRequired -bor $SteamAppState.UpdateStar
 
 function ConvertTo-JobStateJson([string]$state, $attrs) {
     $body = [ordered]@{ state = $state }
+    # Home Assistant knows by it which job a state is of (also an end read again later)
+    if ($JobId) { $body['job'] = $JobId }
     if ($attrs) {
         foreach ($key in $attrs.Keys) { $body[$key] = $attrs[$key] }
     }
@@ -194,7 +200,7 @@ function Complete-Game([string]$appId, [string]$kind, [string]$reason = '', [str
 }
 
 function Get-JobResult {
-    return [ordered]@{
+    $result = [ordered]@{
         count        = $appIds.Count
         ok           = @($resOk.ToArray())
         failed       = @($resFailed.ToArray())
@@ -203,6 +209,13 @@ function Get-JobResult {
         game_running = @($resGameRunning.ToArray())
         new          = @($resNew.ToArray())
     }
+    if ($resGameRunning.Count -gt 0) {
+        # The game that runs now: Home Assistant waits for it to close, also while the agent does not
+        # report it yet (it reads RunningAppID once a round)
+        $running = Get-SteamRunningAppId
+        if ($running -ne 0) { $result['game_appid'] = [string]$running }
+    }
+    return $result
 }
 
 # --- manifests, app info, space -------------------------------------------------------------------
@@ -560,6 +573,15 @@ function Undo-NewLibrary($Library, [string]$State, $manifestPath, $appId) {
 
 # --- one game -------------------------------------------------------------------------------------
 
+# Whether Steam holds the game's update for a game that was started ('scheduler finished' with result
+# Suspended): the reason 'Disabled (Suspended)' (no downloads while a game runs, Steam's default; also
+# when the client exits), or none (a game start ends an update that was only queued, or a shader
+# update, without one). Not 'Priority (Suspended)' or 'Shader Priority (Suspended)': another download
+# goes first, and Steam goes on with this one after it.
+function Test-HeldForGame([string]$result, [string]$cancel) {
+    return $result -eq 'Suspended' -and ($cancel -eq '' -or $cancel -eq 'Disabled (Suspended)')
+}
+
 function Invoke-ClientInstall($appId, $appName, $installDir, $manifestPath, [bool]$wasInstalled, $position, $count, [string]$newLibraryDrive = '') {
     # Returns @{ Result = 'ok' | 'error' | 'game_running'; Reason = '...'; Code = '...' }
     # $newLibraryDrive: a first install to a drive without a library; New-SteamLibrary adds it while
@@ -652,12 +674,14 @@ function Invoke-ClientInstall($appId, $appName, $installDir, $manifestPath, [boo
         Write-Log "Update of appid=$appId started with steam://validate."
     }
 
-    $activity = $false; $started = $false; $finished = $null; $lastCancel = ''; $lastResult = ''
-    $failSinceUtc = $null; $suspendLogged = $false
+    # $runCancel: the reason of the last 'update canceled' line, until its 'scheduler finished' line
+    $activity = $false; $started = $false; $finished = $null; $lastCancel = ''; $runCancel = ''; $lastResult = ''
+    $failSinceUtc = $null; $suspendLogged = $false; $heldForGame = $false
     $phase = 'prepare'; $dlTotal = [int64]0; $stTotal = [int64]0; $maxPct = 0.0; $verifyPct = 0.0
     $ioPid = $null; $baseW = [int64]0; $baseR = [int64]0; $accW = [int64]0; $accR = [int64]0; $lastW = [int64]0; $lastR = [int64]0
     $written = [int64]0; $readBytes = [int64]0; $lastWritten = [int64]0; $lastRead = [int64]0
     $lastActivityUtc = [DateTime]::UtcNow; $noSteamSinceUtc = $null; $revalidated = 0
+    $roundUtc = [DateTime]::UtcNow
     $sizeOnDisk = Get-InstalledSize $manifestPath
     $appPattern = '(?i)appid ' + $appId + '\b'
     # Steam is on it already (e.g. started the update by itself after the client start): no start timeout
@@ -668,10 +692,20 @@ function Invoke-ClientInstall($appId, $appName, $installDir, $manifestPath, [boo
     while ($true) {
         Start-Sleep -Seconds 10
         $nowUtc = [DateTime]::UtcNow
+        # The PC slept (standby, hibernation) since the last round: that time counts for no time limit
+        $gap = $nowUtc - $roundUtc
+        $roundUtc = $nowUtc
+        if ($gap.TotalSeconds -gt $sleepGapSec) {
+            $lastActivityUtc += $gap; $triggerUtc += $gap
+            if ($failSinceUtc) { $failSinceUtc += $gap }
+            if ($noSteamSinceUtc) { $noSteamSinceUtc += $gap }
+            Write-Log ("appid={0}: no round for {1:N0} minutes (the PC slept?), the time limits leave that time out." -f $appId, $gap.TotalMinutes)
+        }
         foreach ($line in (Read-NewLogLines $steamContentLog ([ref]$logOffset))) {
             if ($line -notmatch $appPattern) { continue }
             $activity = $true
-            $lastActivityUtc = $nowUtc
+            # No progress while an error waits for Steam's retry: its failing retries log lines too
+            if (-not $failSinceUtc) { $lastActivityUtc = $nowUtc }
             if ($line -match 'update started : download (\d+)/(\d+),.* stage (\d+)/(\d+)') {
                 $started = $true
                 $dlTotal = [int64]$matches[2]
@@ -679,32 +713,43 @@ function Invoke-ClientInstall($appId, $appName, $installDir, $manifestPath, [boo
                 # count the writes from here
                 $ioPid = $null
                 $accW = [int64]0; $accR = [int64]0; $lastWritten = [int64]0; $lastRead = [int64]0
-                $failSinceUtc = $null
                 Write-Log ("appid={0}: Steam started the download ({1:N2} GB to download, {2:N2} GB to write)." -f $appId, ($dlTotal / 1GB), ($stTotal / 1GB))
             } elseif ($line -match 'App update changed : (.+)$') {
-                $p = Convert-ClientPhase $matches[1]
-                if ($p) {
-                    $phase = $p
-                    # Steam got going again after an error (its failing retries only log 'Reconfiguring')
-                    if ($p -ne 'prepare') { $failSinceUtc = $null }
-                }
+                $change = $matches[1]
+                # Steam works on the game (again)
+                if ($change.StartsWith('Running Update')) { $heldForGame = $false }
+                $p = Convert-ClientPhase $change
+                if ($p) { $phase = $p }
             } elseif ($line -match 'update canceled : (.+)$') {
                 $lastCancel = $matches[1].Trim()
+                $runCancel = $lastCancel
             } elseif ($line -match 'scheduler finished : removed from schedule \(result ([^,)]+)') {
                 $res = $matches[1].Trim()
+                $heldForGame = Test-HeldForGame $res $runCancel
+                $runCancel = ''
                 if ($res -eq 'No Error') {
                     $finished = $res
                 } else {
-                    # Steam retries by itself (~30 s); only an error it does not get past ends the job
+                    # Steam retries by itself (~30 s); only an error it does not get past ends the job.
+                    # Suspended: held for a game (see below), the client exits, or another download first.
                     $lastResult = $res
                     if (-not $failSinceUtc) {
                         $failSinceUtc = $nowUtc
+                        # Steam got past it only with real progress from here (see below)
+                        $lastWritten = $written; $lastRead = $readBytes
                         Write-Log "appid=${appId}: Steam reports '$res' ($lastCancel), waiting for Steam to retry."
                     }
                 }
-            } elseif ($line -match 'staying in schedule \(result ([^,)]+)' -and -not $suspendLogged) {
-                $suspendLogged = $true
-                Write-Log "appid=${appId}: Steam keeps the update queued ($($matches[1].Trim()), $lastCancel)."
+            } elseif ($line -match 'staying in schedule \(result ([^,)]+)') {
+                # Kept queued. Suspended: held for a game (see below), the client exits, another
+                # download goes first (Steam goes on with this one after it), or paused
+                $res = $matches[1].Trim()
+                $heldForGame = Test-HeldForGame $res $runCancel
+                $runCancel = ''
+                if (-not $suspendLogged) {
+                    $suspendLogged = $true
+                    Write-Log "appid=${appId}: Steam keeps the update queued ($res, $lastCancel)."
+                }
             }
         }
 
@@ -723,6 +768,11 @@ function Invoke-ClientInstall($appId, $appName, $installDir, $manifestPath, [boo
         } elseif (-not $noSteamSinceUtc) {
             $noSteamSinceUtc = $nowUtc
         }
+        # Real progress only: idle Steam writes a few KB now and then, a download many MB, and a check
+        # of the files (also a re-check after the download started) reads many MB. Only such progress
+        # shows that Steam got past an error (not a new 'update started' or phase of a retry).
+        if (($written - $lastWritten) -ge $clientProgressBytes) { $lastActivityUtc = $nowUtc; $lastWritten = $written; $failSinceUtc = $null }
+        if (($readBytes - $lastRead) -ge $clientProgressBytes) { $lastActivityUtc = $nowUtc; $lastRead = $readBytes; $failSinceUtc = $null }
 
         # Backstop for a missed end line: the manifest says installed, nothing pending, and updated since the start
         if (-not $finished -and $activity) {
@@ -755,6 +805,16 @@ function Invoke-ClientInstall($appId, $appName, $installDir, $manifestPath, [boo
             return @{ Result = 'error'; Reason = "Steam finished, but the game is not installed (StateFlags=$flags)"; Code = 'not_installed_after' }
         }
 
+        if ($heldForGame) {
+            # Steam holds downloads while a game runs (its default) and goes on after it: the game waits
+            # for that in Home Assistant, which sends it again once the game is closed. Held behind
+            # another download the job waits on: that download's bytes count as progress (above).
+            $running = Get-SteamRunningAppId
+            if ($running -ne 0) {
+                $why = if ($running -eq [int64]$appId) { 'the game was started' } else { "a game was started (appid=$running)" }
+                return @{ Result = 'game_running'; Reason = "$why, Steam holds the download"; Code = 'game_running' }
+            }
+        }
         if ($failSinceUtc -and ($nowUtc - $failSinceUtc).TotalSeconds -gt $clientRetryTimeout) {
             $reason = "Steam: $lastResult"
             if ($lastCancel) { $reason += " ($lastCancel)" }
@@ -776,10 +836,6 @@ function Invoke-ClientInstall($appId, $appName, $installDir, $manifestPath, [boo
             if ($createdManifest -and -not $activity) { [void](Remove-ClientManifest $manifestPath $appId) }
             return @{ Result = 'error'; Reason = 'the Steam client is not running'; Code = 'steam_not_running' }
         }
-        # Real progress only: idle Steam writes a few KB now and then, a download many MB, and a check
-        # of the files (also a re-check after the download started) reads many MB
-        if (($written - $lastWritten) -ge $clientProgressBytes) { $lastActivityUtc = $nowUtc; $lastWritten = $written }
-        if (($readBytes - $lastRead) -ge $clientProgressBytes) { $lastActivityUtc = $nowUtc; $lastRead = $readBytes }
         if (($nowUtc - $lastActivityUtc).TotalSeconds -gt $clientIdleTimeout) {
             $reason = "no progress for $idleMinutes minutes"
             if ($lastCancel) { $reason += " ($lastCancel)" }
@@ -1063,6 +1119,10 @@ if ($appIds.Count -eq 0) {
     Write-Log "No job: no app IDs given ('$JobAppIds')."
     exit 0
 }
+if ($JobId -cnotmatch '^[a-z0-9]{0,16}$') {
+    Write-Log "Warning: job ID ignored, not 1 to 16 of a-z and 0-9."
+    $JobId = ''
+}
 if (-not $mqttReady) {
     Write-Log "Warning: no state messages, MQTT login not usable: $($mqttCreds.Problem) ($mqttCredFile)."
 }
@@ -1129,8 +1189,9 @@ try {
         Write-Log 'The last job did not end cleanly (install.lock left behind).'
         Send-PendingEnd
     }
-    Write-SteamInstallMarker $lockFile $appIds
-    Write-Log "Accepted: $($appIds.Count) game(s) ($(@($appIds | ForEach-Object { if ($script:targets.ContainsKey($_)) { "$_ to $($script:targets[$_])" } else { $_ } }) -join ', '))."
+    # The job ID too: report.ps1 names the job in 'aborted' when this job is interrupted
+    Write-SteamInstallMarker $lockFile $appIds $JobId
+    Write-Log "Accepted: $($appIds.Count) game(s) ($(@($appIds | ForEach-Object { if ($script:targets.ContainsKey($_)) { "$_ to $($script:targets[$_])" } else { $_ } }) -join ', '))$(if ($JobId) { ", job $JobId" })."
     [void](Send-JobState 'started' ([ordered]@{ appids = $appIds; count = $appIds.Count }))
     Resolve-NewGameLibrary
     try {

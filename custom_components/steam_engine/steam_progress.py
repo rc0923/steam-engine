@@ -2,12 +2,17 @@
 download percentage. The time of the last real progress is kept and shown as attribute
 last_progress; a job without progress for 6 hours no longer keeps the PC on.
 
-It also hands each change of the job state to steam_jobs.py and steam_notify.py, saying whether it
-came from the PC just now (live). Only end states are retained: after a restart of HA the sensor goes
-from unknown to the end of the last job, and on an MQTT reconnect HA first writes the state it had
-(coming from unavailable) and then gets that retained end. Neither is news from the PC. A job seen
-running across such an end, or while HA's MQTT connection is down, counts as running for REPLAY_HOLD
-more unless a new state comes first: between two games the PC can be silent for minutes.
+It also hands each change of the job state to steam_jobs.py, steam_notify.py and steam_events.py,
+saying whether it is news from the PC (live). Only end states are retained: after a restart of HA the
+sensor goes from unknown to the end of the last job, and on an MQTT reconnect HA first writes the
+state it had (coming from unavailable) and then gets that retained end. Such an end read again is
+news only when it is the end of the job handed over last or seen running since (its job ID is
+job_id, steam_jobs.py) and was not told yet: it came while HA was not listening. Every end with a job ID is news once (end_id, the job whose
+end was told last; both IDs are kept in steam_jobs.py's store); an end without one (a job started by
+hand on the PC) only when it came just now. An end found at the start of the integration is told
+the same way once every part listens (async_found_end). A job seen running across an end that is no
+news, or while HA's MQTT connection is down, counts as running for REPLAY_HOLD more unless a new
+state comes first: between two games the PC can be silent for minutes.
 """
 
 from __future__ import annotations
@@ -91,6 +96,10 @@ class SteamProgress(Part):
         self._handovers = 0
         self._moving = False
         self._job_listeners: list[JobListener] = []
+        # The job handed to the PC last or seen running since, and the job whose end was told last
+        # (steam_jobs.py sets job_id and keeps both)
+        self.job_id = ""
+        self.end_id = ""
         self._rewritten = False  # the job state shown came from unavailable (HA's MQTT cache)
         self._hold_until: datetime | None = None
         self._timer_due: datetime | None = None
@@ -139,7 +148,8 @@ class SteamProgress(Part):
     @callback
     def async_add_job_listener(self, listener: JobListener) -> CALLBACK_TYPE:
         """Called on each change of the job state with (old, new, live), before busy is evaluated
-        again: a part that takes over (set_handover) keeps Steam busy without a gap."""
+        again: a part that takes over (set_handover) keeps Steam busy without a gap. live: news from
+        the PC (module docstring); old is None for the end found at the start."""
         self._job_listeners.append(listener)
 
         @callback
@@ -165,8 +175,8 @@ class SteamProgress(Part):
         self._evaluate()
 
     def _live(self, old: State | None, new: State | None) -> bool:
-        """Whether this change of the job state came from the PC just now; sets the hold of a job
-        seen running (module docstring)."""
+        """Whether this change of the job state is news from the PC; sets the hold of a job seen
+        running (module docstring)."""
         rewritten, self._rewritten = self._rewritten, old is not None and old.state == STATE_UNAVAILABLE
         was_active = old is not None and protocol.job_active(old.state, old.attributes)
         if new is None or new.state in NOT_FROM:
@@ -179,12 +189,36 @@ class SteamProgress(Part):
                 return False
             self._hold_until = None
             return True
-        if old is None or old.state in NOT_FROM or (rewritten and was_active):
+        read_again = old is None or old.state in NOT_FROM or (rewritten and was_active)
+        news = self._end_news(new, read_again) if new.state in protocol.ENDED else not read_again
+        if not news:
             if was_active:
                 self._hold_until = dt_util.utcnow() + REPLAY_HOLD  # an older end read again
             return False
         self._hold_until = None
+        if new.state in protocol.ENDED and protocol.job_id(new.attributes):
+            self.end_id = protocol.job_id(new.attributes)
         return True
+
+    def _end_news(self, end: State, read_again: bool) -> bool:
+        """Whether a job end is news: not told yet (by its job ID), and it came just now or, read
+        again, it is the end of job_id (it came while HA was not listening)."""
+        job = protocol.job_id(end.attributes)
+        if job and job == self.end_id:
+            return False  # told already (read again, or sent twice)
+        return not read_again or (bool(job) and job == self.job_id)
+
+    @callback
+    def async_found_end(self) -> None:
+        """Once every part listens: the job end found at the start of the integration, when it is
+        news (the end of job_id, which came while HA was down)."""
+        status = self.hass.states.get(self.agent.install_status)
+        if status is None or status.state not in protocol.ENDED or not self._end_news(status, True):
+            return
+        self.end_id = protocol.job_id(status.attributes)
+        for listener in list(self._job_listeners):
+            listener(None, status, True)
+        self._evaluate()
 
     def _since(self, status: State | None) -> datetime | None:
         if self.last_progress is not None:

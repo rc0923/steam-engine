@@ -35,17 +35,26 @@ CODE_NOT_LOGGED_ON = "steam_not_logged_on"
 # Drive letters in commands: one lower-case letter (the agent lower-cases every command)
 DRIVE_LETTERS = frozenset("abcdefghijklmnopqrstuvwxyz")
 
+# Attribute of every job state: the job ID HA gave the job in its install command
+JOB_ID = "job"
+
 
 def valid_drive(value: Any) -> bool:
     """A drive letter as stored and sent: exactly one lower-case letter a-z."""
     return isinstance(value, str) and value in DRIVE_LETTERS
 
 
-def install_command(appids: Iterable[str], targets: Mapping[str, str]) -> str:
-    """The install command for the agent: "install:<appid>[@<letter>],...," with the target drive
-    of each game that has one (without, the PC uses Steam's default library)."""
+def install_command(appids: Iterable[str], targets: Mapping[str, str], job: str = "") -> str:
+    """The install command for the agent: "install:[<job>:]<appid>[@<letter>],...," with the job ID
+    (lower-case letters and digits, sent back in every state of the job) and the target drive of
+    each game that has one (without, the PC uses Steam's default library)."""
     parts = [f"{appid}@{targets[appid]}" if valid_drive(targets.get(appid)) else str(appid) for appid in appids]
-    return "install:" + ",".join(parts) + ","
+    return "install:" + (f"{job}:" if job else "") + ",".join(parts) + ","
+
+
+def job_id(attributes: Mapping[str, Any]) -> str:
+    """The job ID of a job state, "" for a job started without one (by hand on the PC)."""
+    return str(attributes.get(JOB_ID) or "")
 
 
 def job_active(state: str | None, attributes: Mapping[str, Any]) -> bool:

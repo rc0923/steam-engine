@@ -1,6 +1,7 @@
 """The events for automations of one's own (steam_events.py): the job end with the games sorted by
 outcome, an aborted job with what is still open, an end read again after a reconnect is not
-fired, games that start and end, and updates that are new since the last check."""
+fired (the end of the next job with the same state is), games that start and end, and updates that
+are new since the last check."""
 
 from __future__ import annotations
 
@@ -104,6 +105,38 @@ async def test_aborted_job_and_replayed_end(hass: HomeAssistant, setup_entry: Se
     hass.states.async_set(STATUS, "aborted", {"reason": "The job was interrupted"})
     await _settle(hass, 3)
     assert len(done) == 1
+
+
+async def test_end_after_an_end_read_again(hass: HomeAssistant, setup_entry: Setup) -> None:
+    """The end of the job before, read again on a reconnect, is no new end; the end of the running
+    job that follows is one, also with the same state."""
+    _pc_on(hass)
+    _library(hass, ("10", "Alpha"), ("20", "Beta"))
+    await setup_entry()
+    async_mock_service(hass, "mqtt", "publish")
+    done = _catch(hass, EVENT_JOB_DONE)
+    first_end = {**_done(ok=["10"]), "job": "0000000a"}
+    hass.states.async_set(STATUS, "started", {"appids": ["10"], "count": 1, "job": "0000000a"})
+    hass.states.async_set(STATUS, "done", first_end)
+    await _settle(hass)
+    assert len(done) == 1
+
+    # The next job installed its game and runs the library report; HA's MQTT connection drops and
+    # comes back with the cached state and the retained end of the job before
+    installed = {"appid": "20", "position": 1, "count": 1, "percent": 100, "job": "0000000b"}
+    hass.states.async_set(STATUS, "started", {"appids": ["20"], "count": 1, "job": "0000000b"})
+    hass.states.async_set(STATUS, "installed", installed)
+    await _settle(hass)
+    hass.states.async_set(STATUS, "unavailable")
+    hass.states.async_set(STATUS, "installed", installed)
+    hass.states.async_set(STATUS, "done", first_end)
+    await _settle(hass)
+    assert len(done) == 1
+
+    hass.states.async_set(STATUS, "done", {**_done(ok=["20"]), "job": "0000000b"})
+    await _settle(hass)
+    assert len(done) == 2
+    assert done[-1]["updated"] == [{"appid": "20", "name": "Beta"}]
 
 
 async def test_game_started_and_ended(hass: HomeAssistant, setup_entry: Setup) -> None:

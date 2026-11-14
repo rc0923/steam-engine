@@ -1,5 +1,5 @@
 # Steam agent: reports the state of the Steam client and the PC to Home Assistant over MQTT and takes
-# commands from it (see PROTOCOL.md): install:<appids>, uninstall:<appid>, move:<appid>@<letter>,
+# commands from it (see PROTOCOL.md): install:[<job>:]<appids>, uninstall:<appid>, move:<appid>@<letter>,
 # launch:<appid>, library, shutdown, restart, lock, close_games, ping and run:<plugin>[:<arg>].
 # Runs in the background, started by the scheduled task "Steam Engine Agent" at logon. Also starts the
 # library report (library\report.ps1) regularly.
@@ -661,13 +661,16 @@ function Invoke-AgentCommand([string]$command) {
         Start-Script $scriptPath $extra | Out-Null
         return
     }
-    if ($command -match '^install:([0-9]+(?:@[a-z])?(?:,[0-9]+(?:@[a-z])?)*),?$') {
+    if ($command -match '^install:(?:([a-z0-9]{1,16}):)?([0-9]+(?:@[a-z])?(?:,[0-9]+(?:@[a-z])?)*),?$') {
         # install.ps1 runs one job at a time by itself (job lock) and ignores games its running job has.
-        # Each game may name a target drive (<appid>@<letter>, only for a first install), never a path.
+        # The job ID (optional) goes back to HA in every state of the job. Each game may name a target
+        # drive (<appid>@<letter>, only for a first install), never a path.
         # No nested quantifiers in this pattern: it stays linear for any text from MQTT.
-        $ids = $matches[1]
-        Write-Log "Command install: install.ps1 started for $ids."
-        Start-Script $installScript (' -JobAppIds ' + $ids) | Out-Null
+        $jobTag = $matches[1]
+        $ids = $matches[2]
+        $extra = if ($jobTag) { ' -JobId ' + $jobTag } else { '' }
+        Write-Log "Command install: install.ps1 started for $ids$(if ($jobTag) { " (job $jobTag)" })."
+        Start-Script $installScript (' -JobAppIds ' + $ids + $extra) | Out-Null
         return
     }
     if ($command -match '^uninstall:(\d+)$') {

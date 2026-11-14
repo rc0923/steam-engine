@@ -1,7 +1,8 @@
 """Moving a game to another drive (steam_jobs.async_move, steam_move.py): the action and its checks
 before anything goes to the PC, Steam busy from the command on, the progress and the result as the
 PC reports them on steam/move (pushes, the event, the card's attributes), an end read again
-(retained) that is not told twice, a move that goes silent, the install queue and game starts that
+(retained) that is not told twice, the end of the pushed move read after a restart, an end sent late
+that does not answer a new move, a move that goes silent, the install queue and game starts that
 wait for a move."""
 
 from __future__ import annotations
@@ -37,6 +38,7 @@ from .test_jobs_power import (  # noqa: F401 (setup_entry is a fixture)
     _installs,
     _pc_on,
     _settle,
+    _store,
     setup_entry,
 )
 from .test_space import DRIVES, LIBRARY_FREE, _game
@@ -328,6 +330,24 @@ async def test_a_retained_end_of_the_pushed_move_is_told(
 
 
 @pytest.mark.parametrize("expected_lingering_timers", [True])
+async def test_end_of_the_pushed_move_after_a_restart(
+    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup, mqtt_mock: Any
+) -> None:
+    """The end of the move whose progress is on the phone came while HA was down: read retained
+    after the restart, it still replaces the progress push, with the event, once."""
+    _store(hass_storage, move_pushed=STARTED)
+    _entry, pushes, _publishes = await _setup(hass, setup_entry)
+    events = async_capture_events(hass, EVENT_MOVED)
+    _send(hass, "ok", retain=True, new_library=False)
+    await _settle(hass)
+    assert _pushes(pushes)[-1]["title"] == "Steam: moved"
+    assert len(events) == 1
+    _send(hass, "ok", retain=True, new_library=False)
+    await _settle(hass)
+    assert len(events) == 1
+
+
+@pytest.mark.parametrize("expected_lingering_timers", [True])
 async def test_a_refusal_allows_another_try_at_once(
     hass: HomeAssistant, setup_entry: Setup, mqtt_mock: Any
 ) -> None:
@@ -347,6 +367,35 @@ async def test_a_refusal_allows_another_try_at_once(
     assert not _busy(hass)
     assert _attrs(hass)["move"] is None
     assert _attrs(hass)["move_result"]["reason_code"] == "steam_busy"
+
+
+@pytest.mark.parametrize("expected_lingering_timers", [True])
+async def test_a_late_end_does_not_answer_a_new_move(
+    hass: HomeAssistant, setup_entry: Setup, mqtt_mock: Any
+) -> None:
+    """The end of an earlier move of the same game that the PC could not send then (late, sent by the
+    next move before its own messages) is told, but it does not answer the move just sent: that one
+    still counts as running (Steam busy, no second command) until its own messages come."""
+    entry, _pushes_, publishes = await _setup(hass, setup_entry)
+    events = async_capture_events(hass, EVENT_MOVED)
+    jobs = entry.runtime_data.jobs
+    assert await jobs.async_move("20", "e") == {"sent": True}
+    _send(hass, "error", reason_code="copy_failed", late=True, started="2026-11-11T17:00:00+00:00")
+    # Nor does one read retained (after a reconnect)
+    _send(hass, "error", retain=True, reason_code="copy_failed", late=True, started="2026-11-11T16:00:00+00:00")
+    await _settle(hass)
+    assert [e.data["reason"] for e in events] == ["copy_failed"]
+    assert entry.runtime_data.move.active
+    assert _busy(hass)
+    assert _attrs(hass)["move"]["phase"] == "requested"
+    assert await jobs.async_move("20", "e") == {"sent": False, "reason": "job_running"}
+    assert _moves(publishes) == ["move:20@e"]
+
+    _running(hass, "copy", 5)
+    _send(hass, "ok", new_library=False)
+    await _settle(hass)
+    assert not entry.runtime_data.move.active
+    assert [e.data["success"] for e in events] == [False, True]
 
 
 @pytest.mark.parametrize("expected_lingering_timers", [True])

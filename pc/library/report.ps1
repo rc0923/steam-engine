@@ -1,7 +1,8 @@
 # Library report: sends the installed depots per game (steam/depots), the installed Steam games
 # (steam/library) and the update history (steam/history) to Home Assistant, all retained (see
 # PROTOCOL.md). Also notices a Steam job that was interrupted and reports it as 'aborted' on
-# steam/job (or sends the end state the job could not send). Started by the agent (a minute after its
+# steam/job (or sends the end state the job could not send), and sends the end state of a move that
+# could not be sent (move_final.json, on steam/move). Started by the agent (a minute after its
 # start, every 30 minutes, when a manifest is gone, on its command 'library') and by install.ps1 at
 # the end of a job that installed or updated a game; one run at a time (mutex below).
 # ASCII only in this file (Windows PowerShell 5.1 reads .ps1 without BOM as ANSI).
@@ -130,7 +131,11 @@ try {
                 }
                 $what = 'end state of the last job sent late'
                 if (-not $stateBytes) {
-                    $stateBody = [ordered]@{ state = 'aborted'; reason = 'The job was interrupted (PC off or script stopped). Start it again.' }
+                    $stateBody = [ordered]@{ state = 'aborted' }
+                    # The job ID from install.lock: Home Assistant knows which job ended
+                    $lockJob = (Read-SteamInstallMarker $installLock).Job
+                    if ($lockJob) { $stateBody['job'] = $lockJob }
+                    $stateBody['reason'] = 'The job was interrupted (PC off or script stopped). Start it again.'
                     $stateBytes = [System.Text.Encoding]::UTF8.GetBytes(($stateBody | ConvertTo-Json -Compress))
                     $what = "state 'aborted' sent"
                 }
@@ -142,6 +147,26 @@ try {
                 Write-Log "Interrupted Steam job found - $what."
             } catch {
                 Write-Log "Warning: check for an interrupted Steam job failed: $($_.Exception.Message)"
+            } finally {
+                Exit-SteamEngineJobLock $jobLock
+            }
+        }
+    }
+
+    # The end state of a move that could not be sent (MQTT down at its end), kept in move_final.json:
+    # sent now (retained) while no Steam job runs; a move that starts sends it first by itself
+    $moveFinal = Join-Path $jobsDir 'move_final.json'
+    if ([System.IO.File]::Exists($moveFinal)) {
+        $jobLock = Enter-SteamEngineJobLock 0
+        if ($jobLock) {
+            try {
+                if (Send-SteamPendingEnd -Path $moveFinal -BrokerHost $mqttHost -Port $mqttPort -ClientId ($env:COMPUTERNAME.ToLower() + '-steam-move-check') `
+                        -Username $mqttCreds.Username -Password $mqttCreds.Password -Topic $SteamEngineTopic.Move) {
+                    Write-SteamEngineLog (Join-Path $jobsDir 'move.log') 'End state of the last move sent late (report.ps1).'
+                    Write-Log 'End state of the last move sent late.'
+                }
+            } catch {
+                Write-Log "Warning: end state of the last move not sent: $($_.Exception.Message)"
             } finally {
                 Exit-SteamEngineJobLock $jobLock
             }

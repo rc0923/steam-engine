@@ -5,6 +5,7 @@ PC side has not reported. Nothing here waits for the PC (no job is started)."""
 from __future__ import annotations
 
 from datetime import timedelta
+import re
 
 import pytest
 import voluptuous as vol
@@ -348,7 +349,8 @@ async def test_one_steam_account_on_two_pcs(hass: HomeAssistant, aioclient_mock:
         async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=3))
         await hass.async_block_till_done()
     installs = [c.data for c in publishes if str(c.data.get("payload", "")).startswith("install:")]
-    assert installs == [{"topic": "steam/pc/kinderpc/agent/command", "payload": "install:50,"}]
+    assert [c["topic"] for c in installs] == ["steam/pc/kinderpc/agent/command"]
+    assert re.fullmatch(r"install:[0-9a-f]{8}:50,", installs[0]["payload"])  # with the job ID
     # A new purchase: it may go to the Kinder-PC's overflow drive (steam_jobs.py)
     assert kids.runtime_data.jobs.purchased == ["50"]
     assert first.runtime_data.jobs.purchased == []

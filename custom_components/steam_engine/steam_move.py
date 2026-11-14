@@ -8,7 +8,9 @@ the broker delivers live has the retain flag off, the retained copy a new subscr
 queue moves on); a retained one only ends a move seen running (or the one just sent, when the PC
 answered while the connection was down) and is kept as the last result. An end is handled once (its
 "started", state, reason_code and updated): the same end read again is skipped, while a later end of
-the same move (move.ps1 -Recover finishing a move that could not be taken back) is news.
+the same move (move.ps1 -Recover finishing a move that could not be taken back) is news. An end the PC
+sends late (late: it could not send it when its move ended) never answers a move just sent, also one
+of the same game.
 
 A move counts as running from the command until its first message (at most REQUEST_WAIT: the PC
 may need that long to wake, the job waits up to 3 minutes for another Steam job), while running
@@ -267,9 +269,15 @@ class SteamMove(Part):
         if self.running is not None and str(self.running.get("started") or "") == started:
             self.running = None
         # A retained end not handled before answers the move sent when the connection dropped in
-        # between; one sent before the subscription could be an old end read for the first time
+        # between; one sent before the subscription could be an old end read for the first time. An
+        # end sent late (late: the PC could not send it at the end of its move) never answers it.
         requested = self._requested
-        answered = requested is not None and requested["appid"] == data["appid"] and (live or requested["subscribed"])
+        answered = (
+            requested is not None
+            and requested["appid"] == data["appid"]
+            and not data.get("late")
+            and (live or requested["subscribed"])
+        )
         if answered:
             self._requested = None
         if self.last_end is None or live or str(data.get("updated") or "") >= str(self.last_end.get("updated") or ""):

@@ -14,10 +14,12 @@
 
 Every event also has "pc": the PC's name ("" for the PC without a name).
 
-Every game is {appid, name}. Here: the job end (only one that came from the PC just now, not one read
-again after a restart or an MQTT reconnect) and the games that start and end; the update check
-(steam_updates.py), the owned games (steam_owned.py) and the uninstall and move results
-(steam_notify.py) fire theirs with fire(); a move result only when it came from the PC just now.
+Every game is {appid, name}. Here: the job end (only one that is news, steam_progress.py: it came
+from the PC just now, or it is the end of the job handed over that came while HA was not listening;
+not an older end read again after a restart or an MQTT reconnect) and the games that start and end;
+the update check (steam_updates.py), the owned games (steam_owned.py) and the uninstall and move
+results (steam_notify.py) fire theirs with fire(); a move result only when it is news (it came from
+the PC just now, or it ends the move whose progress was pushed).
 """
 
 from __future__ import annotations
@@ -112,7 +114,8 @@ class SteamEvents(Part):
         state = new.state
         if state == protocol.ERROR and new.attributes.get("appid") is not None:
             self._reasons[str(new.attributes["appid"])] = str(new.attributes.get("reason_code") or "")
-        if old is not None and old.state == state:
+        # An end that is news after another end (e.g. one read again just before) is a new end
+        if old is not None and old.state == state and state not in protocol.ENDED:
             return
         if state == protocol.STARTED:
             self._reasons = {}

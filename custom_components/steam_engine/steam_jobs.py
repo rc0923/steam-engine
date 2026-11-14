@@ -9,17 +9,22 @@ by push, steam_notify.py), auto_update (games whose updates start without asking
 automatic work put there, see below), auto_added_new (those of them that are new purchases) and
 auto_quiet (games the automatic updates handed out and nobody asked for by hand since: with the
 option "automatic updates quiet" their jobs push only on a failure, steam_notify.py), targets
-(the drive a game asked for by hand is installed to, see below) and purchased (new purchases that
-may go to the overflow drive, see below).
+(the drive a game asked for by hand is installed to, see below), purchased (new purchases that
+may go to the overflow drive, see below), job_id (the job ID of the job handed to the PC last, or
+of the job seen running since), end_id (the job whose end was told last; both for
+steam_progress.py) and move_pushed (the move whose progress push is out, steam_notify.py).
 
 A job ends with done or done_with_errors, whose result lists name its games, or with aborted. The
 job list keeps every game handed to the PC until an end names it; what is open goes out again (with
 the queue) once no job runs and the agent is online. So an interrupted job (aborted, or a PC that
 went off in the middle) goes on the next time the PC is on, as Steam itself goes on with a download
-it did not finish, and a hand-over a reload stopped goes out again. Only end states are retained:
-an end read again after a restart of HA or an MQTT reconnect (steam_progress.py tells) only takes
-the games it names off the job list, without pushes. The PC side leaves out games of a job that runs
-or just ended, so a command sent again does no harm.
+it did not finish, and a hand-over a reload stopped goes out again. Each hand-over gives the job a
+new job ID, which the PC sends back in every state; a job seen running (a state that came just now)
+is the one whose end counts, its job ID is taken over. Only an end that is news counts
+(steam_progress.py): one that came just now, or the end of that job that came while HA was not
+listening (a restart of HA, an MQTT reconnect), each once. An older end read again leaves the lists
+as they are, also when it names games of the job list (the next job of the same game). The PC side
+leaves out games of a job that runs or just ended, so a command sent again does no harm.
 
 Active hours (active_hours.py): automatic work, that is the automatic updates (with their second
 try) and new purchases installed by themselves, starts only while the window is open. Outside it
@@ -71,6 +76,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 import json
 import logging
+import secrets
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -113,6 +119,9 @@ SEND_WAIT = timedelta(seconds=60)  # per try: the agent must report a state of t
 # A clear of the launch note the broker did not take is sent again after this time
 LAUNCH_NOTE_RETRY = timedelta(minutes=1)
 QUEUE_DELAY = 20  # seconds after the end of a job before the queue moves on (unless a job starts)
+# Seconds after an end naming a running game the agent does not show yet: it reads the running game
+# once a round (20 s), so it shows it by then; one closed before that it never shows
+GAME_SEEN_WAIT = 30
 AUTO_TRIES = 2  # automatic jobs per game and public state (a second try after a failed one)
 # After a successful move: the library is asked for if it does not show the game on its new drive by then
 MOVE_LIBRARY_CHECK = timedelta(seconds=90)
@@ -128,6 +137,9 @@ AUTO_NEW = "auto_added_new"  # of AUTO_ADDED: new purchases (the others are upda
 AUTO_QUIET = "auto_quiet"  # games of the automatic updates not asked for by hand since
 TARGETS_KEY = "targets"  # {appid: drive letter} of games in JOB, QUEUE or WAITING
 PURCHASED = "purchased"  # new purchases of JOB, QUEUE or WAITING that may go to the overflow drive
+JOB_ID_KEY = "job_id"  # the job handed to the PC last or seen running since (steam_progress.job_id)
+END_ID_KEY = "end_id"  # the job whose end was told last (steam_progress.end_id)
+MOVE_PUSHED = "move_pushed"  # "started" of the move whose progress push is out (steam_notify.py)
 OPEN_LISTS = (JOB, QUEUE, WAITING)  # a game in one of them keeps its target
 SORTED_LISTS = (REPORTED, AUTO_UPDATE)  # the others keep the order of the requests
 
@@ -196,6 +208,7 @@ class SteamJobs(Part):
         self._note_until: datetime | None = None  # end of a note that may still be on the broker
         self._lock = asyncio.Lock()  # one job hand-over at a time; later calls wait their turn
         self._queue_timer: CALLBACK_TYPE | None = None
+        self._game_timer: CALLBACK_TYPE | None = None  # see _wait_or_queue
         self._was_running = False
         self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, names.store_key)
         self._lists: dict[str, list[str]] = {
@@ -211,6 +224,7 @@ class SteamJobs(Part):
         }
         self._auto_tries: dict[str, tuple[str, int]] = {}
         self._targets: dict[str, str] = {}
+        self._move_pushed = ""
         self._draining = False  # _install_waiting runs
         self._uninstall_sent: dict[str, datetime] = {}
         self._move_sent: dict[str, datetime] = {}  # against a double tap; dropped once the PC answers
@@ -245,6 +259,9 @@ class SteamJobs(Part):
                 if str(appid) in present and protocol.valid_drive(drive)
             }
         self._lists[PURCHASED] = [i for i in self._lists[PURCHASED] if i in self._open_ids()]
+        self.progress.job_id = str(data.get(JOB_ID_KEY) or "")
+        self.progress.end_id = str(data.get(END_ID_KEY) or "")
+        self._move_pushed = str(data.get(MOVE_PUSHED) or "")
 
     @callback
     def async_start(self) -> None:
@@ -258,6 +275,7 @@ class SteamJobs(Part):
         self._unsubs.append(self.hass.bus.async_listen(EVENT_CHECK_DONE, self._on_check_done))
         self._unsubs.append(self.hours.async_add_listener(self._on_hours))
         self._unsubs.append(self._cancel_queue_timer)
+        self._unsubs.append(self._cancel_game_timer)
         self._unsubs.append(self._cancel_note_timer)
         self._unsubs.append(self.move.async_add_listener(self._on_move_change))
         self._unsubs.append(self.move.async_add_move_listener(self._on_move))
@@ -267,12 +285,9 @@ class SteamJobs(Part):
         # or the option switched off since): nothing of this run set it
         start_task(self.hass, self._entry, self._clear_launch_note(at_start=True), "launch note")
         self._was_running = self.progress.job_running
-        # The job state as found after a restart or reload: settle the lists like after an end
-        # read again (a running job ends later with a state change)
-        status = self.hass.states.get(self.agent.install_status)
-        if status is not None and status.state in protocol.ENDED:
-            start_task(self.hass, self._entry, self._job_ended(status.state, dict(status.attributes), False), "job end")
-        # What is open goes out once no job runs (also a hand-over a reload stopped)
+        # The end found after a restart or reload is told by steam_progress.async_found_end once every
+        # part listens, when it is news. What is open goes out once no job runs (also a hand-over a
+        # reload stopped)
         if self._has_open():
             self._schedule_queue()
         # Automatic work that waited for the active hours, which are open now
@@ -321,6 +336,17 @@ class SteamJobs(Part):
     def auto_quiet(self) -> set[str]:
         """Games the automatic updates handed out that nobody asked for by hand since."""
         return set(self._lists[AUTO_QUIET])
+
+    @property
+    def move_pushed(self) -> str:
+        """The "started" of the move whose progress push is out (steam_notify.py), "" when none."""
+        return self._move_pushed
+
+    async def async_set_move_pushed(self, started: str) -> None:
+        """Keep the move whose progress push is out ("" when none), also over a restart of HA."""
+        if started != self._move_pushed:
+            self._move_pushed = started
+            await self._save()
 
     def auto_tries_used(self, appid: str) -> bool:
         """The automatic updates tried this game as often as they may for its public state."""
@@ -380,6 +406,9 @@ class SteamJobs(Part):
                 **self._lists,
                 AUTO_TRIES_KEY: {appid: [state, n] for appid, (state, n) in self._auto_tries.items()},
                 TARGETS_KEY: dict(self._targets),
+                JOB_ID_KEY: self.progress.job_id,
+                END_ID_KEY: self.progress.end_id,
+                MOVE_PUSHED: self._move_pushed,
             }
         )
 
@@ -463,7 +492,8 @@ class SteamJobs(Part):
 
     @callback
     def _on_job_state(self, _old: State | None, new: State, live: bool) -> None:
-        """A change of the job state (steam_progress.py, before it evaluates busy again)."""
+        """A change of the job state (steam_progress.py, before it evaluates busy again). An end that
+        is no news (told already, or an older one read again) leaves the lists as they are."""
         if live and new.state == protocol.STARTED:
             self._fail_codes = {}
         elif live and new.state == protocol.ERROR and new.attributes.get("appid") is not None:
@@ -471,21 +501,27 @@ class SteamJobs(Part):
         if protocol.job_active(new.state, new.attributes):
             if live:
                 self._cancel_queue_timer()  # a job runs; its end moves the queue
+                job = protocol.job_id(new.attributes)
+                if job and job != self.progress.job_id:
+                    # The job that runs is the one whose end counts: the PC leaves out the games of
+                    # a command sent while it ran unseen (after a restart of HA, between two games)
+                    self.progress.job_id = job
+                    start_task(self.hass, self._entry, self._save(), "job ID")
             return
-        if new.state not in protocol.ENDED:
+        if not live or new.state not in protocol.ENDED:
             return
         # Before the pushes of this end (steam_notify.py starts after this part): they leave out
         # the games that go to the overflow drive
-        overflow = self._overflow_plan(new.attributes) if live and new.state in protocol.FINISHED else {}
+        overflow = self._overflow_plan(new.attributes) if new.state in protocol.FINISHED else {}
         self.overflow_now = overflow
         # Something may follow: Steam stays busy from now until the queue moved on
-        if self._has_open() or overflow or (live and new.attributes.get("game_running")):
+        if self._has_open() or overflow or new.attributes.get("game_running"):
             self._schedule_queue()
         # Not eager: the pushes of this change see the lists as they were
         start_task(
             self.hass,
             self._entry,
-            self._job_ended(new.state, dict(new.attributes), live, overflow),
+            self._job_ended(new.state, dict(new.attributes), overflow),
             "job end",
             eager=False,
         )
@@ -526,25 +562,24 @@ class SteamJobs(Part):
             plan[appid] = Overflow(letter, full, reason)
         return plan
 
-    async def _job_ended(
-        self, state: str, attrs: dict[str, Any], live: bool, overflow: dict[str, Overflow] | None = None
-    ) -> None:
+    async def _job_ended(self, state: str, attrs: dict[str, Any], overflow: dict[str, Overflow] | None = None) -> None:
+        """A job end that is news (steam_progress.py)."""
         job = self._list(JOB)
         if state == protocol.ABORTED:
-            # Interrupted (PC off, script stopped): its games stay and go out again with the queue.
-            # An 'aborted' read again may be about an older job; the PC leaves out what runs.
+            # Interrupted (PC off, script stopped): its games stay and go out again with the queue
             remaining = job
         else:
             results = protocol.result_appids(attrs)
-            # The games the end names are done with. A live end without result lists ends the job.
-            remaining = [i for i in job if i not in results] if results or not live else []
+            # The games the end names are done with. An end without result lists ends the job.
+            remaining = [i for i in job if i not in results] if results else []
         # No await from reading the job list to writing it (async_install may take the queue in
         # between). Games not started because a game ran go to after_game or the queue first, so
         # they keep their targets when they leave the job list.
-        changed = self._wait_or_queue(parse_appids(attrs.get("game_running") or [])) if live else False
-        if live and state != protocol.ABORTED:
+        changed = self._wait_or_queue(parse_appids(attrs.get("game_running") or []), str(attrs.get("game_appid") or ""))
+        if state != protocol.ABORTED:
             changed = self._give_up_without_space(attrs) or changed
-        if self._put(JOB, remaining) or changed:
+        # An end with a job ID: steam_progress.end_id is kept as told
+        if self._put(JOB, remaining) or changed or protocol.job_id(attrs):
             await self._save()
             self._notify_listeners()
         # Quiet only while the game is still open (a second try marks it again)
@@ -577,15 +612,42 @@ class SteamJobs(Part):
         if was_running and not self._was_running and self._has_open():
             self._schedule_queue()
 
-    def _wait_or_queue(self, game_running: list[str]) -> bool:
-        """Games not started because a game was running (in memory only; True when a list changed)."""
+    def _wait_or_queue(self, game_running: list[str], playing: str) -> bool:
+        """Games not started because a game was running (in memory only; True when a list changed).
+        They wait for the game to close when the agent shows one, or when the end names the game
+        running as it was sent (playing, its game_appid): a game started during the job ends it
+        before the agent's next round shows the game. If the agent still shows none GAME_SEEN_WAIT
+        later, that game was closed before it showed it: what waits goes out then."""
         if not game_running:
             return False
-        if self.game_running():
+        if self.game_running() or playing:
+            if not self.game_running():
+                self._start_game_timer()
             _LOGGER.info("Not started because a game runs, waiting for it to close: %s", game_running)
             return self._put(WAITING, self._list(WAITING) + game_running)
         # the game was closed in the meantime: next job
         return self._put(QUEUE, self._list(QUEUE) + game_running)
+
+    @callback
+    def _start_game_timer(self) -> None:
+        """Look at after_game again in GAME_SEEN_WAIT s. Steam counts as busy meanwhile, as before
+        the queue moves on."""
+        if self._game_timer is None:
+            self._game_timer = async_call_later(self.hass, GAME_SEEN_WAIT, self._on_game_timer)
+            self.progress.set_handover(True)
+
+    @callback
+    def _cancel_game_timer(self) -> None:
+        if self._game_timer is not None:
+            self._game_timer()
+            self._game_timer = None
+            self.progress.set_handover(False)
+
+    @callback
+    def _on_game_timer(self, _now: datetime) -> None:
+        self._game_timer = None
+        self._drain_waiting()
+        self.progress.set_handover(False)
 
     @callback
     def _on_agent_or_game(self, event: Event) -> None:
@@ -791,14 +853,18 @@ class SteamJobs(Part):
 
     async def _send(self) -> bool:
         """Hand the job list to the agent: up to SEND_TRIES commands, each waiting for a state of
-        the job. Steam counts as busy meanwhile, so nothing shuts the PC down before it starts."""
+        the job. Steam counts as busy meanwhile, so nothing shuts the PC down before it starts. The
+        job gets a new job ID (kept before it goes out), the same in every try."""
         self.progress.set_handover(True)
         try:
+            # progress.job_id may change meanwhile (a job seen running, _on_job_state)
+            job_id = self.progress.job_id = secrets.token_hex(4)
+            await self._save()
             for attempt in range(1, SEND_TRIES + 1):
                 job = self._list(JOB)
                 if not job:
                     return True  # ended meanwhile
-                await self._try_publish(protocol.install_command(job, self._targets))
+                await self._try_publish(protocol.install_command(job, self._targets, job_id))
                 if await wait_until(lambda sent=job: self._accepted(sent), SEND_WAIT):
                     _LOGGER.info("Steam job %s accepted (try %s)", job, attempt)
                     return True

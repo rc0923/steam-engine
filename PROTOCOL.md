@@ -19,14 +19,14 @@ Retained topics keep their last message, so Home Assistant has the state again a
 | `steam/depots` | yes | `report.ps1` | installed depots per game with their manifest IDs, `{"<appid>": {"<depot>": "<manifest id>"}}`; sent just before `steam/library`. The update check compares them with the public manifests, because an update of a single depot can keep the build ID. Not part of the library sensor (its attributes stay small) |
 | `steam/history` | yes | `report.ps1` | recent installs and updates |
 | `steam/uninstall` | no | `uninstall.ps1` | uninstall result |
-| `steam/move` | end states only, QoS 1 | `move.ps1` | progress and result of moving a game to another drive, see below |
+| `steam/move` | end states only, QoS 1 | `move.ps1`, `report.ps1` (an end state `move.ps1` could not send) | progress and result of moving a game to another drive, see below |
 | `steam/launch_pending` | yes, QoS 1 | HA (set and clear), lock script (clear) | note that a game start from Home Assistant woke the PC, so the lock at logon is left out once, see below |
 
 ## Commands (`steam/agent/command`)
 
 | Command | Effect |
 |---|---|
-| `install:<appid>[@<letter>],<appid>[@<letter>]` | install or update these games with the Steam client (an app ID given twice counts once: its first part counts). `@<letter>` is the target drive of a first install, a lower-case letter like `install:440@e,570` (never a path): the game goes to the Steam library on that drive (several there: the same one `drives` names), never to another drive; a drive without a library gets a new one, `<letter>:\SteamLibrary` (see *New library* below); without `@<letter>` to Steam's default library. An installed game stays where it is and ignores the target. One job at a time: games the running job has, or a job that ended since the command came, are left out (so the same command sent again runs once); the others wait for a running install job, and up to 10 minutes for anything else (an uninstall or a move; a longer move makes them fail with `job_running`). Nothing is sent on `steam/job` while they wait |
+| `install:[<job>:]<appid>[@<letter>],<appid>[@<letter>]` | install or update these games with the Steam client (an app ID given twice counts once: its first part counts). `<job>` is the job ID Home Assistant gives each job it hands over (1 to 16 lower-case letters and digits, e.g. `install:3f9a0c1e:440,570`): every state of the job carries it as `job` (see *Job state*); a job started without one sends none. `@<letter>` is the target drive of a first install, a lower-case letter like `install:440@e,570` (never a path): the game goes to the Steam library on that drive (several there: the same one `drives` names), never to another drive; a drive without a library gets a new one, `<letter>:\SteamLibrary` (see *New library* below); without `@<letter>` to Steam's default library. An installed game stays where it is and ignores the target. One job at a time: games the running job has, or a job that ended since the command came, are left out (so the same command sent again runs once); the others wait for a running install job, and up to 10 minutes for anything else (an uninstall or a move; a longer move makes them fail with `job_running`). Nothing is sent on `steam/job` while they wait |
 | `library` | send the library again |
 | `uninstall:<appid>` | uninstall a game |
 | `move:<appid>@<letter>` | move an installed game to the Steam library on drive `<letter>` (a lower-case letter like `move:440@e`, never a path); a drive without a library gets a new one, `<letter>:\SteamLibrary`. See *Move* below |
@@ -152,7 +152,7 @@ interface for this, so the job writes what Steam's storage manager writes:
 | `error` | one game failed (always with `appid` and `position`) |
 | `done` | job finished |
 | `done_with_errors` | job finished; at least one game failed, had not enough space or was not started because a game was running. Also when the job itself failed: then `failed` holds all games not handled yet, with `reason` and `reason_code` |
-| `aborted` | job was interrupted (PC off, script stopped); sent by `report.ps1` when it finds `install.lock` of a job that no longer runs |
+| `aborted` | job was interrupted (PC off, script stopped); sent by `report.ps1` when it finds `install.lock` of a job that no longer runs, with the job's `job` from there |
 
 Every job that sent `started` ends with `done`, `done_with_errors` or `aborted`. If `install.ps1`
 cannot send its end state for about a minute (MQTT down), it keeps it in `jobs\install_final.json`;
@@ -162,14 +162,37 @@ holds paused or queued is not skipped: the job starts it with `steam://validate/
 While a game downloads, `downloading` is sent every 10 seconds, also unchanged: only end states are
 retained, so after a restart of Home Assistant or an MQTT reconnect a running job shows again within
 seconds. The integration counts a job as running from `started` to its end, also while it reports
-`installed`, `skipped` or `error` (with `position`) between two games; it compares the result lists
-of an end state with the games it sent, so an end read again after a restart is not taken for the
-end of a newer job.
+`installed`, `skipped` or `error` (with `position`) between two games.
+
+Every state carries the job ID of the command as `job`, also the end kept in `install_final.json`
+and the `aborted` of `report.ps1` (from `install.lock`). The integration gives each job it hands over
+a new one and keeps it, with the job ID of the end it told last (`job_id` and `end_id` in its store,
+`steam_progress.py`). A state of a running job that comes just now with another job ID makes that
+job `job_id`: the PC left out the games of a command sent while it ran unseen (e.g. right after a
+restart of Home Assistant, between two of its games). An end is news once: when it comes just now,
+or, read again after a restart of Home Assistant or an MQTT reconnect, when it is the end of `job_id`
+that was not told yet (it came while HA was not listening). Then it settles the job list and is told
+(result push, event `steam_engine_job_done`) like an end that came live. Any other end read again
+changes nothing: an older end does not end a newer job of the same game. No clock of the PC is
+compared with Home Assistant's.
+
+Time limits of a game (`install.ps1`): Steam must show activity for the game within 5 minutes
+(`download_not_started`), an error Steam reports must be followed by real progress (32 MB written or
+read by `steam.exe`) within 10 minutes (`steam_error`; Steam retries by itself, and the log lines of
+its failing retries are no progress), and there must be progress at least once an hour
+(`no_progress`; a log line of the game counts too while no error waits). Time the PC slept
+(standby, hibernation) counts for none of them. When Steam holds the download because a game was
+started meanwhile (`content_log.txt`: result `Suspended` with the reason `Disabled (Suspended)` or
+none, while a game runs), the game ends as `game_running` at once, as when the game ran before. Held
+behind another download (`Priority (Suspended)`, `Shader Priority (Suspended)`) the job waits on, as
+Steam goes on with the game after it (that download's bytes count as progress); a download held
+without a running game (e.g. paused in Steam) stays until `no_progress`.
 
 Attributes:
 
 | Field | Content |
 |---|---|
+| `job` | the job ID of the command (every state; missing for a job started without one) |
 | `appids`, `count` | the app IDs of the job and their number |
 | `position`, `appid` | the current game and its place in the job |
 | `percent` | download progress of the current game |
@@ -184,6 +207,7 @@ Attributes:
 | `no_space` | list of `{appid, needed_gb, free_gb, drive}`; `needed_gb` includes the reserve (the missing part of the game plus max(5 GB, 10 % of its size)), `drive` is the letter in upper case (`"F:"`) |
 | `new` | app IDs installed for the first time |
 | `game_running` | app IDs not started because a game was running |
+| `game_appid` | with `game_running`: the app ID of the game running when the end was sent (missing when none runs by then). Home Assistant then waits for that game to close before it sends the games again, also while the agent does not report it yet (it reads `RunningAppID` once a round); if the agent still reports no game 30 s later, the game was closed before that and they go out |
 
 `reason_code` (`reason` stays the English text):
 
@@ -196,17 +220,17 @@ Attributes:
 | `library_not_created` | a first install to a drive without a library: the new library could not be added, or Steam did not load it; `libraryfolders.vdf` was put back |
 | `library_config_lost` | a first install to a drive without a library: after the start Steam no longer listed a library from before; `libraryfolders.vdf` was put back from the backup (when the client did not exit, `reason` names the backups to put back by hand) |
 | `steam_busy` | `skipped`: the Steam client works on the game right now |
-| `game_running` | `skipped`: a game is running |
+| `game_running` | `skipped`: a game is running, or one was started while Steam worked on the game and Steam holds the download |
 | `install_folder_unknown` | a first install without app info from api.steamcmd.net |
 | `no_space` | `skipped`: not enough space (with `needed_gb`, `free_gb`, `drive`) |
 | `steam_did_not_exit` | the Steam client did not exit for the restart a first install needs |
 | `manifest_not_written` | the manifest for a first install could not be written |
 | `steam_not_logged_on` | the Steam client did not log on |
 | `not_installed_after` | Steam ended without the game installed |
-| `steam_error` | Steam reported an error it did not get past |
+| `steam_error` | Steam reported an error it did not get past (no real progress within 10 minutes) |
 | `download_not_started` | Steam never started the download |
 | `steam_not_running` | the Steam client is not running |
-| `no_progress` | no progress for the idle time |
+| `no_progress` | no progress for the idle time (an hour) |
 | `unexpected_error` | an unexpected error with this game |
 | `job_failed` | `done_with_errors`: the job stopped unexpectedly |
 | `job_running` | `done_with_errors`: another Steam job (not an install) held the job lock for more than 10 minutes |
@@ -392,6 +416,7 @@ Every message is JSON with these fields:
 | `from` | the drive the game is on, like `"F:"` (`null` when not known) |
 | `drive` | the target drive, like `"E:"` |
 | `updated` | time of the message, ISO 8601 in UTC with `+00:00` |
+| `late` | only in an end state sent late from `move_final.json`: `true` |
 
 `running` (not retained, about every 5 s while the job runs, also while Steam is closed or starting;
 only while the Steam client exits there can be a gap of up to 2.5 minutes):
@@ -449,6 +474,13 @@ A move interrupted by force (PC off) before the switch sends no end state: the s
 (the next move of the game mirrors it again, other moves delete it), the source is untouched. From
 the switch on the journal finishes or takes it back.
 
+An end state that cannot be sent within about 20 s (broker or network down) is kept in
+`jobs\move_final.json`, as it would have gone out plus `"late": true`. The next `move.ps1` sends it
+(retained) before anything else, under the job lock, and so does `report.ps1` while no Steam job runs;
+the file stays until it was sent. Home Assistant handles it once by `started`, `state`, `reason_code`
+and `updated` (see below; `late` is not part of that), also when the first try reached the broker
+after all, and never takes it for the answer to a move just sent, also one of the same game.
+
 **In Home Assistant** (`steam_move.py`, `steam_jobs.async_move`): a move counts as running from the
 command until its first message (5 minutes at most), while `running` messages come and while the
 agent reports `steam_moving`; one without a `running` message for 5 minutes counts as ended (`running`
@@ -457,8 +489,9 @@ counts as busy (no shutdown), installs wait in the queue and games are not start
 `moving`). Only an end delivered live (retain flag off) is told: the push (start and progress as kind
 "progress", the end as kind "result", tag `steam_engine_move`) and the event `steam_engine_moved`; a
 retained end read again after a restart of HA or a reconnect is only the last result, except for the
-end of the move whose progress was pushed (it came while the connection was down) and one answering
-the move just sent. An end is handled once by `started`, `state`, `reason_code` and `updated`, so the
+end of the move whose progress was pushed (it came while HA was not listening; that move is kept over
+a restart of HA, `move_pushed` in the store) and one answering the move just sent (never one sent
+late). An end is handled once by `started`, `state`, `reason_code` and `updated`, so the
 later end of a move finished by `-Recover` (after `rollback_failed`) is told too. The download progress sensor carries the running move (`move`) and the last end
 (`move_result`) for the card. Before sending, the action `steam_engine.move` answers without a command
 what HA knows already: `invalid_appid`, `invalid_drive`, `not_installed`, `drive_unavailable` (the

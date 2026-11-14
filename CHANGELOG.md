@@ -49,6 +49,22 @@
 - `Uninstall-SteamEngine.ps1` stops while a move is not finished (naming the game, both libraries
   and a drive that is missing, with the way out when it is gone for good) and names the manifests of
   failed installs that no job removes after the uninstall.
+- Every state of an install job carries the job ID Home Assistant gives the job (`job`, from the
+  command `install:<job>:<appids>`), also the end kept in `install_final.json` and the `aborted` of
+  `report.ps1` (from `install.lock`).
+- A game whose download Steam holds because a game was started meanwhile (`Suspended` with the
+  reason `Disabled (Suspended)` or none) ends as `game_running` at once, the end naming the game
+  running then (`game_appid`), so Home Assistant sends it again once that game is closed; before, it
+  failed after 10 minutes (`steam_error`) or an hour (`no_progress`). Held behind another download
+  (`Priority (Suspended)`) the job waits on as before.
+- After an error only real progress (32 MB written or read) counts as Steam getting past it, no
+  longer the log lines of its retries: an error that stays ends the game with `steam_error` after
+  10 minutes instead of holding the job.
+- Time the PC slept during a job counts for none of its time limits: after standby a download no
+  longer ends at once with `no_progress` or `download_not_started`.
+- The end state of a move that could not be sent (broker or network down at its end) is kept in
+  `jobs\move_final.json` and sent later (`late`) by the next move or `report.ps1`; before, it was
+  lost. Home Assistant never takes such an end for the answer to a new move of the same game.
 
 ### Fixes (integration)
 
@@ -74,6 +90,17 @@
   longer cleared when Home Assistant starts before its MQTT connection is up.
 - The minimum time after a wake also applies with a wake entity that is off again right away (a
   switch giving a pulse) and with a wake path of one's own.
+- Job ends are told by their job ID, each once: an older end read again after a restart of HA or an
+  MQTT reconnect no longer takes the games of a newer job of the same game off the job list (the job
+  was lost); the end of the job handed over (or of the job seen running, when the PC left out a
+  command sent while it ran unseen) that came while HA was not listening is told after all (result
+  push in place of the progress push, event `steam_engine_job_done`); and a job's end right after the
+  end of the job before was read again is no longer lost for the event and the push.
+- Games not started because a game ran wait for it to close also when the agent does not report the
+  game yet (the end names it, `game_appid`), instead of going out again at once and ending a second
+  time; if the agent still reports no game 30 s later, it was closed meanwhile and they go out.
+- The end of a move whose progress push is out is told after a restart of HA too, so its progress
+  push no longer stays.
 
 ### Fixes (dashboard card)
 

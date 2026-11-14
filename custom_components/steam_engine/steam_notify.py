@@ -8,12 +8,17 @@ With the option "automatic updates quiet" a job of only games the automatic upda
 goes on by itself); its result is pushed when a game had too little space, or failed on its last
 automatic try. The update push then leaves the automatic updates out.
 
+Job pushes follow the news of steam_progress.py: the end of the job handed over that came while HA
+was not listening (a restart of HA, an MQTT reconnect) is told once, its result replacing the
+progress push; an older end read again is not.
+
 A move (steam_move.py) pushes with its own tag: its start and progress (kind progress, a new push on
 each phase and each 10 % step of the copy), its result (kind result; without it the progress push is
-cleared). Only what came from the PC just now: an end read again after a restart of HA is not told,
-unless it ends the move whose progress was pushed (its end came while the MQTT connection was down).
-A move that counts as ended without an end (silent) clears its progress push. Moves are always asked
-for by hand, so the quiet option does not apply.
+cleared). Only what came from the PC just now: an end read again after a restart of HA or a
+reconnect is not told, unless it ends the move whose progress was pushed (its end came while HA was
+not listening; that move is kept over a restart, steam_jobs.move_pushed). A move that counts as
+ended without an end (silent) clears its progress push. Moves are always asked for by hand, so the
+quiet option does not apply.
 """
 
 from __future__ import annotations
@@ -129,8 +134,9 @@ class SteamNotify(Part):
         # reason code of each game that failed (for the result)
         self._job_new: dict[str, bool] = {}
         self._reasons: dict[str, str] = {}
-        # The move pushed last: (started, phase, percent step), so each step is pushed once
-        self._move_pushed: tuple[str, str, int] | None = None
+        # The move pushed last: (started, phase, percent step), so each step is pushed once. After a
+        # restart of HA only its started is known (kept in steam_jobs.py's store)
+        self._move_pushed: tuple[str, str, int] | None = (jobs.move_pushed, "", -1) if jobs.move_pushed else None
         self.no_space = NoSpace(self)
 
     # --- lifecycle -------------------------------------------------------------------------
@@ -201,12 +207,12 @@ class SteamNotify(Part):
 
     @callback
     def _on_job_state(self, old: State | None, new: State, live: bool) -> None:
-        """A change of the job state; only one that came from the PC just now is told (an end read
-        again after a restart of HA or an MQTT reconnect is not, steam_progress.py)."""
+        """A change of the job state; only news is told (steam_progress.py: not an older end read
+        again after a restart of HA or an MQTT reconnect). An end after an end is a new end."""
         if not live:
             return
         state = new.state
-        if old is None or old.state != state:
+        if old is None or old.state != state or state in protocol.ENDED:
             if state == protocol.STARTED:
                 self._started(new.attributes)
             elif state in protocol.FINISHED:
@@ -521,13 +527,20 @@ class SteamNotify(Part):
             },
         )
 
+    def _set_move_pushed(self, pushed: tuple[str, str, int] | None) -> None:
+        """The move whose progress push is out; its started is kept over a restart of HA."""
+        self._move_pushed = pushed
+        started = pushed[0] if pushed is not None else ""
+        if started != self.jobs.move_pushed:
+            start_task(self.hass, self._entry, self.jobs.async_set_move_pushed(started), "move push")
+
     @callback
     def _on_move(self, kind: str, data: dict[str, Any], live: bool) -> None:
         # The move whose progress is on the phone (not told yet when its end comes retained)
         pushed = self._move_pushed is not None and self._move_pushed[0] == str(data.get("started") or "")
         if kind == "silent":
             if pushed:
-                self._move_pushed = None
+                self._set_move_pushed(None)
                 self._clear(TAG_MOVE)  # nothing more will come: the progress push must not stay
             return
         if not live and not (kind == "ended" and pushed):
@@ -541,7 +554,7 @@ class SteamNotify(Part):
         drives = drives_of(self.hass, self.names)
         total = data.get("total_gb")
         size = self.tx("move_size", size=_whole(_num(total, 0))) if _num(total, 0) > 0 else ""
-        self._move_pushed = (str(data.get("started") or ""), str(data.get("phase") or ""), 0)
+        self._set_move_pushed((str(data.get("started") or ""), str(data.get("phase") or ""), 0))
         self._move_push(
             PUSH_PROGRESS,
             self.tx("move_started_title", name=self._move_name(data)),
@@ -580,7 +593,7 @@ class SteamNotify(Part):
         """The end of a move: the event, and the result push. A move started from the push "not
         enough space" (no_space.py) adds what follows for the game that waits for it; that push
         then comes whatever kinds are chosen (the answer to a button)."""
-        self._move_pushed = None
+        self._set_move_pushed(None)
         ok = data.get("state") == "ok"
         name = self._move_name(data)
         fire(

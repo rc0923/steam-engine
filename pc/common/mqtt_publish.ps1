@@ -1215,20 +1215,22 @@ function Exit-SteamEngineJobLock($Mutex) {
     try { $Mutex.Dispose() } catch { }
 }
 
-# install.lock: the PID of the install job and its app IDs (ASCII, one line each)
-function Write-SteamInstallMarker([string]$Path, $AppIds) {
-    [System.IO.File]::WriteAllText($Path, ("{0}`r`n{1}`r`n" -f $PID, (@($AppIds) -join ',')), [System.Text.Encoding]::ASCII)
+# install.lock: the PID of the install job, its app IDs and its job ID from Home Assistant (ASCII, one
+# line each; the job ID may be empty)
+function Write-SteamInstallMarker([string]$Path, $AppIds, [string]$Job = '') {
+    [System.IO.File]::WriteAllText($Path, ("{0}`r`n{1}`r`n{2}`r`n" -f $PID, (@($AppIds) -join ','), $Job), [System.Text.Encoding]::ASCII)
 }
 
-# The install job named in install.lock: Pid, AppIds, and Running = that process still runs. A PID can
-# be used again after a restart, so the process must be PowerShell and older than the file.
+# The install job named in install.lock: Pid, AppIds, Job, and Running = that process still runs. A PID
+# can be used again after a restart, so the process must be PowerShell and older than the file.
 function Read-SteamInstallMarker([string]$Path) {
-    $r = [pscustomobject]@{ Pid = 0; AppIds = @(); Running = $false }
+    $r = [pscustomobject]@{ Pid = 0; AppIds = @(); Job = ''; Running = $false }
     $text = Read-SharedTextFile $Path
     if (-not $text) { return $r }
     $lines = @($text -split "`r?`n")
     if ($lines[0].Trim() -match '^\d+$') { $r.Pid = [int]$lines[0].Trim() }
     if ($lines.Count -gt 1) { $r.AppIds = @($lines[1] -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^\d+$' }) }
+    if ($lines.Count -gt 2 -and $lines[2].Trim() -match '^[a-z0-9]{1,16}$') { $r.Job = $lines[2].Trim() }
     if ($r.Pid -gt 0) {
         try {
             $p = Get-Process -Id $r.Pid -ErrorAction SilentlyContinue
@@ -1471,6 +1473,31 @@ function Publish-MqttRetained {
     } finally {
         $client.Close()
     }
+}
+
+# The end state a job could not send (MQTT down), kept in $Path as the JSON it would have sent
+# (move.ps1: jobs\move_final.json): sent now on $Topic, retained, then the file is deleted. $true when
+# it was sent, $false without a file. Throws when it cannot be sent; the file stays for a later try.
+function Send-SteamPendingEnd {
+    param(
+        [Parameter(Mandatory)] [string]$Path,
+        [Parameter(Mandatory)] [string]$BrokerHost,
+        [int]$Port = 1883,
+        [Parameter(Mandatory)] [string]$ClientId,
+        [string]$Username,
+        [string]$Password,
+        [Parameter(Mandatory)] [string]$Topic
+    )
+    $text = Read-SharedTextFile $Path
+    if ($null -eq $text) { return $false }
+    $sent = $false
+    if ($text.Trim()) {
+        Publish-MqttRetained -BrokerHost $BrokerHost -Port $Port -ClientId $ClientId -Username $Username -Password $Password `
+            -Topic $Topic -PayloadBytes ([System.Text.Encoding]::UTF8.GetBytes($text.Trim())) -Qos 1 -Retain $true
+        $sent = $true
+    }
+    [System.IO.File]::Delete($Path)
+    return $sent
 }
 
 # Reads one packet (header byte and body) or returns $null when none starts before $DeadlineMs on
