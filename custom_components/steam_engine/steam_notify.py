@@ -6,7 +6,9 @@ Which games update by themselves is decided in steam_jobs.py; here only what to 
 With the option "automatic updates quiet" a job of only games the automatic updates handed out
 (steam_jobs.auto_quiet) pushes nothing while it runs and nothing when it goes well or is aborted (it
 goes on by itself); its result is pushed when a game had too little space, or failed on its last
-automatic try. The update push then leaves the automatic updates out.
+automatic try. The update push then leaves the automatic updates out. A job of only muted games the
+automatic updates handed out is quiet the same way without the option (steam_jobs.muted); muted
+games are neither in the update push nor in its "Install all".
 
 Job pushes follow the news of steam_progress.py: the end of the job handed over that came while HA
 was not listening (a restart of HA, an MQTT reconnect) is told once, its result replacing the
@@ -182,10 +184,12 @@ class SteamNotify(Part):
         self._push(None, {"message": "clear_notification", "data": {"tag": tag}})
 
     def _quiet(self, appids: Any) -> bool:
-        """A job of these games stays quiet: the option is on and all of them came from the
-        automatic updates."""
+        """A job of these games stays quiet: all of them came from the automatic updates, and the
+        option is on or all of them are muted."""
         ids = set(_id_list(appids))
-        return self.quiet_auto and bool(ids) and ids <= self.jobs.auto_quiet
+        if not ids or not ids <= self.jobs.auto_quiet:
+            return False
+        return self.quiet_auto or ids <= set(self.jobs.muted)
 
     def _library(self) -> list[dict[str, Any]]:
         return library_games(self.hass, self.agent) or []
@@ -715,9 +719,10 @@ class SteamNotify(Part):
         self.no_space.on_action(action)
 
     async def _install_all(self) -> None:
-        """All open updates, except those a job has or that are queued already. Automatic updates
-        waiting for the active hours are included: asked for by hand, they go at once."""
-        open_ids = set(self.jobs.job) | (set(self.jobs.queue) - set(self.jobs.deferred))
+        """All open updates, except those a job has or that are queued already, and muted games
+        (the push does not name them). Automatic updates waiting for the active hours are included:
+        asked for by hand, they go at once."""
+        open_ids = set(self.jobs.job) | (set(self.jobs.queue) - set(self.jobs.deferred)) | set(self.jobs.muted)
         ids = [str(g.get("appid")) for g in self.updates.outdated if str(g.get("appid")) not in open_ids]
         _LOGGER.info("Install all updates from push: %s", ids)
         self._push(
@@ -799,14 +804,14 @@ class SteamNotify(Part):
         with automatic updates are only counted (steam_jobs.py starts them; outside the active hours
         with the time they start), unless their automatic tries for this public state are used up:
         then they are listed like the others. Games a job, the queue or a running game holds are
-        left out (announced after their job if still open).
+        left out (announced after their job if still open), muted games always.
         Not while a job runs: its pushes share the tag, so the announcement waits for its end."""
         self._reporting_updates = True
         try:
             if self.jobs.job_running():
                 return
             held = set(self.jobs.job) | set(self.jobs.queue) | set(self.jobs.waiting)
-            all_outdated = {str(g.get("appid")) for g in self.updates.outdated}
+            all_outdated = {str(g.get("appid")) for g in self.updates.outdated} - set(self.jobs.muted)
             outdated_ids = all_outdated - held
             outdated = [g for g in self._library() if str(g.get("appid")) in outdated_ids]
             auto = set(self.jobs.auto_update) - self.jobs.auto_given_up()

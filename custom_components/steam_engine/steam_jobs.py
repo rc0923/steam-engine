@@ -4,7 +4,8 @@ the automatic updates.
 The lists live in the integration's store (.storage/steam_engine.lists): job (games handed to the
 PC whose end was not seen yet), queue (games waiting for the running job), after_game (games not
 started because a game was running, sent once it is closed), reported (updates already announced
-by push, steam_notify.py), auto_update (games whose updates start without asking), auto_tries
+by push, steam_notify.py), auto_update (games whose updates start without asking), muted (games
+whose updates are not announced and whose automatic jobs stay quiet, steam_notify.py), auto_tries
 (automatic jobs per game and public state), auto_added (games of the queue or of after_game that
 automatic work put there, see below), auto_added_new (those of them that are new purchases) and
 auto_quiet (games the automatic updates handed out and nobody asked for by hand since: with the
@@ -130,6 +131,7 @@ JOB = "job"
 QUEUE = "queue"
 REPORTED = "reported"
 AUTO_UPDATE = "auto_update"
+MUTED = "muted"  # games whose updates are not announced (steam_notify.py)
 WAITING = "after_game"
 AUTO_TRIES_KEY = "auto_tries"  # {appid: [public state, jobs sent]}
 AUTO_ADDED = "auto_added"  # games of QUEUE or WAITING added by automatic work (active hours)
@@ -141,7 +143,7 @@ JOB_ID_KEY = "job_id"  # the job handed to the PC last or seen running since (st
 END_ID_KEY = "end_id"  # the job whose end was told last (steam_progress.end_id)
 MOVE_PUSHED = "move_pushed"  # "started" of the move whose progress push is out (steam_notify.py)
 OPEN_LISTS = (JOB, QUEUE, WAITING)  # a game in one of them keeps its target
-SORTED_LISTS = (REPORTED, AUTO_UPDATE)  # the others keep the order of the requests
+SORTED_LISTS = (REPORTED, AUTO_UPDATE, MUTED)  # the others keep the order of the requests
 
 
 @dataclass(frozen=True)
@@ -216,6 +218,7 @@ class SteamJobs(Part):
             QUEUE: [],
             REPORTED: [],
             AUTO_UPDATE: [],
+            MUTED: [],
             WAITING: [],
             AUTO_ADDED: [],
             AUTO_NEW: [],
@@ -321,6 +324,12 @@ class SteamJobs(Part):
     @property
     def auto_update(self) -> list[str]:
         return list(self._lists[AUTO_UPDATE])
+
+    @property
+    def muted(self) -> list[str]:
+        """Games whose updates are not announced: no update push, not counted by the updates sensor,
+        their automatic jobs stay quiet (steam_notify.py)."""
+        return list(self._lists[MUTED])
 
     @property
     def targets(self) -> dict[str, str]:
@@ -451,6 +460,16 @@ class SteamJobs(Part):
         on = (appid not in current) if enabled is None else enabled
         await self._set_list(AUTO_UPDATE, [i for i in current if i != appid] + ([appid] if on else []))
         return {"appid": appid, "auto_update": on}
+
+    async def async_set_muted(self, appid: str, enabled: bool | None) -> dict[str, Any]:
+        """Mute the updates of one game or unmute them (toggle without enabled)."""
+        appid = str(appid).strip()
+        if not (appid.isascii() and appid.isdigit()):
+            return {"appid": appid, "muted": None, "reason": "invalid_appid"}
+        current = self._list(MUTED)
+        on = (appid not in current) if enabled is None else enabled
+        await self._set_list(MUTED, [i for i in current if i != appid] + ([appid] if on else []))
+        return {"appid": appid, "muted": on}
 
     async def _try_publish(self, payload: str) -> bool:
         try:

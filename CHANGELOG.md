@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Changes (integration and card)
+
+- Muted games: a switch per installed game in the card (in the game's sheet below *Automatic
+  updates*, in the tiles style next to the *auto* switch) and the action `steam_engine.set_muted`.
+  A muted game's updates are not in the update push nor in its *Install all*, and
+  `sensor.steam_engine_updates` does not count them (new attribute `muted`; `games` still lists
+  them). The card lists them last under the updates, marked *muted*, without counting them in the
+  tab, the chip or *Install all*. A muted game with automatic updates updates quietly (only a
+  failure is pushed), also without *Automatic updates quietly*.
+
 ### Changes (setup)
 
 - `Uninstall.cmd` asks whether to turn Windows autologon off too while it signs in this account

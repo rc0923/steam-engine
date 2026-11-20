@@ -382,6 +382,13 @@ when a game had too little space, or when its second try failed too; the first f
 quietly. The update push then leaves the automatic updates out. A job with a game you asked for
 yourself pushes as usual.
 
+**Muted games** (a switch per installed game in the card, next to *Automatic updates*, or the action
+`steam_engine.set_muted`): for a game you keep but hardly use. Its updates are not announced (no
+update push, *Install all* of that push leaves it out) and not counted by
+`sensor.steam_engine_updates`; the card still lists it under the updates (last, marked *muted*) so you
+can update it by hand. With automatic updates on as well it updates quietly, as with *Automatic
+updates quietly*: only a failure is pushed. An update you start yourself pushes as usual.
+
 **Active hours** limit only what Steam Engine starts by itself: the automatic updates (with their
 second try), the automatic install of new purchases, and switching the PC on for them. Everything
 you start yourself (the dashboard card, the buttons, the *Install all* button of the update push,
@@ -440,7 +447,7 @@ From the integration:
 | `binary_sensor.steam_engine_safe_to_shut_down` | PC is idle and nothing needs it (attributes `safe_since`, `off_at`: planned shutdown) |
 | `binary_sensor.steam_engine_steam_busy` | Steam downloads or installs: a job of the integration runs (also between two of its games) or is being handed over, or the Steam client downloads by itself |
 | `binary_sensor.steam_engine_busy_by_plugin` | A plugin keeps the PC busy (attribute `busy_by`) |
-| `sensor.steam_engine_updates` | Number of pending updates (attributes `games`, `check_running`, `auto_update`: games updated automatically; `active_hours`: `{start, end}` as `HH:MM` while they are switched on, else null; `deferred`: app IDs of automatic work waiting for the active hours; `deferred_until`: when they start, local ISO time, null while nothing waits) |
+| `sensor.steam_engine_updates` | Number of pending updates without the muted games (attributes `games`: all of them, `check_running`, `auto_update`: games updated automatically; `muted`: games whose updates are not announced; `active_hours`: `{start, end}` as `HH:MM` while they are switched on, else null; `deferred`: app IDs of automatic work waiting for the active hours; `deferred_until`: when they start, local ISO time, null while nothing waits) |
 | `sensor.steam_engine_not_installed` | Owned games that are not installed (attributes `games`, `owned`, `new`) |
 | `sensor.steam_engine_download_progress` | Download progress in percent (attributes `job`, `queue`) |
 | `sensor.steam_engine_current_game` | Name of the Steam game running on the PC, unknown when none runs (attributes `appid`, `started`; picture: the game's header image, see below) |
@@ -669,7 +676,7 @@ actions_when_pc_off: false
 ### Actions
 
 Every game button carries the app ID of the game in its row and calls the integration's action
-(`steam_engine.install`, `uninstall`, `move`, `launch`, `set_auto_update`, `refresh`) for exactly that
+(`steam_engine.install`, `uninstall`, `move`, `launch`, `set_auto_update`, `set_muted`, `refresh`) for exactly that
 game, so a list that changes in between (e.g. right after another uninstall) cannot hit the game
 next to it. A button stays locked until the action answers. In the library style the buttons are in
 the game's sheet, which keeps the app ID of the game tapped in the same way.
@@ -884,6 +891,7 @@ views:
 | `steam_engine.check_owned` | Check for new purchases now |
 | `steam_engine.refresh` | Sync now: ask the PC for its game library (when the agent is online, up to 1 min), then check for updates and new purchases (the card's *Sync now*) |
 | `steam_engine.set_auto_update` | Switch automatic updates for one game on or off (`appid`, `enabled`; without `enabled` it toggles) |
+| `steam_engine.set_muted` | Mute the updates of one game or unmute them (`appid`, `enabled`; without `enabled` it toggles): no update push, not counted, its automatic updates quiet |
 | `steam_engine.launch` | Start an installed game on the PC (`appid`), waking it first; Steam starts first if it does not run. Not while a game runs. A locked screen stays locked, the game runs behind it (e.g. for Steam Remote Play); with *Start games without the lock* a PC woken for the start is not locked (see [Settings](#settings)) |
 | `steam_engine.pc_wake` | Wake the PC and wait until it is ready (for your own automations) |
 | `steam_engine.pc_shutdown_when_idle` | Shut down a woken PC once nothing needs it any more |

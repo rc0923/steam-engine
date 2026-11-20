@@ -194,8 +194,8 @@ test('updates are merged with the automatic updates', () => {
     check_running: false,
   });
   assert.deepEqual(card.updateGames(updates), [
-    { appid: '1', name: 'Alpha', size_mb: 20, auto: false },
-    { appid: '2', name: 'Zeta', size_mb: 10, auto: true },
+    { appid: '1', name: 'Alpha', size_mb: 20, auto: false, muted: false },
+    { appid: '2', name: 'Zeta', size_mb: 10, auto: true, muted: false },
   ]);
   assert.deepEqual([...card.autoUpdateSet(updates)], ['2', '99']);
   assert.deepEqual(card.updateGames(undefined), []);
@@ -1823,4 +1823,33 @@ test('a move: its answer, its end as a message and its row while it runs', () =>
   // Its name before the PC sent it: from the names of the model
   const early = { ...m, move: { appid: '20', name: '', from: '', drive: 'E:', phase: 'requested', percent: 0 }, names: new Map([['20', 'Old F']]) };
   assert.match(card.RENDERERS.library.move({ ...view, m: early }), /Moving Old F[\s\S]*waiting for the PC/);
+});
+
+test('muted updates come last, are calm and do not count', () => {
+  const updates = state('1', {
+    games: [
+      { appid: '1', name: 'Alpha', size_mb: 20 },
+      { appid: '2', name: 'Zeta', size_mb: 10 },
+      { appid: '3', name: 'Beta', size_mb: 5 },
+    ],
+    muted: ['1'],
+  });
+  const games = card.updateGames(updates);
+  assert.deepEqual(games.map((g) => [g.appid, g.muted]), [['3', false], ['2', false], ['1', true]]);
+  assert.deepEqual([...card.mutedSet(updates)], ['1']);
+  const m = { ...tabModel(), updates: games };
+  assert.deepEqual(card.countedUpdates(m).map((g) => g.appid), ['3', '2']);
+  assert.equal(card.tabCount('updates', m), '2');
+  assert.equal(card.tabCount('updates', { ...m, updates: [games[2]] }), '');
+  // The tab stays while only muted updates are there: they can still be updated by hand
+  assert.deepEqual(card.cardTabs(card.normalizeConfig({}), { ...m, updates: [games[2]] }).includes('updates'), true);
+  const keys = (r) => r.tags.map((x) => x.key);
+  const muted = card.rowState('updates', games[2], { ...rowModel, updates: games });
+  assert.deepEqual([muted.tone, keys(muted)], ['neutral', ['badge_muted']]);
+  const installed = card.rowState('installed', { appid: '1' }, { ...rowModel, updates: games });
+  assert.deepEqual([installed.tone, keys(installed)], ['neutral', []]);
+  const chips = card.statusChips('en', chipModel({ updates: [games[2]] }), 'en');
+  assert.deepEqual(chips.find((c) => c.key === 'updates').text, 'everything up to date');
+  const detail = card.gameDetail('en', '1', { ...m, muted: card.mutedSet(updates) });
+  assert.equal(detail.muted, true);
 });

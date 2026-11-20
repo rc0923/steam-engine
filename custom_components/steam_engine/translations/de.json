@@ -505,6 +505,24 @@
           "description": "Nur bei mehreren PCs an einem Home Assistant: der Name des PCs (wie am PC eingerichtet). Leer: der einzige PC oder der PC ohne Namen."
         }
       }
+    },
+    "set_muted": {
+      "name": "Updates eines Spiels stumm schalten",
+      "description": "Schaltet die Updates eines Spiels stumm oder wieder laut: kein Update-Push, zählt nicht im Update-Sensor, seine automatischen Updates bleiben still (Fehler kommen weiter). Ohne „An“ wird umgeschaltet. Antwort: appid, muted.",
+      "fields": {
+        "appid": {
+          "name": "App-ID",
+          "description": "Steam-App-ID."
+        },
+        "enabled": {
+          "name": "An",
+          "description": "Stumm oder nicht; weglassen zum Umschalten."
+        },
+        "pc": {
+          "name": "PC",
+          "description": "Nur bei mehreren PCs an einem Home Assistant: der Name des PCs (wie am PC eingerichtet). Leer: der einzige PC oder der PC ohne Namen."
+        }
+      }
     }
   },
   "entity": {

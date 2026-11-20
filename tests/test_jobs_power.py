@@ -1249,6 +1249,64 @@ async def test_quiet_automatic_updates(
     assert len([c for c in _job_pushes(pushes) if c not in updates]) == 2
 
 
+async def test_muted_games(
+    hass: HomeAssistant,
+    hass_storage: dict[str, Any],
+    setup_entry: Setup,
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    """Muted games: not in the update push (nor counted in it as automatic), not counted by the
+    updates sensor, their automatic job is quiet without the option, Install all leaves them out;
+    the service switches muting."""
+    pushes = async_mock_service(hass, "notify", PHONE)
+    _store(hass_storage, auto_update=["10"], muted=["10", "30"])
+    _pc_on(hass)
+    games = [
+        {"appid": "10", "name": "Alpha", "buildid": "1", "size_mb": 100},
+        {"appid": "20", "name": "Beta", "buildid": "1", "size_mb": 100},
+        {"appid": "30", "name": "Gamma", "buildid": "1", "size_mb": 100},
+    ]
+    hass.states.async_set(LIBRARY, "3", {"games": games})
+    for appid in ("10", "20", "30"):
+        _build_answer(aioclient_mock, appid, "2")
+    entry = await setup_entry(NOTIFY)
+    jobs = entry.runtime_data.jobs
+    publishes = async_mock_service(hass, "mqtt", "publish")
+
+    await hass.services.async_call(DOMAIN, "check_updates", {}, blocking=True, return_response=True)
+    await _settle(hass)
+    assert _installs(publishes) == ["install:10,"]  # the automatic update still runs
+    updates = _update_pushes(pushes)
+    assert [u.data["message"] for u in updates] == ["Beta"]
+    sensor = hass.states.get(UPDATES_SENSOR_ENTITY_ID)
+    assert sensor.state == "1"
+    assert [g["appid"] for g in sensor.attributes["games"]] == ["10", "20", "30"]
+    assert sensor.attributes["muted"] == ["10", "30"]
+
+    # The automatic job of a muted game is quiet (the option is off)
+    hass.states.async_set(STATUS, "started", {"appids": ["10"], "count": 1})
+    await _settle(hass)
+    hass.states.async_set(STATUS, "done", _done(ok=["10"]))
+    await _settle(hass, 3)
+    assert _job_pushes(pushes) == updates
+
+    # Install all: Beta, not the muted Gamma
+    await _settle(hass, QUEUE_DELAY + 1)
+    hass.bus.async_fire("mobile_app_notification_action", {"action": ACTION_INSTALL_ALL})
+    await _settle(hass)
+    assert _job_pushes(pushes)[len(updates)].data["message"] == "1 update queued."
+    sent = set(jobs.job) | set(jobs.queue)
+    assert "20" in sent and "30" not in sent
+
+    response = await hass.services.async_call(
+        DOMAIN, "set_muted", {"appid": "30"}, blocking=True, return_response=True
+    )
+    assert response == {"appid": "30", "muted": False}
+    await _settle(hass)
+    assert hass.states.get(UPDATES_SENSOR_ENTITY_ID).attributes["muted"] == ["10"]
+    assert jobs.muted == ["10"]
+
+
 async def test_quiet_automatic_update_without_space_is_pushed(
     hass: HomeAssistant,
     hass_storage: dict[str, Any],

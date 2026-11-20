@@ -74,8 +74,9 @@ class _SourceSensor[T: Part](SteamEngineEntity, SensorEntity):
 
 
 class SteamUpdatesSensor(_SourceSensor[SteamUpdates], RestoreEntity):
-    """Number of installed games with an update, attribute games [{appid, name, size_mb}];
-    auto_update: app IDs whose updates start without asking; active_hours: {start, end} (HH:MM)
+    """Number of installed games with an update, muted games left out; attribute games [{appid,
+    name, size_mb}] (all of them); auto_update: app IDs whose updates start without asking; muted:
+    app IDs whose updates are not announced; active_hours: {start, end} (HH:MM)
     while they are switched on, else None; deferred: app IDs of automatic work (updates, new
     purchases) waiting for them; deferred_until: their next start (local ISO time) while games
     wait, else None."""
@@ -95,7 +96,8 @@ class SteamUpdatesSensor(_SourceSensor[SteamUpdates], RestoreEntity):
 
     @property
     def native_value(self) -> int:
-        return len(self._source.outdated)
+        muted = set(self._jobs.muted)
+        return sum(1 for g in self._source.outdated if str(g.get("appid")) not in muted)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -106,6 +108,7 @@ class SteamUpdatesSensor(_SourceSensor[SteamUpdates], RestoreEntity):
             "games": self._source.outdated,
             "check_running": self._source.running,
             "auto_update": self._jobs.auto_update,
+            "muted": self._jobs.muted,
             "active_hours": hours.attribute(),
             "deferred": deferred,
             "deferred_until": dt_util.as_local(until).isoformat() if until is not None else None,

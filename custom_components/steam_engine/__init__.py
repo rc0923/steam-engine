@@ -80,6 +80,7 @@ SERVICE_INSTALL = "install"
 SERVICE_UNINSTALL = "uninstall"
 SERVICE_MOVE = "move"
 SERVICE_SET_AUTO_UPDATE = "set_auto_update"
+SERVICE_SET_MUTED = "set_muted"
 SERVICE_LAUNCH = "launch"
 SERVICE_REFRESH = "refresh"
 
@@ -357,6 +358,11 @@ async def _set_auto_update(hass: HomeAssistant, entry: SteamEngineConfigEntry, c
     return result if call.return_response else None
 
 
+async def _set_muted(hass: HomeAssistant, entry: SteamEngineConfigEntry, call: ServiceCall) -> ServiceResponse:
+    result = await entry.runtime_data.jobs.async_set_muted(call.data["appid"], call.data.get("enabled"))
+    return result if call.return_response else None
+
+
 ServiceHandler = Callable[[HomeAssistant, SteamEngineConfigEntry, ServiceCall], Awaitable[ServiceResponse]]
 
 SERVICES: tuple[tuple[str, ServiceHandler, vol.Schema], ...] = (
@@ -370,6 +376,7 @@ SERVICES: tuple[tuple[str, ServiceHandler, vol.Schema], ...] = (
     (SERVICE_MOVE, _move, MOVE_SCHEMA),
     (SERVICE_LAUNCH, _launch, ONE_APPID_SCHEMA),
     (SERVICE_SET_AUTO_UPDATE, _set_auto_update, AUTO_UPDATE_SCHEMA),
+    (SERVICE_SET_MUTED, _set_muted, AUTO_UPDATE_SCHEMA),
 )
 
 

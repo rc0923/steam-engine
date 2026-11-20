@@ -157,6 +157,9 @@ export const TEXTS = {
     auto_update: 'Automatic updates',
     auto_update_for: 'Automatic updates for {name}',
     badge_auto: 'auto',
+    mute: 'Mute update pushes',
+    mute_for: 'Mute update pushes for {name}',
+    badge_muted: 'muted',
     badge_queued: 'queued',
     badge_new: 'new',
     badge_playing: 'playing',
@@ -418,6 +421,9 @@ export const TEXTS = {
     auto_update: 'Automatische Updates',
     auto_update_for: 'Automatische Updates für {name}',
     badge_auto: 'auto',
+    mute: 'Update-Pushes stumm',
+    mute_for: 'Update-Pushes stumm für {name}',
+    badge_muted: 'stumm',
     badge_queued: 'in Warteschlange',
     badge_new: 'neu',
     badge_playing: 'läuft',
@@ -991,7 +997,10 @@ export function nextTab(tabs, current, key) {
 /** The number a tab shows next to its name ('' for none): updates, installed and owned games. */
 export function tabCount(tab, m) {
   if (!m) return '';
-  if (tab === 'updates') return m.updates.length ? String(m.updates.length) : '';
+  if (tab === 'updates') {
+    const counted = countedUpdates(m).length;
+    return counted ? String(counted) : '';
+  }
   if (tab === 'installed') return m.library ? String(m.library.length) : '';
   if (tab === 'not_installed') return m.notInstalled.known ? String(m.notInstalled.games.length) : '';
   return '';
@@ -1059,18 +1068,31 @@ export function autoUpdateSet(state) {
   return new Set(asIds(attrs(state).auto_update));
 }
 
-/** Games with an update, sorted by name, each marked when its updates run automatically. */
+/** App IDs whose updates are muted (attribute muted of the updates sensor): no update push, not
+ * counted. */
+export function mutedSet(state) {
+  return new Set(asIds(attrs(state).muted));
+}
+
+/** Games with an update, sorted by name with the muted ones last, each marked when its updates run
+ * automatically and when they are muted. */
 export function updateGames(state) {
   const games = attrs(state).games;
   const auto = autoUpdateSet(state);
+  const muted = mutedSet(state);
   if (!Array.isArray(games)) return [];
   return games
     .filter((g) => g && typeof g === 'object' && validAppid(g.appid))
     .map((g) => {
       const appid = String(g.appid).trim();
-      return { appid, name: String(g.name || ''), size_mb: Number(g.size_mb) || 0, auto: auto.has(appid) };
+      return { appid, name: String(g.name || ''), size_mb: Number(g.size_mb) || 0, auto: auto.has(appid), muted: muted.has(appid) };
     })
-    .sort(byName);
+    .sort((a, b) => (a.muted === b.muted ? byName(a, b) : a.muted ? 1 : -1));
+}
+
+/** The updates that count (the number of the tab and the chip, Install all): those not muted. */
+export function countedUpdates(m) {
+  return ((m && m.updates) || []).filter((g) => !g.muted);
 }
 
 /** Owned games that are not installed. known is false while there are no owned games from Steam
@@ -1525,6 +1547,7 @@ export function buildModel(states, ids, timeZone = '', images = null) {
     library,
     updates,
     autoUpdate: autoUpdateSet(updatesState),
+    muted: mutedSet(updatesState),
     checkRunning: attrs(updatesState).check_running === true,
     // Active hours: the window ({ start, end } or null), the next start while automatic work waits
     // for it ('' otherwise) and the waiting games. Waiting games are not in open (the queue above
@@ -1744,8 +1767,9 @@ export function statusChips(lang, m, locale) {
     chips.push({ key: 'download', tone: 'blue', icon: 'mdi:download', text: t(lang, 'chip_steam_downloading') });
   }
   if (m.move) chips.push({ key: 'move', tone: 'blue', icon: 'mdi:folder-move-outline', text: t(lang, 'chip_moving', { percent: m.move.percent }) });
-  chips.push(m.updates.length
-    ? { key: 'updates', tone: 'blue', icon: 'mdi:update', text: tn(lang, 'updates_count', m.updates.length) }
+  const counted = countedUpdates(m).length;
+  chips.push(counted
+    ? { key: 'updates', tone: 'blue', icon: 'mdi:update', text: tn(lang, 'updates_count', counted) }
     : { key: 'updates', tone: 'green', icon: 'mdi:check-circle-outline', text: t(lang, 'all_up_to_date') });
   if (m.free && Number.isFinite(m.free.free)) {
     chips.push({ key: 'free', tone: 'neutral', icon: 'mdi:harddisk', text: t(lang, 'free_most', { free: formatGb(m.free.free, locale) }) });
@@ -1789,9 +1813,10 @@ export function rowState(list, game, m) {
     tag('badge_queued', 'neutral');
   }
   if (list === 'updates') {
-    if (tone === 'neutral') tone = 'amber';
+    if (tone === 'neutral' && !game.muted) tone = 'amber';
     if (game.auto) tag('badge_auto', 'green');
-  } else if (list === 'installed' && m && m.updates.some((g) => g.appid === game.appid)) {
+    if (game.muted) tag('badge_muted', 'neutral');
+  } else if (list === 'installed' && m && countedUpdates(m).some((g) => g.appid === game.appid)) {
     if (tone === 'neutral') tone = 'amber';
     if (!running && !queued && !deferred) tag('tag_update', 'amber');
   } else if (list === 'not_installed' && game.new) {
@@ -1928,6 +1953,7 @@ export const FLAG_ICONS = {
   badge_deferred: 'mdi:clock-outline',
   tag_update: 'mdi:update',
   badge_new: 'mdi:new-box',
+  badge_muted: 'mdi:bell-off-outline',
   tag_drive_missing: 'mdi:harddisk-remove',
   not_installed: 'mdi:download-off-outline',
 };
@@ -1950,8 +1976,7 @@ export function gridTile(lang, locale, list, game, m) {
   if (list === 'updates' && !busy) flags.push(flag(lang, 'tag_update', 'amber'));
   const off = list === 'installed' && game.unavailable === true;
   if (off) flags.push(flag(lang, 'tag_drive_missing', 'neutral'));
-  const updates = (m && m.updates) || [];
-  const update = list === 'updates' || (list === 'installed' && !off && updates.some((g) => g.appid === game.appid));
+  const update = list === 'updates' || (list === 'installed' && !off && countedUpdates(m).some((g) => g.appid === game.appid));
   const auto = list !== 'not_installed' && !off && !!m && !!m.autoUpdate && m.autoUpdate.has(game.appid);
   const meta = [];
   if (list === 'installed') {
@@ -2000,12 +2025,13 @@ export function gameDetail(lang, appid, m) {
     queued: open.has(id) && !running && !deferred,
     deferred,
     auto: !!m && !!m.autoUpdate && m.autoUpdate.has(id),
+    muted: !!m && !!m.muted && m.muted.has(id),
     unavailable: !!installed && installed.unavailable === true,
   };
 }
 
-/** The actions of a game's sheet, in this order: launch, update, auto (the automatic updates
- * switch), move, uninstall for an installed game; install for an owned game that is not installed.
+/** The actions of a game's sheet, in this order: launch, update, auto (the switches of the automatic
+ * updates and of muting them), move, uninstall for an installed game; install for an owned game that is not installed.
  * The same rules as the rows of the tiles style (rowActions): nothing for the running game but its
  * switch, nothing on a missing drive, no update or install while the game is in the job or the
  * queue, and only the switch while the PC is off with actions_when_pc_off off. Move only where
@@ -2111,7 +2137,7 @@ const SENT_KEYS = {
 };
 
 /** The message for an action's answer (return_response). track: watch for the end of the job.
- * null when there is nothing to say (auto update switched as asked). */
+ * null when there is nothing to say (auto update or muting switched as asked). */
 export function responseMessage(lang, action, name, response) {
   const r = response && typeof response === 'object' ? response : {};
   if (action === 'check') {
@@ -2122,8 +2148,8 @@ export function responseMessage(lang, action, name, response) {
     if (bought) result += `, ${tn(lang, 'new_purchases', bought)}`;
     return { type: 'success', text: t(lang, 'msg_check_done', { result }), track: false };
   }
-  if (action === 'auto_update') {
-    if (typeof r.auto_update === 'boolean') return null;
+  if (action === 'auto_update' || action === 'muted') {
+    if (typeof r[action] === 'boolean') return null;
     return { type: 'error', text: t(lang, 'msg_rejected', { name, reason: reasonText(lang, r.reason) }), track: false };
   }
   if (r.queued === true) return { type: 'success', text: t(lang, 'msg_queued', { name }), track: true };
@@ -2985,7 +3011,7 @@ const TILES = {
   updates(view) {
     const { lang, locale, m } = view;
     const toolbar = [];
-    if (m.updates.some((g) => !m.open.has(g.appid)) && canAct(view)) {
+    if (countedUpdates(m).some((g) => !m.open.has(g.appid)) && canAct(view)) {
       toolbar.push(pill(view, 'install_all', t(lang, 'action_install_all'), 'mdi:download-multiple', view.busy('install_all'), 'fill grow'));
     }
     toolbar.push(checkButton(view));
@@ -3016,6 +3042,8 @@ const TILES = {
       if (actions.autoUpdate) {
         controls.push(switchButton(view, 'auto', game.appid, m.autoUpdate.has(game.appid), t(lang, 'auto_update_for', { name }),
           t(lang, 'auto_update'), { caption: t(lang, 'badge_auto'), attrs: ` data-name="${escapeHtml(name)}"`, small: true }));
+        controls.push(switchButton(view, 'mute', game.appid, m.muted.has(game.appid), t(lang, 'mute_for', { name }),
+          t(lang, 'mute'), { caption: t(lang, 'badge_muted'), attrs: ` data-name="${escapeHtml(name)}"`, small: true }));
       }
       if (actions.launch) controls.push(iconButton(view, 'launch', game.appid, name, 'action_launch', 'mdi:play'));
       if (actions.uninstall) {
@@ -3512,7 +3540,7 @@ const LIBRARY = {
   updates(view) {
     const { lang, m } = view;
     const toolbar = [];
-    if (m.updates.some((g) => !m.open.has(g.appid)) && canAct(view)) {
+    if (countedUpdates(m).some((g) => !m.open.has(g.appid)) && canAct(view)) {
       toolbar.push(pill(view, 'install_all', t(lang, 'action_install_all'), 'mdi:download-multiple', view.busy('install_all'), 'fill grow'));
     }
     toolbar.push(checkButton(view));
@@ -3559,6 +3587,10 @@ const LIBRARY = {
       rows.push(`<div class="trow ltog" data-k="auto" data-morph>${bubble('blue', 'mdi:autorenew')}
         <div class="info" data-k="i"><div class="p wrap" aria-hidden="true">${escapeHtml(t(lang, 'auto_update'))}</div></div>
         ${switchButton(view, 'auto', d.appid, d.auto, t(lang, 'auto_update_for', { name: d.name }), t(lang, 'auto_update'),
+          { attrs: ` data-name="${escapeHtml(d.name)}" data-k="sw" data-morph` })}</div>`);
+      rows.push(`<div class="trow ltog" data-k="mute" data-morph>${bubble('neutral', 'mdi:bell-off-outline')}
+        <div class="info" data-k="i"><div class="p wrap" aria-hidden="true">${escapeHtml(t(lang, 'mute'))}</div></div>
+        ${switchButton(view, 'mute', d.appid, d.muted, t(lang, 'mute_for', { name: d.name }), t(lang, 'mute'),
           { attrs: ` data-name="${escapeHtml(d.name)}" data-k="sw" data-morph` })}</div>`);
     }
     // Move and Uninstall side by side (one of them alone takes the whole width)
@@ -4337,8 +4369,8 @@ function defineElements() {
       // and uninstall ask first (see _closeDialog)
       const sheet = this._sheetDialog();
       const fromSheet = !!sheet && sheet.contains(target);
-      if (fromSheet && ['launch', 'update', 'uninstall', 'install', 'move', 'auto'].includes(action)) {
-        if (!this._sheetAllows(action, appid)) {
+      if (fromSheet && ['launch', 'update', 'uninstall', 'install', 'move', 'auto', 'mute'].includes(action)) {
+        if (!this._sheetAllows(action === 'mute' ? 'auto' : action, appid)) {
           this._lastSheet = '';
           this._renderSheet();
           return;
@@ -4383,10 +4415,15 @@ function defineElements() {
           this._run(`auto:${appid}`, 'auto_update', 'set_auto_update', { appid, enabled }, [{ appid, name }]);
           break;
         }
+        case 'mute': {
+          const enabled = target.getAttribute('aria-checked') !== 'true';
+          this._run(`mute:${appid}`, 'muted', 'set_muted', { appid, enabled }, [{ appid, name }]);
+          break;
+        }
         case 'install_all': {
           if (!m) return;
           // Exactly the games shown without a job or queue mark at the time of the tap
-          const games = m.updates.filter((g) => !m.open.has(g.appid))
+          const games = countedUpdates(m).filter((g) => !m.open.has(g.appid))
             .map((g) => ({ appid: g.appid, name: g.name || gameName(this._lang, m.names, g.appid) }));
           if (!games.length) return;
           this._run('install_all', 'update', 'install', { appid: games.map((g) => g.appid) }, games);
