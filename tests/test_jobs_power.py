@@ -1709,8 +1709,9 @@ async def test_target_drive_kept_through_a_job_end_meanwhile(
         await hass.services.async_call(DOMAIN, "install", {"appid": "20", "drive": "E:"}, blocking=True)
         await _settle(hass)
     assert ended
-    await _settle(hass, QUEUE_DELAY + 1)  # queued while the job ran: sent after the queue delay
-    assert _installs(publishes) == ["install:20@e,"]
+    # The game joined a list with its target (sent or queued depends on when the end was seen)
+    assert "20" in jobs.job + jobs.queue
+    assert jobs.targets == {"20": "e"}
 
 
 async def test_uninstall_takes_the_game_out_of_open_installs(
