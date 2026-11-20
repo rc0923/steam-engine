@@ -75,6 +75,9 @@ FRESH_INPUT = timedelta(minutes=3)  # only input this fresh (by HA's clock) stop
 INPUT_MARGIN = timedelta(seconds=30)
 BOOT_PAUSE = 20  # seconds to let a woken PC settle before its first job
 GOING_DOWN = timedelta(minutes=3)  # a PC shutting down at a wake call counts as off within this
+# A PC still off this long after our press of the wake entity is still starting: no second press (a
+# device that presses the power button would switch it off again)
+BOOT_WINDOW = timedelta(minutes=3)
 REMINDER_MARGIN = timedelta(minutes=5)  # a reminder this much short of the interval counts as due
 
 
@@ -129,6 +132,7 @@ class PcPower(Part):
         self._off_since: datetime | None = None
         self._woken_at: datetime | None = None  # last wake by async_wake
         self._manual_at: datetime | None = None  # last press of the wake entity by the PC switch
+        self._pressed_at: datetime | None = None  # our last press of the wake entity, None once the PC was on
         self._game_ended_at: datetime | None = None  # last game end seen live (kept over a restart)
         # The last input when the agent came online: the logon sets it just before (or, the agent
         # only restarted, the last use). A later value is input by someone at the PC. Both are the
@@ -285,6 +289,26 @@ class PcPower(Part):
         wake = self._wake_action()
         if wake is not None:
             await self.hass.services.async_call(wake[0], wake[1], target={"entity_id": self.wake_entity}, blocking=True)
+
+    def _booting(self) -> bool:
+        """Our last press of the wake entity is within BOOT_WINDOW and the PC has not been on since:
+        it is still starting from that press."""
+        return self._pressed_at is not None and dt_util.utcnow() - self._pressed_at < BOOT_WINDOW
+
+    async def _press_once(self) -> bool:
+        """Press the wake entity unless the PC is still starting from our last press (_booting);
+        True when pressed. Checked and noted without an await in between, so calls at the same time
+        share one press."""
+        if self._booting():
+            _LOGGER.info("Wake entity not pressed again: the PC is still starting from the last press")
+            return False
+        self._pressed_at = dt_util.utcnow()
+        try:
+            await self._press_wake()
+        except Exception:
+            self._pressed_at = None  # not pressed: the next call tries again
+            raise
+        return True
 
     def _notify(self, kind: str | None, data: dict[str, Any]) -> None:
         send_push(self.hass, self.notify, data, self.names, kind)
@@ -553,6 +577,8 @@ class PcPower(Part):
         if on != self._was_on:
             known_before = self._was_on is not None
             self._was_on = on
+            if on:
+                self._pressed_at = None  # the press brought the PC up: the next wake may press again
             self._cancel_off_timer()
             if not on:
                 self._off_since = self.presence.since
@@ -619,9 +645,12 @@ class PcPower(Part):
         if self._wake_action() is None:
             _LOGGER.warning("No wake entity chosen (settings page, section PC), cannot switch the PC on")
             return False
+        if self._booting():
+            _LOGGER.debug("PC switch on: the PC is still starting from the last press")
+            return True
         # Switched on by hand: an old wake flag (from a wake that failed) does not apply to this start
         self._manual_at = dt_util.utcnow()
-        await self._press_wake()
+        await self._press_once()
         return True
 
     def _push_stays_on(self, reason: str, kind: str | None) -> None:
@@ -659,11 +688,13 @@ class PcPower(Part):
     # --- services for plugins and the Steam parts ------------------------------------------
 
     async def _mark_and_wake(self) -> None:
+        """Set the wake flag and press the wake entity; a PC still starting from our last press
+        (_booting) is not pressed again, the caller waits for it as for its own press."""
         self._woken_at = dt_util.utcnow()
         await self.hass.services.async_call(
             "switch", "turn_on", target={"entity_id": self.own.woken_by_automation}, blocking=True
         )
-        await self._press_wake()
+        await self._press_once()
         # A PC that is still off when the wake window ends was not woken: a later start is not this
         # wake's (not tied to how long the caller waits: a slow boot still counts as this wake)
         if self._wake_timer is not None:

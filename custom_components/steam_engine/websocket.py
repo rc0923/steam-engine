@@ -136,7 +136,7 @@ def ws_subscribe_images(
 @websocket_api.websocket_command(
     {
         vol.Required("type"): f"{DOMAIN}/game_size",
-        vol.Required("appid"): vol.All(vol.Coerce(str), vol.Match(r"^\d{1,10}$")),
+        vol.Required("appid"): vol.All(vol.Coerce(str), vol.Match(r"^[0-9]{1,10}$")),
         **PC_FIELD,
     }
 )

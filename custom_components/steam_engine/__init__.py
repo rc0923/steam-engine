@@ -107,7 +107,7 @@ DRIVE = vol.All(
 INSTALL_SCHEMA = vol.Schema(
     {**PC_FIELD, vol.Required("appid"): vol.Any(cv.string, [vol.Coerce(str)]), vol.Optional("drive"): DRIVE}
 )
-ONE_APPID = vol.All(cv.string, vol.Match(r"^\s*\d+\s*$", msg="appid must be one app ID"))
+ONE_APPID = vol.All(cv.string, vol.Match(r"^\s*[0-9]+\s*$", msg="appid must be one app ID"))
 ONE_APPID_SCHEMA = vol.Schema({**PC_FIELD, vol.Required("appid"): ONE_APPID})
 # move: one game and the drive to move it to (a letter, with or without the colon), sent in lower case
 MOVE_SCHEMA = vol.Schema(
@@ -191,7 +191,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: SteamEngineConfigEntry) 
     images = SteamImages(hass, entry, agent, updates, owned, names)
     await images.async_load()
     notify = SteamNotify(hass, entry, options, presence, progress, jobs, updates, owned, agent, names)
-    events = SteamEvents(hass, agent, progress, jobs, owned, names)
+    events = SteamEvents(hass, agent, progress, jobs, owned, own, names)
     choice = GameChoice(hass)
     entry.runtime_data = SteamEngineData(
         agent,

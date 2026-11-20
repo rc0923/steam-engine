@@ -44,6 +44,12 @@ def valid_drive(value: Any) -> bool:
     return isinstance(value, str) and value in DRIVE_LETTERS
 
 
+def valid_appid(value: Any) -> bool:
+    """An app ID as the agent takes it: ASCII digits only. str.isdigit alone is also true for other
+    digits ('²', '٣'), which the agent refuses, and with them the whole install command."""
+    return isinstance(value, str) and value.isascii() and value.isdigit()
+
+
 def install_command(appids: Iterable[str], targets: Mapping[str, str], job: str = "") -> str:
     """The install command for the agent: "install:[<job>:]<appid>[@<letter>],...," with the job ID
     (lower-case letters and digits, sent back in every state of the job) and the target drive of

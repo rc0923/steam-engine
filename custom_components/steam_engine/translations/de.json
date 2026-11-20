@@ -414,7 +414,7 @@
         },
         "drive": {
           "name": "Laufwerk",
-          "description": "Nur für eine Erstinstallation: der Buchstabe des Laufwerks, auf das installiert wird (z. B. E): seine Steam-Bibliothek oder eine neue, die die Installation auf einem Laufwerk ohne Bibliothek anlegt. Leer: die Standardbibliothek von Steam (der Stern in den Speicher-Einstellungen von Steam). Ein installiertes Spiel bleibt, wo es ist."
+          "description": "Nur für eine Erstinstallation: der Buchstabe des Laufwerks, auf das installiert wird (z. B. E): seine Steam-Bibliothek oder eine neue, die die Installation auf einem Laufwerk ohne Bibliothek anlegt. Leer: ein schon gespeichertes Ziel des Spiels (noch in der Warteschlange) bleibt, sonst die Standardbibliothek von Steam (der Stern in den Speicher-Einstellungen von Steam); zurück zur Standardbibliothek geht es mit deren Buchstaben. Ein installiertes Spiel bleibt, wo es ist."
         },
         "pc": {
           "name": "PC",
@@ -661,7 +661,7 @@
         "result": "Ergebnis eines Auftrags",
         "updates": "Neue Updates",
         "purchases": "Neukäufe",
-        "uninstall": "Deinstalliert",
+        "uninstall": "Ergebnis einer Deinstallation (fertig oder fehlgeschlagen)",
         "idle": "PC im Leerlauf (herunterfahren?) und automatisches Herunterfahren",
         "reminder": "Erinnerung: Auto-Aus ausgeschaltet",
         "problems": "Probleme (kein Platz, Auftrag hängt oder abgebrochen, Agent still oder nicht erreichbar, PC nicht heruntergefahren)"

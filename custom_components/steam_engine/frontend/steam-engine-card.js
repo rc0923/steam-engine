@@ -191,6 +191,7 @@ export const TEXTS = {
     confirm_uninstall_title: 'Uninstall {name}?',
     confirm_uninstall_text: 'The game files ({size}) will be deleted from the PC.',
     confirm_uninstall_text_nosize: 'The game files will be deleted from the PC.',
+    confirm_uninstall_text_workshop: 'The game files and workshop content ({size}) will be deleted from the PC.',
     confirm_install_title: 'Install {name}?',
     confirm_install_text: 'The game will be downloaded to the PC. A first install can take many GB.',
     confirm_install_text_size: 'About {size} will be installed on the PC.',
@@ -455,6 +456,7 @@ export const TEXTS = {
     confirm_uninstall_title: '{name} deinstallieren?',
     confirm_uninstall_text: 'Die Spieldateien ({size}) werden vom PC gelöscht.',
     confirm_uninstall_text_nosize: 'Die Spieldateien werden vom PC gelöscht.',
+    confirm_uninstall_text_workshop: 'Die Spieldateien und die Workshop-Inhalte ({size}) werden vom PC gelöscht.',
     confirm_install_title: '{name} installieren?',
     confirm_install_text: 'Das Spiel wird auf den PC geladen. Eine Erstinstallation kann viele GB groß sein.',
     confirm_install_text_size: 'Etwa {size} werden auf dem PC installiert.',
@@ -597,6 +599,33 @@ export function localeOf(hass) {
   }
 }
 
+// The locale for numbers of each number_format of a Home Assistant profile (as its frontend maps them)
+const NUMBER_LOCALES = { comma_decimal: 'en-US', decimal_comma: 'de', space_comma: 'fr', quote_decimal: 'de-CH' };
+
+/** The formats of the user's profile, for the formatters below: { tag (localeOf, for dates and
+ * words), number (the locale for numbers, from hass.locale.number_format), grouping (false for
+ * number_format 'none'), hourCycle ('h12' or 'h23' from hass.locale.time_format '12' or '24') }.
+ * 'language', 'system' and anything unknown follow the language. The formatters take this or a
+ * plain locale tag. */
+export function formatLocaleOf(hass) {
+  const tag = localeOf(hass);
+  const prefs = (hass && hass.locale) || {};
+  const numberFormat = String(prefs.number_format || '');
+  const timeFormat = String(prefs.time_format || '');
+  return {
+    tag,
+    number: NUMBER_LOCALES[numberFormat] || tag,
+    grouping: numberFormat !== 'none',
+    hourCycle: timeFormat === '12' ? 'h12' : (timeFormat === '24' ? 'h23' : undefined),
+  };
+}
+
+/** A locale for the formatters (a tag or formatLocaleOf) as formatLocaleOf gives it. */
+function localeParts(locale) {
+  if (locale && typeof locale === 'object') return locale;
+  return { tag: locale, number: locale, grouping: true, hourCycle: undefined };
+}
+
 /** The text table to use: German for every de-* locale, English otherwise. */
 export function languageOf(hass) {
   return localeOf(hass).split('-')[0].toLowerCase() === 'de' ? 'de' : 'en';
@@ -630,7 +659,21 @@ export function reasonText(lang, code, prefix = '') {
 // --- formatting ------------------------------------------------------------------------------
 
 function numberFormat(locale, digits) {
-  return new Intl.NumberFormat(locale, { maximumFractionDigits: digits });
+  const l = localeParts(locale);
+  const options = { maximumFractionDigits: digits };
+  if (!l.grouping) options.useGrouping = false;
+  return new Intl.NumberFormat(l.number, options);
+}
+
+/** A date and time format of the locale, with the hour cycle of the profile (formatLocaleOf). */
+function dateFormat(locale, options) {
+  const l = localeParts(locale);
+  return new Intl.DateTimeFormat(l.tag, l.hourCycle ? { ...options, hourCycle: l.hourCycle } : options);
+}
+
+/** The relative time format of the locale ("in 5 minutes", "tomorrow"). */
+function relativeFormat(locale) {
+  return new Intl.RelativeTimeFormat(localeParts(locale).tag, { numeric: 'auto' });
 }
 
 /** A size in MB as the locale writes it: MB below 1 GB, otherwise GB with one decimal. '' when unknown. */
@@ -690,7 +733,7 @@ export function formatDate(isoDate, locale) {
   if (!match) return '';
   const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
   if (Number.isNaN(date.getTime())) return '';
-  return new Intl.DateTimeFormat(locale, { dateStyle: 'medium' }).format(date);
+  return dateFormat(locale, { dateStyle: 'medium' }).format(date);
 }
 
 /** A point in time: the time alone when it is today, otherwise date and time. */
@@ -699,7 +742,7 @@ export function formatSince(iso, locale, now = new Date()) {
   if (!iso || Number.isNaN(date.getTime())) return '';
   const today = date.toDateString() === now.toDateString();
   const options = today ? { timeStyle: 'short' } : { dateStyle: 'short', timeStyle: 'short' };
-  return new Intl.DateTimeFormat(locale, options).format(date);
+  return dateFormat(locale, options).format(date);
 }
 
 /** A point in time relative to now ("5 minutes ago", "in 12 minutes", "now"); '' when invalid. */
@@ -708,7 +751,7 @@ export function formatRelative(iso, locale, now = new Date()) {
   if (!iso || Number.isNaN(date.getTime())) return '';
   const seconds = (date.getTime() - now.getTime()) / 1000;
   const abs = Math.abs(seconds);
-  const format = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' });
+  const format = relativeFormat(locale);
   if (abs < 60) return format.format(0, 'second');
   if (abs < 3600) return format.format(Math.round(seconds / 60), 'minute');
   if (abs < 86400) return format.format(Math.round(seconds / 3600), 'hour');
@@ -721,7 +764,7 @@ export function formatClock(hhmm, locale) {
   const match = /^(\d{1,2}):(\d{2})$/.exec(String(hhmm || ''));
   if (!match || Number(match[1]) > 23 || Number(match[2]) > 59) return '';
   const date = new Date(2000, 0, 1, Number(match[1]), Number(match[2]));
-  return new Intl.DateTimeFormat(locale, { timeStyle: 'short' }).format(date);
+  return dateFormat(locale, { timeStyle: 'short' }).format(date);
 }
 
 /** The active hours { start, end } as one text: "08:00 – 20:00" (a window across midnight such as
@@ -774,14 +817,14 @@ export function formatDeferredStart(lang, iso, locale, now = new Date(), timeZon
   const date = new Date(String(iso || ''));
   if (!iso || Number.isNaN(date.getTime())) return '';
   const zone = zoneOption(timeZone);
-  const time = new Intl.DateTimeFormat(locale, { timeStyle: 'short', timeZone: zone }).format(date);
+  const time = dateFormat(locale, { timeStyle: 'short', timeZone: zone }).format(date);
   const days = zoneDay(date, zone).day - zoneDay(now, zone).day;
   if (days === 0) return t(lang, 'deferred_at', { time });
   if (days === 1) {
-    const day = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' }).format(1, 'day');
+    const day = relativeFormat(locale).format(1, 'day');
     return t(lang, 'deferred_day', { day, time });
   }
-  const dateText = new Intl.DateTimeFormat(locale, { weekday: 'short', day: 'numeric', month: 'short', timeZone: zone }).format(date);
+  const dateText = dateFormat(locale, { weekday: 'short', day: 'numeric', month: 'short', timeZone: zone }).format(date);
   return t(lang, 'deferred_date', { date: dateText, time });
 }
 
@@ -882,6 +925,30 @@ export function imagesRetryDelay(attempt) {
  * load after the tries of IMAGES_RETRY_MS ran out. */
 export function imagesResubscribeDue(wasMissing, missing, subscribed) {
   return wasMissing === true && missing === false && !subscribed;
+}
+
+// The core entities the card checks in hass.states to notice a renamed entity (see missingEntities)
+const CORE_ENTITY_KEYS = ['pc', 'updates', 'not_installed', 'download_progress', 'current_game'];
+
+/** The core entities of steam_engine/entities (its entities) that are not in hass.states, each as
+ * 'key=entity_id' (the entity_id '' when the answer names none, e.g. for a disabled entity). */
+export function missingEntities(entities, states) {
+  const own = entities || {};
+  const present = states || {};
+  return CORE_ENTITY_KEYS.filter((key) => !own[key] || !present[own[key]]).map((key) => `${key}=${own[key] || ''}`);
+}
+
+/** Splits the missing entities (missingEntities) by known, those that were missing already right
+ * after the last answer of steam_engine/entities (a disabled entity: asking again gives the same
+ * answer): fresh are the others, a reason to ask again (an entity renamed, or the integration not
+ * loaded yet); known keeps only the entries that are still missing, so an entity that comes back
+ * and goes missing later counts as fresh again. */
+export function splitMissing(missing, known) {
+  const before = Array.isArray(known) ? known : [];
+  return {
+    fresh: missing.filter((entry) => !before.includes(entry)),
+    known: before.filter((entry) => missing.includes(entry)),
+  };
 }
 
 /** A hue (0-359) from the app ID, for the tinted placeholder of a game without a picture: the same
@@ -1854,10 +1921,17 @@ export function confirmContent(lang, request, m, config, locale) {
   }
   if (request.action === 'move') return moveConfirm(lang, request, m, config, locale);
   const uninstall = request.action === 'uninstall';
-  const size = formatSize(request.size, locale);
+  // An uninstall deletes the game's workshop content too (uninstall.ps1): it is counted along as a
+  // move does, but only with a known size of the game, so the size named is never the workshop's alone
+  const library = uninstall && m && Array.isArray(m.library) ? m.library : [];
+  const game = library.find((g) => g.appid === String(request.appid)) || null;
+  const workshopMb = game && Number(request.size) > 0 ? game.workshop_mb || 0 : 0;
+  const size = formatSize(Number(request.size) + workshopMb, locale);
   let text;
-  if (uninstall) text = size ? t(lang, 'confirm_uninstall_text', { size }) : t(lang, 'confirm_uninstall_text_nosize');
-  else text = size ? t(lang, 'confirm_install_text_size', { size }) : t(lang, 'confirm_install_text');
+  if (uninstall) {
+    const key = workshopMb ? 'confirm_uninstall_text_workshop' : 'confirm_uninstall_text';
+    text = size ? t(lang, key, { size }) : t(lang, 'confirm_uninstall_text_nosize');
+  } else text = size ? t(lang, 'confirm_install_text_size', { size }) : t(lang, 'confirm_install_text');
   if (m && !m.pcOn) text += ` ${t(lang, 'confirm_pc_off')}`;
   const choices = uninstall ? [] : driveChoices(m);
   const sizeMb = uninstall ? 0 : request.size;
@@ -2632,13 +2706,15 @@ dialog.fallback[open] { position: fixed; inset: 0; margin: auto; height: fit-con
 .dchoice { margin: 0 0 16px; padding: 0; border: 0; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
 .dchoice legend { padding: 0; margin-bottom: 6px; font-size: 0.8125rem; font-weight: 500; color: var(--se-text2); }
 .dopt {
-  display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 12px; border-radius: var(--se-r-lg);
+  display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 6px 12px; border-radius: var(--se-r-lg);
   background: var(--se-surface); cursor: pointer; font-size: 0.875rem;
 }
 .dopt:has(input:checked) { background: color-mix(in srgb, var(--se-primary) 14%, var(--se-surface)); }
 .dopt input { margin: 0; width: 18px; height: 18px; accent-color: var(--se-primary); flex: none; }
 .dopt .dl { flex: 1; min-width: 0; font-weight: 500; }
-.dopt .df { flex: none; color: var(--se-text2); font-size: 0.8125rem; }
+/* The free space may wrap (a drive the game does not fit on has a long text): on a narrow phone it
+   takes up to 60 % of the row, so neither part runs out of the row or squeezes the name to nothing */
+.dopt .df { flex: 0 1 auto; min-width: 0; max-width: 60%; text-align: end; color: var(--se-text2); font-size: 0.8125rem; }
 .dopt .dn { margin-left: 8px; font-weight: 400; color: var(--se-text2); font-size: 0.8125rem; }
 .dopt .dm { font-weight: 400; color: var(--se-text2); }
 .dopt .df.nofit { color: color-mix(in srgb, var(--se-warning) 72%, var(--se-text)); }
@@ -2823,7 +2899,7 @@ function detailsToggle(view, facts) {
 function autoOffRow(view) {
   const { lang, m } = view;
   if (!m.autoOffKnown) return '';
-  return `<div class="trow auto-off">${bubble('blue', 'mdi:timer-cog-outline')}
+  return `<div class="trow auto-off" data-k="ao">${bubble('blue', 'mdi:timer-cog-outline')}
     <div class="info"><div class="p" aria-hidden="true">${escapeHtml(t(lang, 'auto_off'))}</div></div>
     ${switchButton(view, 'auto_off', 'all', m.autoOffOn, t(lang, 'auto_off'), t(lang, 'auto_off'))}</div>`;
 }
@@ -2832,7 +2908,7 @@ function autoOffRow(view) {
 function forceLine(view, shown) {
   if (!shown.force_shutdown) return '';
   const busy = view.busy('pc:force_shutdown');
-  return `<div class="force"><button type="button" class="pill ghost-danger" data-action="pc"
+  return `<div class="force" data-k="force"><button type="button" class="pill ghost-danger" data-action="pc"
     data-pc="force_shutdown" data-key="pc:force_shutdown"${busyAttr(busy)}>
     ${icon(busy ? 'mdi:loading' : PC_ICONS.force_shutdown, busy)}<span>${escapeHtml(t(view.lang, 'pc_force_shutdown'))}</span></button>
     <small>${escapeHtml(t(view.lang, 'force_shutdown_hint'))}</small></div>`;
@@ -2960,24 +3036,26 @@ const TILES = {
     const facts = pcFactItems(lang, m, locale);
     const open = !!view.details;
     const inner = [];
-    inner.push(`<div class="trow">${bubble(m.pcOn ? 'green' : 'neutral', 'mdi:monitor')}
+    inner.push(`<div class="trow" data-k="hd">${bubble(m.pcOn ? 'green' : 'neutral', 'mdi:monitor')}
       <div class="info"><div class="p">${escapeHtml(t(lang, m.pcOn ? 'pc_on' : 'pc_off'))}</div>
       <div class="s">${escapeHtml(t(lang, m.agentOnline ? 'agent_online' : 'agent_offline'))}</div>
       ${holdLine(view)}</div>${detailsToggle(view, facts)}</div>`);
     // While closed only an empty target is emitted (keeps aria-controls valid): the facts change
-    // often (network, last input), and rebuilding the part would swallow taps on its buttons
-    if (facts.length && !open) inner.push('<div class="stats" id="pc-details" hidden></div>');
+    // often (network, last input), and rebuilding the part would swallow taps on its buttons. While
+    // open the part is updated in place (data-morph, data-k): only a changed fact is replaced, the
+    // buttons and the switch stay the same elements
+    if (facts.length && !open) inner.push('<div class="stats" id="pc-details" data-k="st" data-morph hidden></div>');
     if (facts.length && open) {
-      inner.push(`<div class="stats" id="pc-details" role="group" aria-label="${escapeHtml(t(lang, 'pc_details_label'))}">
-        ${facts.map((f) => `<div class="stat${f.warn ? ' warn' : ''}">
+      inner.push(`<div class="stats" id="pc-details" data-k="st" data-morph role="group" aria-label="${escapeHtml(t(lang, 'pc_details_label'))}">
+        ${facts.map((f) => `<div class="stat${f.warn ? ' warn' : ''}" data-k="${escapeHtml(f.key)}">
         ${icon(factIcon(f))}
         <dl><dt class="k">${escapeHtml(f.label)}</dt><dd class="v">${escapeHtml(f.value)}</dd></dl></div>`).join('')}</div>`);
     }
-    if (buttons.length) inner.push(`<div class="feat">${buttons.join('')}</div>`);
+    if (buttons.length) inner.push(`<div class="feat" data-k="feat">${buttons.join('')}</div>`);
     inner.push(autoOffRow(view));
     inner.push(forceLine(view, shown));
-    return `<section class="pc"><h2 class="lab">${escapeHtml(t(lang, 'section_pc'))}</h2>
-      <div class="tile">${inner.join('')}</div></section>`;
+    return `<section class="pc" data-morph><h2 class="lab" data-k="lab">${escapeHtml(t(lang, 'section_pc'))}</h2>
+      <div class="tile" data-k="tile" data-morph>${inner.join('')}</div></section>`;
   },
 
   tabBar(view, tabs, extraClass = '') {
@@ -3485,22 +3563,22 @@ const LIBRARY = {
     const facts = pcFactItems(lang, m, locale);
     const open = !!view.details;
     const inner = [];
-    inner.push(`<div class="trow">${bubble(m.pcOn ? 'green' : 'neutral', 'mdi:monitor')}
+    inner.push(`<div class="trow" data-k="hd">${bubble(m.pcOn ? 'green' : 'neutral', 'mdi:monitor')}
       <div class="info"><div class="p">${escapeHtml(t(lang, m.pcOn ? 'pc_on' : 'pc_off'))}
       <span class="s">· ${escapeHtml(t(lang, m.agentOnline ? 'agent_online' : 'agent_offline'))}</span></div>
       ${holdLine(view)}</div>${detailsToggle(view, facts)}</div>`);
-    // Closed: an empty target only (see the tiles style)
-    if (facts.length && !open) inner.push('<div class="facts" id="pc-details" hidden></div>');
+    // Closed: an empty target only; open: updated in place (see the tiles style)
+    if (facts.length && !open) inner.push('<div class="facts" id="pc-details" data-k="st" data-morph hidden></div>');
     if (facts.length && open) {
-      inner.push(`<div class="facts" id="pc-details" role="group" aria-label="${escapeHtml(t(lang, 'pc_details_label'))}">
-        ${facts.map((f) => `<span class="fact${f.warn ? ' warn' : ''}">${icon(factIcon(f))}
+      inner.push(`<div class="facts" id="pc-details" data-k="st" data-morph role="group" aria-label="${escapeHtml(t(lang, 'pc_details_label'))}">
+        ${facts.map((f) => `<span class="fact${f.warn ? ' warn' : ''}" data-k="${escapeHtml(f.key)}">${icon(factIcon(f))}
         <span><small>${escapeHtml(f.label)}</small> ${escapeHtml(f.value)}</span></span>`).join('')}</div>`);
     }
     const buttons = pcButtons(view, shown);
-    if (buttons.length) inner.push(`<div class="feat">${buttons.join('')}</div>`);
+    if (buttons.length) inner.push(`<div class="feat" data-k="feat">${buttons.join('')}</div>`);
     inner.push(autoOffRow(view));
     inner.push(forceLine(view, shown));
-    return `<section class="lpc" aria-label="${escapeHtml(t(lang, 'section_pc'))}">${inner.join('')}</section>`;
+    return `<section class="lpc" data-morph aria-label="${escapeHtml(t(lang, 'section_pc'))}">${inner.join('')}</section>`;
   },
 
   panel(view, tab, tabbed) {
@@ -3693,7 +3771,8 @@ function defineElements() {
       this._fetching = false;
       this._lastFetch = 0;
       this._seen = new Map();
-      this._locale = '';
+      this._locale = ''; // formatLocaleOf, see _statesChanged
+      this._localeKey = '';
       this._busy = new Set();
       this._wakeUntil = 0; // see wakeHeld
       this._wakeTimer = null;
@@ -3720,6 +3799,7 @@ function defineElements() {
       this._imagesAttempt = 0; // failed tries since the last subscription
       this._imagesRetry = null; // timer of the next try
       this._entitiesWereMissing = false; // _entityMissing() at the last hass, see imagesResubscribeDue
+      this._knownMissing = []; // missing right after the last steam_engine/entities, see splitMissing
       // The connection is back after a break: the subscription ended with the old socket
       this._onReady = () => this._resubscribeImages();
       this._tab = stored(TAB_STORAGE_KEY);
@@ -3923,6 +4003,7 @@ function defineElements() {
       this._ids = null;
       this._idsError = null;
       this._lastFetch = 0;
+      this._knownMissing = [];
       this._images = {};
       this._imagesSig = '';
       this._seen.clear();
@@ -3943,6 +4024,8 @@ function defineElements() {
           if (!this._config || this._config.pc !== pc) return; // the card was set to another PC meanwhile
           this._ids = result && typeof result === 'object' ? result : { entities: {}, agent: {} };
           this._idsError = null;
+          // What is missing now is not asked for again while it stays so (splitMissing)
+          this._knownMissing = missingEntities(this._ids.entities, this._hass && this._hass.states);
           this._seen.clear();
           this._statesChanged();
           this._render();
@@ -3973,22 +4056,26 @@ function defineElements() {
       ].filter(Boolean);
     }
 
-    /** An entity of the integration is not in hass.states: it may have been renamed. */
+    /** An entity of the integration is not in hass.states, and was not missing right after the
+     * last steam_engine/entities: it may have been renamed. One the answer named while it was
+     * missing already (a disabled entity, or one left out) does not count (splitMissing). */
     _entityMissing() {
       const own = (this._ids && this._ids.entities) || {};
-      const states = (this._hass && this._hass.states) || {};
-      return [own.pc, own.updates, own.not_installed, own.download_progress, own.current_game].some(
-        (id) => !id || !states[id],
-      );
+      const split = splitMissing(missingEntities(own, this._hass && this._hass.states), this._knownMissing);
+      this._knownMissing = split.known;
+      return split.fresh.length > 0;
     }
 
     /** Remembers the state objects of the card's entities; true when one of them (or the
-     * language) changed. Home Assistant replaces a state object on every change. */
+     * language or the formats of the profile) changed. Home Assistant replaces a state object on
+     * every change. */
     _statesChanged() {
       const states = (this._hass && this._hass.states) || {};
       let changed = false;
-      const locale = localeOf(this._hass);
-      if (locale !== this._locale) {
+      const locale = formatLocaleOf(this._hass);
+      const localeKey = JSON.stringify(locale);
+      if (localeKey !== this._localeKey) {
+        this._localeKey = localeKey;
         this._locale = locale;
         changed = true;
       }

@@ -414,7 +414,7 @@
         },
         "drive": {
           "name": "Drive",
-          "description": "Only for a first install: the letter of the drive to install to (e.g. E): its Steam library, or a new one the install creates on a drive without one. Empty: Steam's default library (the star in Steam's storage settings). An installed game stays where it is."
+          "description": "Only for a first install: the letter of the drive to install to (e.g. E): its Steam library, or a new one the install creates on a drive without one. Empty: a drive stored for the game before (still queued) stays, otherwise Steam's default library (the star in Steam's storage settings); to go back to the default library, give its letter. An installed game stays where it is."
         },
         "pc": {
           "name": "PC",
@@ -661,7 +661,7 @@
         "result": "Result of a job",
         "updates": "New updates",
         "purchases": "New purchases",
-        "uninstall": "Uninstalled",
+        "uninstall": "Result of an uninstall (done or failed)",
         "idle": "Idle PC (shut down?) and automatic shut down",
         "reminder": "Reminder: auto off switched off",
         "problems": "Problems (not enough space, stalled or aborted job, agent silent or not reachable, PC not shut down)"

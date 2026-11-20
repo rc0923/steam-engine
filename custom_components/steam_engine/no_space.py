@@ -260,7 +260,7 @@ class NoSpace:
         found: list[Blocked] = []
         for item in no_space:
             appid = str(item.get("appid") or "")
-            if not appid.isdigit():
+            if not protocol.valid_appid(appid):
                 continue
             blocked = Blocked(
                 appid=appid,
@@ -375,7 +375,7 @@ class NoSpace:
         """The game without space a button is about (_current); when it is not known any more a
         push says so. kept: the game a "Yes, delete" was about, which is then not deleted."""
         blocked = self._current(appid)
-        if blocked is None and appid.isdigit():
+        if blocked is None and protocol.valid_appid(appid):
             _LOGGER.info("Button for game %s without space, which is no longer known", appid)
             message = self.tx("no_space_gone", name=self._game_name(appid))
             if kept:
@@ -464,7 +464,7 @@ class NoSpace:
     def _move_drives(self, game_id: str, blocked_id: str) -> None:
         """A game to move was tapped: the drives it fits on, a button each, naming what follows."""
         blocked = self._known(blocked_id)
-        if blocked is None or not game_id.isdigit():
+        if blocked is None or not protocol.valid_appid(game_id):
             return
         drives = drives_of(self.hass, self.n.names)
         game = next((g for g in self.n._library() if str(g.get("appid")) == game_id), None)  # noqa: SLF001
@@ -498,7 +498,7 @@ class NoSpace:
     def _move_to(self, game_id: str, blocked_id: str, letter: str) -> None:
         """A drive picked: move the game there at once (it deletes nothing); the game without
         space waits for the result of the move."""
-        if not game_id.isdigit() or int(game_id) <= 0 or not protocol.valid_drive(letter):
+        if not protocol.valid_appid(game_id) or int(game_id) <= 0 or not protocol.valid_drive(letter):
             return
         blocked = self._known(blocked_id)
         if blocked is None:
@@ -536,7 +536,7 @@ class NoSpace:
     def _drive(self, appid: str, letter: str) -> None:
         """A drive picked: install the game there, as asked for by hand (at once). Only for a first
         install that still waits (_known)."""
-        if not appid.isdigit() or not protocol.valid_drive(letter):
+        if not protocol.valid_appid(appid) or not protocol.valid_drive(letter):
             return
         blocked = self._known(appid)
         if blocked is None or blocked.update:
@@ -581,7 +581,7 @@ class NoSpace:
     def _yes(self, appid: str, blocked_id: str) -> None:
         """"Yes, delete": uninstall; the game without space waits for its result."""
         self.n._clear(TAG_NO_SPACE if blocked_id else TAG_UNINSTALL_ASK)  # noqa: SLF001
-        if not appid.isdigit() or int(appid) <= 0:
+        if not protocol.valid_appid(appid) or int(appid) <= 0:
             return
         if blocked_id:
             # The push promised that the game without space follows: when it is not known any

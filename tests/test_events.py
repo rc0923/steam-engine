@@ -1,13 +1,14 @@
 """The events for automations of one's own (steam_events.py): the job end with the games sorted by
 outcome, an aborted job with what is still open, an end read again after a reconnect is not
-fired (the end of the next job with the same state is), games that start and end, and updates that
-are new since the last check."""
+fired (the end of the next job with the same state is), games that start and end (not over an
+MQTT reconnect), and updates that are new since the last check."""
 
 from __future__ import annotations
 
 from typing import Any
 
 from homeassistant.core import Event, HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import async_mock_service
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
 
@@ -20,6 +21,7 @@ from custom_components.steam_engine.steam_events import (
 )
 
 from .test_jobs_power import (  # noqa: F401 (setup_entry is a fixture)
+    AGENT_ONLINE,
     GAME_RUNNING,
     LIBRARY,
     STATUS,
@@ -162,6 +164,55 @@ async def test_game_started_and_ended(hass: HomeAssistant, setup_entry: Setup) -
     await _settle(hass)
     assert ended[-1] == {"appid": "20", "name": "Beta", "minutes": 0}
     assert len(started) == 2
+
+
+async def test_game_events_follow_a_renamed_sensor(hass: HomeAssistant, setup_entry: Setup) -> None:
+    """The game events watch the sensor "Current game" by its unique ID: renamed (the integration
+    reloads), they still come."""
+    _pc_on(hass)
+    _library(hass, ("10", "Alpha"))
+    await setup_entry()
+    er.async_get(hass).async_update_entity(ENTITY_CURRENT_GAME, new_entity_id="sensor.my_game")
+    await _settle(hass)
+    started = _catch(hass, EVENT_GAME_STARTED)
+
+    hass.states.async_set(GAME_RUNNING, "on", {"appid": 10})
+    await _settle(hass)
+    assert hass.states.get("sensor.my_game").state == "Alpha"
+    assert started == [{"appid": "10", "name": "Alpha"}]
+
+
+async def test_game_kept_over_an_mqtt_reconnect(hass: HomeAssistant, setup_entry: Setup) -> None:
+    """HA's MQTT connection drops while a game runs (the agent's entities unavailable): the game
+    keeps running with its start, no end and no new start. An agent known to be gone ends it."""
+    _pc_on(hass)
+    _library(hass, ("10", "Alpha"))
+    await setup_entry()
+    started = _catch(hass, EVENT_GAME_STARTED)
+    ended = _catch(hass, EVENT_GAME_ENDED)
+    hass.states.async_set(GAME_RUNNING, "on", {"appid": 10})
+    await _settle(hass)
+    since = hass.states.get(ENTITY_CURRENT_GAME).attributes["started"]
+
+    hass.states.async_set(GAME_RUNNING, "unavailable")
+    hass.states.async_set(AGENT_ONLINE, "unavailable")
+    await _settle(hass)
+    assert hass.states.get(ENTITY_CURRENT_GAME).state == "Alpha"
+    hass.states.async_set(AGENT_ONLINE, "on")
+    hass.states.async_set(GAME_RUNNING, "on", {"appid": 10})
+    await _settle(hass)
+    state = hass.states.get(ENTITY_CURRENT_GAME)
+    assert state.state == "Alpha"
+    assert state.attributes["started"] == since
+    assert started == [{"appid": "10", "name": "Alpha"}]
+    assert ended == []
+
+    # The PC went off: the agent's last will, its game sensor expires
+    hass.states.async_set(AGENT_ONLINE, "off")
+    hass.states.async_set(GAME_RUNNING, "unavailable")
+    await _settle(hass)
+    assert hass.states.get(ENTITY_CURRENT_GAME).state == "unknown"
+    assert ended == [{"appid": "10", "name": "Alpha", "minutes": 0}]
 
 
 async def test_updates_found_only_when_new(

@@ -1853,3 +1853,98 @@ test('muted updates come last, are calm and do not count', () => {
   const detail = card.gameDetail('en', '1', { ...m, muted: card.mutedSet(updates) });
   assert.equal(detail.muted, true);
 });
+
+test('times and numbers follow the formats of the profile, not only its language', () => {
+  const fmt = (locale) => card.formatLocaleOf({ locale });
+  // 'language', 'system' and nothing set: the language as before
+  assert.deepEqual(fmt({ language: 'de', number_format: 'system', time_format: 'system' }),
+    { tag: 'de', number: 'de', grouping: true, hourCycle: undefined });
+  assert.deepEqual(fmt({ language: 'en', number_format: 'language', time_format: 'language' }),
+    { tag: 'en', number: 'en', grouping: true, hourCycle: undefined });
+  assert.equal(card.formatLocaleOf(undefined).tag, 'en');
+  // English with 24 hours, German with 12 hours
+  assert.equal(card.formatClock('20:00', fmt({ language: 'en', time_format: '24' })), '20:00');
+  assert.match(card.formatClock('20:00', fmt({ language: 'de', time_format: '12' })), /PM/);
+  assert.match(card.formatClock('20:00', fmt({ language: 'en', time_format: 'language' })), /^8:00\sPM$/);
+  assert.equal(card.formatSince('2026-11-03T20:00:00', fmt({ language: 'en', time_format: '24' }), new Date('2026-11-03T21:00:00')), '20:00');
+  // Numbers: decimal_comma is 1.234,5, comma_decimal 1,234.5, none without grouping
+  assert.equal(card.formatSize(3277, fmt({ language: 'en', number_format: 'decimal_comma' })), '3,2 GB');
+  assert.equal(card.formatSize(3277, fmt({ language: 'de', number_format: 'comma_decimal' })), '3.2 GB');
+  assert.equal(card.formatGb(1234.5, 'en'), '1,235 GB');
+  assert.equal(card.formatGb(1234.5, fmt({ language: 'en', number_format: 'none' })), '1235 GB');
+  assert.equal(card.formatRate(12345678, 'B/s', fmt({ language: 'en', number_format: 'decimal_comma' })), '12,3 MB/s');
+  // A plain tag still works, and the text language stays the card's own choice
+  assert.equal(card.formatSize(3277, 'de'), '3,2 GB');
+  assert.equal(card.languageOf({ locale: { language: 'en', number_format: 'decimal_comma' } }), 'en');
+});
+
+test('the uninstall confirmation names the workshop content it deletes too', () => {
+  const config = card.normalizeConfig({ show_images: false });
+  const m = {
+    pcOn: true,
+    library: [{ appid: '20', size_mb: 2048, workshop_mb: 25 * 1024 }, { appid: '21', size_mb: 1024, workshop_mb: 0 }],
+  };
+  const request = { action: 'uninstall', appid: '20', name: 'Mods', size: 2048 };
+  assert.equal(card.confirmContent('en', request, m, config, 'en').text,
+    'The game files and workshop content (27 GB) will be deleted from the PC.');
+  assert.equal(card.confirmContent('de', request, m, config, 'de').text,
+    'Die Spieldateien und die Workshop-Inhalte (27 GB) werden vom PC gelöscht.');
+  // Without workshop content, or not in the library: the game's size as before
+  assert.equal(card.confirmContent('en', { ...request, appid: '21', size: 1024 }, m, config, 'en').text,
+    'The game files (1 GB) will be deleted from the PC.');
+  assert.equal(card.confirmContent('en', { ...request, appid: '99' }, m, config, 'en').text,
+    'The game files (2 GB) will be deleted from the PC.');
+  // An unknown size of the game: no size at all, not the workshop's alone
+  assert.equal(card.confirmContent('en', { ...request, size: 0 }, m, config, 'en').text, card.t('en', 'confirm_uninstall_text_nosize'));
+});
+
+test('open PC details are updated in place: the buttons stay while the facts change', () => {
+  const m = {
+    pcOn: true, agentOnline: true, pcEntity: 'switch.pc', restartEntity: 'button.r', lockEntity: 'button.l',
+    forceShutdownEntity: 'button.f', steamRunning: true, steamBusy: false, jobRunning: false, steamDownloading: false,
+    lastInput: '', safe: true, offAt: '', pluginBusy: false, autoOffKnown: true, autoOffOn: true,
+    network: { value: 1200, unit: 'B/s' },
+  };
+  const view = { lang: 'en', locale: 'en', m, details: true, busy: () => false, wakeBusy: false, failed: () => false };
+  const later = { ...view, m: { ...m, network: { value: 5600, unit: 'B/s' } } };
+  const feat = (html) => /<div class="feat" data-k="feat">[\s\S]*?<\/div>/.exec(html)[0];
+  for (const style of ['tiles', 'library']) {
+    const before = card.RENDERERS[style].pc(view);
+    const after = card.RENDERERS[style].pc(later);
+    assert.notEqual(before, after, style);
+    // The section and the details carry data-morph, each fact its key, so morphElement keeps the rest
+    assert.match(before, style === 'tiles' ? /^<section class="pc" data-morph>/ : /^<section class="lpc" data-morph /);
+    assert.match(before, /id="pc-details" data-k="st" data-morph role="group"/);
+    assert.match(before, /data-k="network"/);
+    assert.match(before, /<div class="trow" data-k="hd">/);
+    assert.match(before, /<div class="trow auto-off" data-k="ao">/);
+    assert.match(before, /<div class="force" data-k="force">/);
+    assert.equal(feat(after), feat(before), style);
+    // Closed: the empty target keeps its key, so opening updates it in place too
+    assert.match(card.RENDERERS[style].pc({ ...view, details: false }), /id="pc-details" data-k="st" data-morph hidden>/);
+  }
+  assert.match(card.RENDERERS.tiles.pc(view), /<div class="tile" data-k="tile" data-morph>/);
+});
+
+test('a core entity missing right after steam_engine/entities does not ask again and again', () => {
+  const ids = { pc: 'switch.pc', updates: 'sensor.u', not_installed: 'sensor.n', download_progress: 'sensor.d', current_game: 'sensor.g' };
+  const states = { 'switch.pc': {}, 'sensor.u': {}, 'sensor.n': {}, 'sensor.d': {}, 'sensor.g': {} };
+  assert.deepEqual(card.missingEntities(ids, states), []);
+  assert.equal(card.missingEntities(undefined, undefined).length, 5);
+  // Disabled: named in the answer but not in hass.states, or left out of the answer
+  const withoutGame = { ...states, 'sensor.g': undefined };
+  assert.deepEqual(card.missingEntities(ids, withoutGame), ['current_game=sensor.g']);
+  const idsWithout = { ...ids, current_game: undefined };
+  assert.deepEqual(card.missingEntities(idsWithout, withoutGame), ['current_game=']);
+  // Known after the answer: no reason to ask again, it stays known while it is missing
+  const known = card.missingEntities(idsWithout, withoutGame);
+  assert.deepEqual(card.splitMissing(known, known), { fresh: [], known: ['current_game='] });
+  // Another entity renamed meanwhile: fresh, asked again
+  const renamed = card.missingEntities(idsWithout, { ...withoutGame, 'sensor.u': undefined });
+  assert.deepEqual(card.splitMissing(renamed, known), { fresh: ['updates=sensor.u'], known: ['current_game='] });
+  // Back in hass.states: forgotten, so missing again later counts as fresh
+  assert.deepEqual(card.splitMissing([], ['current_game=sensor.g']), { fresh: [], known: [] });
+  assert.deepEqual(card.splitMissing(['current_game=sensor.g'], []), { fresh: ['current_game=sensor.g'], known: [] });
+  // The images are subscribed again once nothing fresh is missing any more
+  assert.equal(card.imagesResubscribeDue(true, card.splitMissing(known, known).fresh.length > 0, false), true);
+});

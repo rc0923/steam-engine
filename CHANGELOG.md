@@ -188,11 +188,58 @@
   unasked.
 - The result of an uninstall from "Yes, delete" comes also when uninstall pushes are not chosen (it
   answers a button), like the result of a move from the push.
+- App IDs accept only ASCII digits (one shared check for actions, push buttons, the card's size
+  query and the stored lists). Before, a digit like "²" passed, and one such entry in the job list
+  made the agent refuse every later install command, also after restarts; such entries are dropped
+  when the lists are loaded.
+- A job end arriving while an install was still storing its target drive or purchase mark could
+  remove them before the game joined the job list (installed to Steam's default library, or a new
+  purchase lost its way to the overflow drive). Games being added keep both until they have joined.
+- Uninstalling a game takes it out of the queue and after_game, and out of the job list while no job
+  runs. Before, the PC woken for the uninstall could get the open install of the same game at the
+  same time and update it, or install it again right after deleting it.
+- The wake entity is not pressed a second time while the PC is still starting from our own press
+  (3 minutes, until it is seen on); wakes at the same moment share one press, the PC switch does
+  not press again either. A device that presses the power button no longer switches a booting PC
+  off.
+- The update push has its own tag (`steam_engine_updates`, before `steam_engine_progress`): the end
+  of a job for another game no longer removes the announcement while its games count as announced
+  (they were then never announced again). *Install all* and the last open update going away clear
+  it.
+- The *Launch game* button says "a game is being moved" during a move; before, it did nothing and
+  silently cleared the pick.
+- *Current game* keeps its game and start time while the agent's game sensor is unavailable because
+  Home Assistant's MQTT connection drops or reconnects (this fired a false game end and start and
+  reset the start time). The game still ends when the agent is gone (PC off).
+- The game started and ended events find *Current game* by its unique ID; after renaming the sensor
+  they stopped silently.
+- The update check interval counts from the start of a check: a check longer than 5 minutes made
+  the next hourly check fall out.
+- Without an answer from api.steamcmd.net a game stays outdated only while the build it was found
+  with is still installed (kept over a restart). Before, a game updated meanwhile stayed outdated:
+  extra validate jobs, a warning and a false update push.
+- Texts: the install action's *drive* field says that an empty field keeps a drive stored for the
+  game (otherwise Steam's default library); the push kind *Uninstalled* is now *Result of an
+  uninstall (done or failed)*, as turning it off turns off the failure pushes too. Removed reason
+  texts that are never pushed (`settings_unreadable`, `agent_offline`, `already_sent`,
+  `invalid_drive`, `moving`).
 
 ### Fixes (dashboard card)
 
 - An open confirmation of shut down, restart or forced shut down shows the warnings that come up
   while it is open (a game, a job, a download), not only those from when it was opened.
+- Times and numbers follow the time and number format of the Home Assistant profile, not only its
+  language: 12/24-hour clock (`time_format`) and decimal and grouping style (`number_format`,
+  including *none*) for all times, dates, sizes and rates. The card's text language is unchanged.
+- The uninstall confirmation names the size of the game together with its workshop content, which
+  an uninstall deletes as well (as the move dialog already counts it).
+- In the install and move dialogs a drive row showing *does not fit* no longer runs out of the
+  dialog on narrow phones: the free-space text wraps.
+- With the PC details open, telemetry (network rate, last input) changes the values in place
+  instead of rebuilding the whole PC section, so taps on its buttons and the auto-off switch are no
+  longer lost.
+- A disabled core entity no longer makes every open card ask `steam_engine/entities` once a minute
+  forever: the card asks again only when an entity goes missing after the last answer.
 
 ## 0.9.0 – 2026-11-12
 

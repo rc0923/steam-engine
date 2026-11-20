@@ -292,7 +292,7 @@ Then remove the integration under *Settings → Devices & services*.
 | Active hours | Whether automatic work is limited to a time of day, and from when until when (off by default; 08:00 to 20:00 preset) |
 
 **Notifications:** under *Pushes about* you choose the kinds: job started and progress, result of a
-job, new updates, new purchases, uninstalled, idle PC (shut down?) and automatic shut down, reminder
+job, new updates, new purchases, result of an uninstall (done or failed), idle PC (shut down?) and automatic shut down, reminder
 that auto off is switched off, and problems (not enough space, stalled or aborted job, agent silent
 or not reachable, PC not shut down). All are on by default. The answer to a button of a push (e.g.
 *Delete?* after *Not enough space*) always comes. Without the idle kind nobody is asked about a PC switched on by
@@ -884,7 +884,7 @@ views:
 
 | Service | Purpose |
 |---|---|
-| `steam_engine.install` | Install or update games (`appid`, several allowed); queued if a job runs, a game the job or the queue has already is not added again. Optional `drive`: the letter of the drive for a first install, with a Steam library or without (the install creates one there; without or empty: Steam's default library); a queued game takes a new drive until the PC has started its job, an installed game stays where it is |
+| `steam_engine.install` | Install or update games (`appid`, several allowed); queued if a job runs, a game the job or the queue has already is not added again. Optional `drive`: the letter of the drive for a first install, with a Steam library or without (the install creates one there); without or empty a drive stored for the game before stays (a queued game), otherwise Steam's default library: to go back to the default library, give its letter; a queued game takes a new drive until the PC has started its job, an installed game stays where it is |
 | `steam_engine.uninstall` | Uninstall a game (`appid`, one) |
 | `steam_engine.move` | Move an installed game to another drive (`appid`, one; `drive`, a letter like `E`): to its Steam library, or a new one on a drive without one. Not while a game runs or another Steam job or move runs (the answer says why); see *Moving a game to another drive* under [Settings](#settings) |
 | `steam_engine.check_updates` | Check for updates now |

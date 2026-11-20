@@ -90,9 +90,21 @@ class SteamUpdatesSensor(_SourceSensor[SteamUpdates], RestoreEntity):
     async def async_added_to_hass(self) -> None:
         last = await self.async_get_last_state()
         if last is not None and isinstance(last.attributes.get("games"), list):
-            self._source.restore(list(last.attributes["games"]), None)
+            extra = await self.async_get_last_extra_data()
+            builds = extra.as_dict().get("installed_builds") if extra is not None else None
+            self._source.restore(
+                list(last.attributes["games"]),
+                None,
+                {str(k): v for k, v in builds.items() if isinstance(v, int)} if isinstance(builds, dict) else None,
+            )
         self.async_on_remove(self._jobs.async_add_listener(self._on_update))
         await super().async_added_to_hass()
+
+    @property
+    def extra_restore_state_data(self) -> RestoredExtraData:
+        """The installed build of each outdated game when it was found (kept for the restore, not
+        shown): without an answer of api.steamcmd.net a game stays outdated only while it has it."""
+        return RestoredExtraData({"installed_builds": self._source.installed_builds})
 
     @property
     def native_value(self) -> int:
@@ -250,7 +262,9 @@ class SteamCurrentGameSensor(SteamEngineEntity, SensorEntity, RestoreEntity):
             )
         self.async_on_remove(
             async_track_state_change_event(
-                self.hass, [self._agent.game_running, self._agent.library], self._on_state_change
+                self.hass,
+                [self._agent.game_running, self._agent.agent_online, self._agent.library],
+                self._on_state_change,
             )
         )
         self.async_on_remove(self._owned.async_add_listener(self._refresh))
@@ -263,7 +277,12 @@ class SteamCurrentGameSensor(SteamEngineEntity, SensorEntity, RestoreEntity):
 
     def _running_appid(self) -> str:
         state = self.hass.states.get(self._agent.game_running)
-        if state is None or state.state != "on":
+        if state is None or state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+            # Tells nothing (HA's MQTT connection is down or reconnecting, presence.py): the game
+            # shown keeps running, with its start, unless the agent is known to be gone (PC off)
+            online = self.hass.states.get(self._agent.agent_online)
+            return self._appid if online is None or online.state != "off" else ""
+        if state.state != "on":
             return ""
         appid = str(state.attributes.get("appid") or "")
         return "" if appid in ("", "0") else appid

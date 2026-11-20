@@ -18,7 +18,10 @@ _LOGGER = logging.getLogger(__name__)
 TAG_PC_IDLE = UNNAMED.tag("steam_engine_pc_idle")
 TAG_AUTO_OFF_REMINDER = UNNAMED.tag("steam_engine_auto_off_reminder")
 TAG_PC_LOCK = UNNAMED.tag("steam_engine_pc_lock")
-TAG_PROGRESS = UNNAMED.tag("steam_engine_progress")  # start, progress and result of a job, and new updates
+TAG_PROGRESS = UNNAMED.tag("steam_engine_progress")  # start, progress and result of a job
+# New updates: their own tag, so a job's pushes do not take the announcement away while its games
+# still count as announced (steam_jobs.py, reported)
+TAG_UPDATES = UNNAMED.tag("steam_engine_updates")
 TAG_STALLED = UNNAMED.tag("steam_engine_stalled")  # shared by the stalled and the aborted push
 TAG_AGENT = UNNAMED.tag("steam_engine_agent")
 TAG_UNINSTALL = UNNAMED.tag("steam_engine_uninstall")

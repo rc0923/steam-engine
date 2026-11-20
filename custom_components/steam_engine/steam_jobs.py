@@ -169,9 +169,10 @@ def _num(value: Any) -> float | None:
 
 
 def parse_appids(value: Any) -> list[str]:
-    """App IDs from a comma separated text or a list; anything that is not a number is dropped."""
+    """App IDs from a comma separated text or a list; anything that is not an app ID (ASCII digits,
+    protocol.valid_appid) is dropped."""
     items = value if isinstance(value, (list, tuple)) else str(value or "").split(",")
-    return [item for item in (str(i).strip() for i in items) if item.isdigit()]
+    return [item for item in (str(i).strip() for i in items) if protocol.valid_appid(item)]
 
 
 class SteamJobs(Part):
@@ -229,6 +230,7 @@ class SteamJobs(Part):
         self._targets: dict[str, str] = {}
         self._move_pushed = ""
         self._draining = False  # _install_waiting runs
+        self._joining: frozenset[str] = frozenset()  # games async_install is about to add to a list
         self._uninstall_sent: dict[str, datetime] = {}
         self._move_sent: dict[str, datetime] = {}  # against a double tap; dropped once the PC answers
         self._move_was_active = False
@@ -243,11 +245,13 @@ class SteamJobs(Part):
     # --- lifecycle -------------------------------------------------------------------------
 
     async def async_load(self) -> None:
-        """Read the lists from the store; a list it does not know yet starts empty."""
+        """Read the lists from the store; a list it does not know yet starts empty. An entry that is
+        no app ID (protocol.valid_appid) is dropped: in the job list it would block every later
+        install command."""
         data = await self._store.async_load() or {}
         for key in self._lists:
             items = data.get(key)
-            self._lists[key] = [str(i) for i in items] if isinstance(items, list) else []
+            self._lists[key] = parse_appids(items) if isinstance(items, list) else []
         tries = data.get(AUTO_TRIES_KEY)
         if isinstance(tries, dict):
             for appid, value in tries.items():
@@ -406,8 +410,9 @@ class SteamJobs(Part):
         return list(self._lists[key])
 
     def _open_ids(self) -> set[str]:
-        """The games of the job, the queue and after_game: those that keep a target."""
-        return set().union(*(self._lists[key] for key in OPEN_LISTS))
+        """The games of the job, the queue and after_game, and those async_install is adding to
+        one: those that keep a target."""
+        return set(self._joining).union(*(self._lists[key] for key in OPEN_LISTS))
 
     async def _save(self) -> None:
         await self._store.async_save(
@@ -454,7 +459,7 @@ class SteamJobs(Part):
     async def async_set_auto_update(self, appid: str, enabled: bool | None) -> dict[str, Any]:
         """Switch automatic updates for one game on or off (toggle without enabled)."""
         appid = str(appid).strip()
-        if not appid.isdigit():
+        if not protocol.valid_appid(appid):
             return {"appid": appid, "auto_update": None, "reason": "invalid_appid"}
         current = self._list(AUTO_UPDATE)
         on = (appid not in current) if enabled is None else enabled
@@ -464,7 +469,7 @@ class SteamJobs(Part):
     async def async_set_muted(self, appid: str, enabled: bool | None) -> dict[str, Any]:
         """Mute the updates of one game or unmute them (toggle without enabled)."""
         appid = str(appid).strip()
-        if not (appid.isascii() and appid.isdigit()):
+        if not protocol.valid_appid(appid):
             return {"appid": appid, "muted": None, "reason": "invalid_appid"}
         current = self._list(MUTED)
         on = (appid not in current) if enabled is None else enabled
@@ -799,41 +804,49 @@ class SteamJobs(Part):
         if not appids:
             return {"queued": False, "sent": False, "reason": "invalid_appid"}
         async with self._lock:
-            if not automatic:
-                await self._unmark(appids)
-                await self._set_list(AUTO_QUIET, [i for i in self._lists[AUTO_QUIET] if i not in appids])
-            # Before the games join a list, like the targets (_put keeps the marks of open games)
-            if purchase:
-                await self._set_list(PURCHASED, self._lists[PURCHASED] + appids)
-            elif not automatic:
-                await self._set_list(PURCHASED, [i for i in self._lists[PURCHASED] if i not in appids])
-            retargeted = await self._set_targets(appids, drive)
-            if automatic and not self.hours.is_open():
-                open_ids = set(self._list(JOB)) | set(self._list(QUEUE))
-                new = [i for i in appids if i not in open_ids]
-                await self._set_list(QUEUE, self._list(QUEUE) + new)
-                await self._mark(new, purchase)
-                await self._leave_waiting(appids)
-                _LOGGER.info("Outside the active hours, waiting for them: %s", new)
-                return {"queued": bool(new), "sent": False, "deferred": True}
-            if self.job_running() or self.move.active:
-                # A move runs: the PC would hold the job back and fail it after 10 minutes
-                open_ids = set(self._list(JOB)) | set(self._list(QUEUE))
-                new = [i for i in appids if i not in open_ids]
-                await self._set_list(QUEUE, self._list(QUEUE) + new)
-                await self._leave_waiting(appids)
-                if not new and not retargeted:
-                    _LOGGER.info("Already in the running job or the queue: %s", appids)
-                    return {"queued": False, "sent": False, "reason": "already_queued"}
-                if automatic:
+            # Until they joined a list, an end seen meanwhile (_job_ended does not wait for the lock)
+            # keeps the marks and targets of these games: setting them awaits the store
+            self._joining = frozenset(appids)
+            try:
+                if not automatic:
+                    await self._unmark(appids)
+                    await self._set_list(AUTO_QUIET, [i for i in self._lists[AUTO_QUIET] if i not in appids])
+                # Before the games join a list, like the targets (_put keeps the marks of open and
+                # joining games)
+                if purchase:
+                    await self._set_list(PURCHASED, self._lists[PURCHASED] + appids)
+                elif not automatic:
+                    await self._set_list(PURCHASED, [i for i in self._lists[PURCHASED] if i not in appids])
+                retargeted = await self._set_targets(appids, drive)
+                if automatic and not self.hours.is_open():
+                    open_ids = set(self._list(JOB)) | set(self._list(QUEUE))
+                    new = [i for i in appids if i not in open_ids]
+                    await self._set_list(QUEUE, self._list(QUEUE) + new)
                     await self._mark(new, purchase)
-                _LOGGER.info("Job running, queued: %s (new drive: %s)", new, retargeted)
-                return {"queued": True, "sent": False}
-            # No job runs: everything open goes out as one job
-            await self._take_queue(appids)
-            await self._leave_waiting(appids)
-            woken, sent = await self._wake_and_send()
-            return {"queued": False, "sent": sent, "woken": woken}
+                    await self._leave_waiting(appids)
+                    _LOGGER.info("Outside the active hours, waiting for them: %s", new)
+                    return {"queued": bool(new), "sent": False, "deferred": True}
+                if self.job_running() or self.move.active:
+                    # A move runs: the PC would hold the job back and fail it after 10 minutes
+                    open_ids = set(self._list(JOB)) | set(self._list(QUEUE))
+                    new = [i for i in appids if i not in open_ids]
+                    await self._set_list(QUEUE, self._list(QUEUE) + new)
+                    await self._leave_waiting(appids)
+                    if not new and not retargeted:
+                        _LOGGER.info("Already in the running job or the queue: %s", appids)
+                        return {"queued": False, "sent": False, "reason": "already_queued"}
+                    if automatic:
+                        await self._mark(new, purchase)
+                    _LOGGER.info("Job running, queued: %s (new drive: %s)", new, retargeted)
+                    return {"queued": True, "sent": False}
+                # No job runs: everything open goes out as one job
+                await self._take_queue(appids)
+                await self._leave_waiting(appids)
+                self._joining = frozenset()  # joined: an end during the wake settles them as usual
+                woken, sent = await self._wake_and_send()
+                return {"queued": False, "sent": sent, "woken": woken}
+            finally:
+                self._joining = frozenset()
 
     async def _leave_waiting(self, appids: list[str]) -> None:
         """Sent or queued now: no longer waiting for a game (if a game still runs, the result puts
@@ -845,7 +858,7 @@ class SteamJobs(Part):
     async def _set_targets(self, appids: list[str], drive: str | None) -> list[str]:
         """Store the drive for these games, except for those the PC accepted already (in the job
         list while a job runs). Without a drive nothing changes. Returns the games whose target
-        changed. Before the games join a list: _set_list keeps the targets of the games it adds."""
+        changed. Before the games join a list: _put keeps the targets of the games joining."""
         if drive is None:
             return []
         accepted = set(self._lists[JOB]) if self.job_running() else set()
@@ -1042,7 +1055,7 @@ class SteamJobs(Part):
     async def async_uninstall(self, appid: str) -> dict[str, Any]:
         """Uninstall a game. The result arrives as MQTT steam/uninstall (push from steam_notify.py)."""
         appid = str(appid).strip()
-        if not appid.isdigit():
+        if not protocol.valid_appid(appid):
             return {"sent": False, "reason": "invalid_appid"}
         now = dt_util.utcnow()
         last = self._uninstall_sent.get(appid)
@@ -1050,12 +1063,17 @@ class SteamJobs(Part):
             _LOGGER.info("Uninstall %s ignored, sent %s s ago", appid, int((now - last).total_seconds()))
             return {"sent": False, "reason": "already_sent"}
         self._uninstall_sent[appid] = now
-        if appid in self._list(WAITING):
-            await self._set_list(WAITING, [i for i in self._list(WAITING) if i != appid])
-        await self._set_list(AUTO_QUIET, [i for i in self._lists[AUTO_QUIET] if i != appid])
-        if appid in self._lists[AUTO_ADDED] and appid in self._lists[QUEUE]:
-            # An automatic update waiting for the active hours would install the game again
-            await self._set_list(QUEUE, [i for i in self._list(QUEUE) if i != appid])
+        # An open install of the game would install it again: the PC woken for the uninstall would
+        # get it from the queue at the same time. Out of the job list only while no job runs (a
+        # running job with the game makes the PC refuse the uninstall with job_running).
+        lists = (WAITING, QUEUE) if self.job_running() else (WAITING, QUEUE, JOB)
+        changed = False
+        for key in lists:
+            changed = self._put(key, [i for i in self._lists[key] if i != appid]) or changed
+        changed = self._put(AUTO_QUIET, [i for i in self._lists[AUTO_QUIET] if i != appid]) or changed
+        if changed:
+            await self._save()
+            self._notify_listeners()
         if not await self._agent_ready("uninstall_failed_title", TAG_UNINSTALL, "mdi:delete-alert-outline"):
             self._uninstall_sent.pop(appid, None)  # a retry once the PC is on goes through
             return {"sent": False, "reason": "agent_offline"}
@@ -1099,7 +1117,7 @@ class SteamJobs(Part):
         result arrive on steam/move (steam_move.py; push from steam_notify.py)."""
         appid = str(appid).strip()
         letter = str(drive or "").strip()[:1].lower()
-        if not appid.isdigit():
+        if not protocol.valid_appid(appid):
             return {"sent": False, "reason": "invalid_appid"}
         if not protocol.valid_drive(letter):
             return {"sent": False, "reason": "invalid_drive"}
@@ -1173,7 +1191,7 @@ class SteamJobs(Part):
         out once. The note goes again once the command was sent, when the agent does not come, and
         after LAUNCH_PENDING_VALID at the latest. A PC that is on never gets it."""
         appid = str(appid).strip()
-        if not appid.isdigit():
+        if not protocol.valid_appid(appid):
             return {"sent": False, "reason": "invalid_appid"}
         if self.game_running():
             return {"sent": False, "reason": "game_running"}

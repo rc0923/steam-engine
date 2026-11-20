@@ -54,6 +54,7 @@ TAGS = {
     "TAG_AUTO_OFF_REMINDER": "steam_engine_auto_off_reminder",
     "TAG_PC_LOCK": "steam_engine_pc_lock",
     "TAG_PROGRESS": "steam_engine_progress",
+    "TAG_UPDATES": "steam_engine_updates",
     "TAG_STALLED": "steam_engine_stalled",
     "TAG_AGENT": "steam_engine_agent",
     "TAG_UNINSTALL": "steam_engine_uninstall",

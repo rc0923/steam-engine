@@ -79,7 +79,8 @@ class GameButton(SteamEngineEntity, ButtonEntity):
 
 
 class LaunchButton(GameButton):
-    """launch_game: starts the game picked in installed_game; not while a game runs."""
+    """launch_game: starts the game picked in installed_game; not while a game runs or a game is
+    being moved."""
 
     def __init__(self, entry: ConfigEntry) -> None:
         super().__init__(
@@ -90,3 +91,5 @@ class LaunchButton(GameButton):
     def _check(self) -> None:
         if self._jobs.game_running():
             raise ServiceValidationError(translation_domain=DOMAIN, translation_key="game_running")
+        if self._jobs.move.active:
+            raise ServiceValidationError(translation_domain=DOMAIN, translation_key="moving")

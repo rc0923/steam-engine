@@ -57,7 +57,7 @@ from .parts import Part, start_task
 from .presence import PcPresence
 from .pc import UNNAMED, PcNames
 from .no_space import NoSpace
-from .push import TAG_AGENT, TAG_MOVE, TAG_PROGRESS, TAG_STALLED, TAG_UNINSTALL, send_push, wanted
+from .push import TAG_AGENT, TAG_MOVE, TAG_PROGRESS, TAG_STALLED, TAG_UNINSTALL, TAG_UPDATES, send_push, wanted
 from .space import drive_label, drives_of
 from .steam_events import EVENT_MOVED, EVENT_UNINSTALLED, fire, game
 from .steam_jobs import Overflow, SteamJobs
@@ -725,6 +725,7 @@ class SteamNotify(Part):
         open_ids = set(self.jobs.job) | (set(self.jobs.queue) - set(self.jobs.deferred)) | set(self.jobs.muted)
         ids = [str(g.get("appid")) for g in self.updates.outdated if str(g.get("appid")) not in open_ids]
         _LOGGER.info("Install all updates from push: %s", ids)
+        self._clear(TAG_UPDATES)  # answered: the job's pushes follow under their own tag
         self._push(
             None,  # the answer to a button
             {
@@ -804,8 +805,10 @@ class SteamNotify(Part):
         with automatic updates are only counted (steam_jobs.py starts them; outside the active hours
         with the time they start), unless their automatic tries for this public state are used up:
         then they are listed like the others. Games a job, the queue or a running game holds are
-        left out (announced after their job if still open), muted games always.
-        Not while a job runs: its pushes share the tag, so the announcement waits for its end."""
+        left out (announced after their job if still open), muted games always. The push has a tag
+        of its own (TAG_UPDATES), so a job's pushes never take it away while its games count as
+        announced; it goes once no game is left to announce. Not while a job runs: the check after
+        its end announces what is still open then."""
         self._reporting_updates = True
         try:
             if self.jobs.job_running():
@@ -821,6 +824,8 @@ class SteamNotify(Part):
             reported = self.jobs.reported
             new = [i for i in rest_ids if i not in reported]
             if not new:
+                if reported and not rest_ids:
+                    self._clear(TAG_UPDATES)  # all announced updates are done (or muted)
                 await self.jobs.async_set_reported(i for i in reported if i in rest_ids)
                 return
             message = ", ".join(str(g.get("name")) for g in rest)
@@ -841,7 +846,7 @@ class SteamNotify(Part):
                     "message": message,
                     "data": {
                         "clickAction": self.link,
-                        "tag": TAG_PROGRESS,
+                        "tag": TAG_UPDATES,
                         "channel": self.tx("channel_steam"),
                         "actions": [
                             {"action": ACTION_INSTALL_ALL, "title": self.tx("updates_install_all")},

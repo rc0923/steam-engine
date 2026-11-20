@@ -114,6 +114,9 @@ class SteamUpdates(Part):
         # Public state per outdated game (build and manifests of its installed depots); steam_jobs
         # limits automatic updates per state, so a mismatch Steam does not clear cannot loop
         self.fingerprints: dict[str, str] = {}
+        # The installed build per outdated game when the check last found it outdated: without an
+        # answer a game stays outdated only while this build is still installed
+        self.installed_builds: dict[str, int] = {}
         self._stopped = False
 
     # --- lifecycle -------------------------------------------------------------------------
@@ -168,10 +171,16 @@ class SteamUpdates(Part):
         }
 
     @callback
-    def restore(self, outdated: list[dict[str, Any]] | None, last_answer: datetime | None) -> None:
+    def restore(
+        self,
+        outdated: list[dict[str, Any]] | None,
+        last_answer: datetime | None,
+        installed_builds: dict[str, int] | None = None,
+    ) -> None:
         """Take over the last known result after a restart (from the sensors' restore state)."""
         if outdated is not None and not self.outdated:
             self.outdated = outdated
+            self.installed_builds = dict(installed_builds or {})
         if last_answer is not None and self.last_answer is None:
             self.last_answer = last_answer
         self._notify_listeners()
@@ -284,6 +293,9 @@ class SteamUpdates(Part):
             return {"games": self.outdated, "skipped": True}
         self.running = True
         self._notify_listeners()
+        # The interval counts from the start: a check longer than DUE_MARGIN must not make the next
+        # one on the hour fall out
+        started = dt_util.utcnow()
         # Right after a start the retained depot list may not be there yet
         try:
             await asyncio.wait_for(self._depots_ready.wait(), DEPOTS_WAIT + 20)
@@ -291,25 +303,28 @@ class SteamUpdates(Part):
             pass
         try:
             # A game on a library whose drive is not there (unavailable) cannot be updated now
-            outdated, fingerprints = await self._check_games([g for g in library if not g.get("unavailable")])
+            outdated, fingerprints, builds = await self._check_games([g for g in library if not g.get("unavailable")])
         finally:
             self.running = False
         before = {str(g.get("appid")) for g in self.outdated}
-        self.outdated, self.fingerprints = outdated, fingerprints
-        self._last_check = dt_util.utcnow()
+        self.outdated, self.fingerprints, self.installed_builds = outdated, fingerprints, builds
+        self._last_check = started
         self._notify_listeners()
         found = [game(g.get("appid"), g.get("name")) for g in outdated if str(g.get("appid")) not in before]
         if found:
             fire(self.hass, EVENT_UPDATES_FOUND, {"games": found, "total": len(outdated)}, self.names)
         return {"games": outdated, "skipped": False}
 
-    async def _check_games(self, library: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, str]]:
-        """The outdated games, and the public state of each (the last known one for a game without
-        an answer)."""
+    async def _check_games(
+        self, library: list[dict[str, Any]]
+    ) -> tuple[list[dict[str, Any]], dict[str, str], dict[str, int]]:
+        """The outdated games, the public state of each (the last known one for a game without an
+        answer) and its installed build."""
         session = async_get_clientsession(self.hass)
         previous = {game["appid"] for game in self.outdated}
         outdated: list[dict[str, Any]] = []
         fingerprints: dict[str, str] = {}
+        builds: dict[str, int] = {}
         answered = 0
         for index, game in enumerate(library):
             appid = str(game.get("appid", ""))
@@ -318,8 +333,11 @@ class SteamUpdates(Part):
             public = await self._public_info(session, appid)
             installed = _as_int(game.get("buildid"))
             if public is None:
-                # No answer: keep what the last check knew instead of dropping the update
-                is_outdated = appid in previous
+                # No answer: keep what the last check knew instead of dropping the update, unless
+                # another build is installed by now (updated meanwhile: the next answer tells)
+                is_outdated = appid in previous and self.installed_builds.get(appid, installed) == installed
+                if appid in previous and not is_outdated:
+                    _LOGGER.info("Update check: no answer for %s, its installed build changed: not outdated", appid)
                 fingerprint = self.fingerprints.get(appid)
             else:
                 answered += 1
@@ -336,6 +354,7 @@ class SteamUpdates(Part):
             if is_outdated:
                 if fingerprint is not None:
                     fingerprints[appid] = fingerprint
+                builds[appid] = installed
                 outdated.append(
                     {
                         "appid": appid,
@@ -344,7 +363,7 @@ class SteamUpdates(Part):
                     }
                 )
         _LOGGER.info("Update check: %s of %s answered, %s outdated", answered, len(library), len(outdated))
-        return sorted(outdated, key=lambda g: g["name"]), fingerprints
+        return sorted(outdated, key=lambda g: g["name"]), fingerprints, builds
 
     async def _public_info(
         self, session: aiohttp.ClientSession, appid: str

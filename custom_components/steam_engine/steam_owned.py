@@ -19,6 +19,7 @@ from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import Event, HomeAssistant, State, callback
 from homeassistant.helpers.event import async_track_state_change_event, async_track_time_change
 
+from . import protocol
 from .agent_entities import AgentEntities, library_games
 from .const import (
     DOMAIN,
@@ -264,7 +265,7 @@ class SteamOwned(Part):
         action = self.names.action_of(str(event.data.get("action") or ""))
         if action is None or not action.startswith(ACTION_INSTALL_PURCHASES):
             return
-        appids = [a for a in action.removeprefix(ACTION_INSTALL_PURCHASES).split("-") if a.isdigit()]
+        appids = [a for a in action.removeprefix(ACTION_INSTALL_PURCHASES).split("-") if protocol.valid_appid(a)]
         if appids:
             start_task(self.hass, self._entry, self.jobs.async_install(appids, purchase=True), "install purchases from push")
 

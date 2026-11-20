@@ -34,13 +34,13 @@ from homeassistant.util import dt as dt_util
 
 from . import protocol
 from .agent_entities import library_games
-from .const import ENTITY_CURRENT_GAME
 from .parts import Part
 from .pc import UNNAMED, PcNames
 from .texts import Texts
 
 if TYPE_CHECKING:  # these import fire() from here
     from .agent_entities import AgentEntities
+    from .own_entities import OwnEntities
     from .steam_jobs import SteamJobs
     from .steam_owned import SteamOwned
     from .steam_progress import SteamProgress
@@ -80,11 +80,12 @@ class SteamEvents(Part):
         progress: SteamProgress,
         jobs: SteamJobs,
         owned: SteamOwned,
+        own: OwnEntities,
         names: PcNames = UNNAMED,
     ) -> None:
         super().__init__(hass)
         self.names = names
-        self.current_game = names.own(ENTITY_CURRENT_GAME)  # the sensor "Current game" of this PC
+        self.own = own
         self.agent = agent
         self.progress = progress
         self.jobs = jobs
@@ -94,7 +95,8 @@ class SteamEvents(Part):
     @callback
     def async_start(self) -> None:
         self._unsubs.append(self.progress.async_add_job_listener(self._on_job_state))
-        self._unsubs.append(async_track_state_change_event(self.hass, [self.current_game], self._on_game))
+        # The sensor "Current game" of this PC by its unique ID: renamed, it reloads the integration
+        self._unsubs.append(async_track_state_change_event(self.hass, [self.own.current_game], self._on_game))
 
     def _name(self, appid: str) -> str:
         for g in (library_games(self.hass, self.agent) or []) + list(self.owned.missing):

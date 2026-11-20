@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 import voluptuous as vol
+from homeassistant.const import ATTR_ENTITY_ID
 from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.exceptions import ServiceValidationError
 from pytest_homeassistant_custom_component.common import (
@@ -22,7 +23,8 @@ from pytest_homeassistant_custom_component.common import (
 )
 
 from custom_components.steam_engine import MOVE_SCHEMA
-from custom_components.steam_engine.const import DOMAIN, ENTITY_DOWNLOAD_PROGRESS, ENTITY_STEAM_BUSY
+from custom_components.steam_engine.const import DOMAIN, ENTITY_DOWNLOAD_PROGRESS, ENTITY_LAUNCH_GAME, ENTITY_STEAM_BUSY
+from custom_components.steam_engine.game_choice import PICK_INSTALLED
 from custom_components.steam_engine.steam_events import EVENT_MOVED
 from custom_components.steam_engine.steam_jobs import QUEUE_DELAY
 from custom_components.steam_engine.steam_move import MOVE_SILENT
@@ -277,7 +279,8 @@ async def test_installs_and_game_starts_wait_for_a_move(
     hass: HomeAssistant, setup_entry: Setup, mqtt_mock: Any
 ) -> None:
     """While a move runs an install waits in the queue (the PC would fail it after 10 minutes) and a
-    game is not started; once the move ended the queue moves on."""
+    game is not started (the button says so and keeps the pick); once the move ended the queue
+    moves on."""
     entry, _pushes_, publishes = await _setup(hass, setup_entry)
     _running(hass, "copy", 30)
     await _settle(hass)
@@ -287,6 +290,11 @@ async def test_installs_and_game_starts_wait_for_a_move(
     with pytest.raises(ServiceValidationError) as err:
         await hass.services.async_call(DOMAIN, "launch", {"appid": "10"}, blocking=True)
     assert err.value.translation_key == "moving"
+    entry.runtime_data.choice.set(PICK_INSTALLED, "10")
+    with pytest.raises(ServiceValidationError) as err:
+        await hass.services.async_call("button", "press", {ATTR_ENTITY_ID: ENTITY_LAUNCH_GAME}, blocking=True)
+    assert err.value.translation_key == "moving"
+    assert entry.runtime_data.choice.get(PICK_INSTALLED) == "10"
     await _settle(hass, QUEUE_DELAY + 1)
     assert _installs(publishes) == []
 
