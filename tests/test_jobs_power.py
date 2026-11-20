@@ -1707,9 +1707,13 @@ async def test_target_drive_kept_through_a_job_end_meanwhile(
 
     with patch.object(jobs, "_save", save_while_a_job_ends):
         await hass.services.async_call(DOMAIN, "install", {"appid": "20", "drive": "E:"}, blocking=True)
-        await _settle(hass)
+        # The install runs as a background task: wait until the game joined a list (sent or queued
+        # depends on when the end was seen)
+        for _ in range(200):
+            if "20" in jobs.job + jobs.queue:
+                break
+            await asyncio.sleep(0)
     assert ended
-    # The game joined a list with its target (sent or queued depends on when the end was seen)
     assert "20" in jobs.job + jobs.queue
     assert jobs.targets == {"20": "e"}
 
