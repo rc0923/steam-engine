@@ -10,6 +10,7 @@ room is made, and a named PC's buttons."""
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -33,8 +34,10 @@ from custom_components.steam_engine.const import (
     merged_options,
 )
 from custom_components.steam_engine.game_size import STORAGE_KEY as SIZES_KEY, async_game_sizes
+from custom_components.steam_engine.no_space import AFTER_KEEP
 from custom_components.steam_engine.push import TAG_PROGRESS
 from custom_components.steam_engine.space import GB
+from custom_components.steam_engine.steam_move import REQUEST_WAIT
 from custom_components.steam_engine.steam_updates import BUILD_URL
 
 from .test_jobs_power import (  # noqa: F401 (setup_entry is a fixture)
@@ -632,6 +635,106 @@ async def test_button_after_a_restart(
     await _press(hass, "STEAM_ENGINE_MOVETO_20_40_e")
     assert _pushes(pushes)[-1]["message"].startswith("This push about Game 40 is out of date")
     assert _moves(publishes) == []
+
+    # A game of an old "Free up space" push: no question (its "Yes, delete" would delete without
+    # the game it was for), and an old "Other drive" button installs nothing
+    await _press(hass, "STEAM_ENGINE_UNINSTALL_ASK_20_40")
+    assert _pushes(pushes)[-1]["message"].startswith("This push about Game 40 is out of date")
+    assert _pushes(pushes, "steam_engine_uninstall_ask") == []
+    await _press(hass, "STEAM_ENGINE_DRIVE_40_e")
+    assert _pushes(pushes)[-1]["message"].startswith("This push about Game 40 is out of date")
+    assert _installs(publishes) == [] and _uninstalls(publishes) == []
+
+
+async def test_buttons_after_the_game_was_sent_again(
+    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup
+) -> None:
+    """The game without space was sent again by hand meanwhile (another drive on the card): the
+    buttons of its old push (another phone) say so and neither delete nor install anything."""
+    entry, pushes, publishes = await _job_without_space(hass, hass_storage, setup_entry, [NO_SPACE_40])
+    jobs = entry.runtime_data.jobs
+    hass.async_create_task(jobs.async_install(["40"], drive="e"))
+    await _run(hass)
+    assert _installs(publishes) == ["install:40@e,"]
+    assert "40" in jobs.job
+
+    for action in ("STEAM_ENGINE_ROOM_40", "STEAM_ENGINE_UNINSTALL_ASK_20_40", "STEAM_ENGINE_UNINSTALL_YES_20_40"):
+        await _press(hass, action)
+        assert _pushes(pushes)[-1]["message"].startswith("This push about Game 40 is out of date"), action
+    await _press(hass, "STEAM_ENGINE_DRIVE_40_g")
+    assert _installs(publishes) == ["install:40@e,"]
+    assert _uninstalls(publishes) == []
+    assert jobs.targets == {"40": "e"}
+
+
+async def test_other_drive_only_for_a_first_install(
+    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup
+) -> None:
+    """An update has no "Other drive": a forged or old button for it installs nothing."""
+    no_space = [{"appid": "20", "needed_gb": 30, "free_gb": 20, "drive": "F:"}]
+    _entry, pushes, publishes = await _job_without_space(hass, hass_storage, setup_entry, no_space)
+    assert all(a["action"] != "STEAM_ENGINE_OTHER_20" for a in _pushes(pushes)[0]["data"]["actions"])
+    await _press(hass, "STEAM_ENGINE_DRIVE_20_e")
+    assert _installs(publishes) == []
+
+
+@pytest.mark.parametrize("expected_lingering_timers", [True])
+async def test_a_silent_move_brings_the_push_again(
+    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup, mqtt_mock: Any
+) -> None:
+    """A move from the push that ends without an end (the PC did not answer): the first push comes
+    again, and moving from it works once more."""
+    _entry, pushes, publishes = await _job_without_space(hass, hass_storage, setup_entry, [NO_SPACE_40])
+    first = _pushes(pushes)[0]
+    await _press(hass, "STEAM_ENGINE_MOVETO_20_40_e")
+    assert _moves(publishes) == ["move:20@e"]
+    assert _cleared(pushes)
+
+    await _settle(hass, REQUEST_WAIT.total_seconds() + 1)
+    await _run(hass)
+    assert _pushes(pushes)[-1] == first
+
+    await _press(hass, "STEAM_ENGINE_MOVETO_20_40_g")
+    assert _moves(publishes) == ["move:20@e", "move:20@g"]
+
+
+@pytest.mark.parametrize("expected_lingering_timers", [True])
+async def test_an_old_uninstall_does_not_send_the_game(
+    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup, mqtt_mock: Any
+) -> None:
+    """The result of an uninstall from the push never came; when the game is uninstalled again much
+    later (AFTER_KEEP), the game without space is not sent without being asked."""
+    entry, pushes, publishes = await _job_without_space(hass, hass_storage, setup_entry, [NO_SPACE_40])
+    await _press(hass, "STEAM_ENGINE_UNINSTALL_YES_20_40")
+    assert _uninstalls(publishes) == ["uninstall:20"]
+    after = entry.runtime_data.notify.no_space._after  # noqa: SLF001
+    after["20"] = (after["20"][0], dt_util.utcnow() - AFTER_KEEP - timedelta(minutes=1))
+
+    _uninstall_result(hass, "20", "Old F", True, 102)
+    await _run(hass)
+    assert _installs(publishes) == []
+    assert _pushes(pushes, "steam_engine_uninstall")[-1]["message"] == "Old F was removed. Free on the drive: 102 GB."
+
+
+@pytest.mark.parametrize("expected_lingering_timers", [True])
+async def test_uninstall_answer_with_uninstall_pushes_off(
+    hass: HomeAssistant, hass_storage: dict[str, Any], setup_entry: Setup, mqtt_mock: Any
+) -> None:
+    """The uninstall from "Yes, delete" answers a button: its result push comes also when uninstall
+    pushes are not chosen; one asked for elsewhere does not."""
+    kinds = [k for k in PUSH_KINDS if k != "uninstall"]
+    options = {SECTION_NOTIFY: {CONF_NOTIFY_SERVICE: PHONE, CONF_PUSH_KINDS: kinds}, SECTION_STEAM: {CONF_STEAM_LINK: LINK}}
+    _entry, pushes, publishes = await _job_without_space(hass, hass_storage, setup_entry, [NO_SPACE_40], options=options)
+    await _press(hass, "STEAM_ENGINE_UNINSTALL_YES_20_40")
+    _uninstall_result(hass, "20", "Old F", True, 102)
+    await _run(hass)
+    assert _installs(publishes) == ["install:40,"]
+    [done] = _pushes(pushes, "steam_engine_uninstall")
+    assert done["message"] == "Old F was removed. Free on the drive: 102 GB. Game 40 is being installed now."
+
+    _uninstall_result(hass, "50", "G50", True, 112)
+    await _run(hass)
+    assert len(_pushes(pushes, "steam_engine_uninstall")) == 1
 
 
 async def test_named_pc(hass: HomeAssistant, hass_storage: dict[str, Any]) -> None:

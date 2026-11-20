@@ -164,6 +164,20 @@
   removal of the last PC no longer count it.
 - Hints under Repairs name the PC at the start of their title while there is more than one PC, as
   push titles do (the PC without a name as "Steam PC").
+- "Not enough space" push: a game sent again meanwhile (in the job, the queue or waiting for a game
+  to close) or, a first install, in the library now no longer counts as waiting: the buttons of its
+  old push (another phone) say the push is out of date and neither delete nor install anything.
+  Before, "Yes, delete" still deleted a game for it.
+- "Not enough space" push: a game's button of an old "Free up space" push no longer asks to delete
+  it without the game it was for (its "Yes, delete" then deleted it after all), and an old "Other
+  drive" button no longer installs anything (also not for an update, which has no other drive).
+- "Not enough space" push: a move from the push that ends without an end (the PC did not answer or
+  went off) brings the first push again; before, every further move of that game from the push was
+  ignored until Home Assistant restarted. An uninstall or move from the push whose result never came
+  is forgotten after 6 hours: a later uninstall of that game no longer sends the game without space
+  unasked.
+- The result of an uninstall from "Yes, delete" comes also when uninstall pushes are not chosen (it
+  answers a button), like the result of a move from the push.
 
 ### Fixes (dashboard card)
 

@@ -542,6 +542,7 @@ class SteamNotify(Part):
             if pushed:
                 self._set_move_pushed(None)
                 self._clear(TAG_MOVE)  # nothing more will come: the progress push must not stay
+            self.no_space.move_silent(str(data.get("appid") or ""))
             return
         if not live and not (kind == "ended" and pushed):
             return  # an end read again after a restart of HA or an MQTT reconnect
@@ -688,7 +689,7 @@ class SteamNotify(Part):
         else:
             message = f"{name}: {self.tx.reason(data.get('reason'), 'uninstall_')}"
         self._push(
-            PUSH_UNINSTALL,
+            None if then else PUSH_UNINSTALL,  # the answer to "Yes, delete" of a push "not enough space"
             {
                 "title": self.tx("uninstalled_title" if ok else "uninstall_failed_title"),
                 "message": message,
