@@ -214,14 +214,14 @@ Attributes:
 | Code | Meaning |
 |---|---|
 | `drive_unavailable` | the drive of the game's library is not there (for a first install: the target drive, else the drive of Steam's default library; the game never goes to another drive instead) |
-| `library_unreadable` | `libraryfolders.vdf` cannot be read: no library for a first install (also for an uninstall, see there) |
+| `library_unreadable` | `libraryfolders.vdf` cannot be read: neither the library of an installed game nor one for a first install is known (updates and first installs; also for an uninstall, see there) |
 | `not_a_library` | a first install: the folder of the library Steam lists on the target drive is gone, or the folder of Steam's default library is gone (Steam still lists it) |
 | `drive_not_suitable` | a first install to a drive without a library: the drive cannot take a new one (not a fixed NTFS drive, or `<letter>:\SteamLibrary` is not empty or holds an old library) |
 | `library_not_created` | a first install to a drive without a library: the new library could not be added, or Steam did not load it; `libraryfolders.vdf` was put back |
 | `library_config_lost` | a first install to a drive without a library: after the start Steam no longer listed a library from before; `libraryfolders.vdf` was put back from the backup (when the client did not exit, `reason` names the backups to put back by hand) |
 | `steam_busy` | `skipped`: the Steam client works on the game right now |
 | `game_running` | `skipped`: a game is running, or one was started while Steam worked on the game and Steam holds the download |
-| `install_folder_unknown` | a first install without app info from api.steamcmd.net |
+| `install_folder_unknown` | a first install without app info from api.steamcmd.net, or its `installdir` there is not a plain folder name (it would go into the manifest) |
 | `no_space` | `skipped`: not enough space (with `needed_gb`, `free_gb`, `drive`) |
 | `steam_did_not_exit` | the Steam client did not exit for the restart a first install needs |
 | `manifest_not_written` | the manifest for a first install could not be written |
@@ -404,7 +404,8 @@ One Steam job at a time: the job lock is shared with install and uninstall (an i
 gives `job_running` at once, another uninstall or move is waited for up to 3 minutes). The log is
 `jobs\move.log`, robocopy's own log `jobs\move_robocopy.log` (overwritten by every copy). After a
 successful move the agent sees the manifest gone from the source library and sends the library
-(20 s), where `games[].drive` then names the target drive.
+(20 s), where `games[].drive` then names the target drive. A new library taken back (no longer in
+`libraryfolders.vdf`) counts as gone with its games, so the library is sent again after that too.
 
 Every message is JSON with these fields:
 

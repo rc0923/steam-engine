@@ -362,7 +362,9 @@ function Get-LibraryScan([string]$steamRoot) {
     $drives = @(Get-SteamDriveList $libInfos $default $script:candidateDrives $space $script:driveHardware)
     # Forget manifests that are gone
     foreach ($k in @($script:manifestCache.Keys)) { if (-not $seen.ContainsKey($k)) { $script:manifestCache.Remove($k) } }
-    return [pscustomobject]@{ Drives = $drives; Downloading = @($downloading.ToArray()); IdsByLib = $idsByLib }
+    # Listed: every library in libraryfolders.vdf (also one whose drive is not there); $null when not known
+    $listed = if ($libInfos.Count -gt 0) { @($libInfos | ForEach-Object { $_.Path }) } else { $null }
+    return [pscustomobject]@{ Drives = $drives; Downloading = @($downloading.ToArray()); IdsByLib = $idsByLib; Listed = $listed }
 }
 
 # The message for steam/agent/state (field order as before: the JSON is compared with the last one).
@@ -389,13 +391,18 @@ function Get-SteamState($scan, $reg) {
 }
 
 # Manifests that disappeared since the last round, compared per library: a library that cannot be read
-# right now (USB disk unplugged) keeps its last list and allows no conclusion. Gone: the app IDs;
-# ByLib: the lists to remember.
-function Test-ManifestsGone($known, $now) {
+# right now (USB disk unplugged) keeps its last list and allows no conclusion. A library no longer in
+# $listed at all (libraryfolders.vdf; e.g. a move or first install took a new library back) is gone:
+# its known IDs count as gone and it is forgotten. Gone: the app IDs; ByLib: the lists to remember.
+function Test-ManifestsGone($known, $now, $listed) {
     $byLib = @{}
     foreach ($lib in @($now.Keys)) { $byLib[$lib] = $now[$lib] }
     if ($null -eq $known) { return [pscustomobject]@{ Gone = @(); ByLib = $byLib } }
-    foreach ($lib in @($known.Keys)) { if (-not $byLib.ContainsKey($lib)) { $byLib[$lib] = $known[$lib] } }
+    foreach ($lib in @($known.Keys)) {
+        if ($byLib.ContainsKey($lib) -or ($null -ne $listed -and $listed -notcontains $lib)) { continue }
+        $byLib[$lib] = $known[$lib]
+    }
+    # A library left out of ByLib has no list: all its known IDs are gone
     $gone = @(foreach ($lib in @($known.Keys)) { $known[$lib] | Where-Object { $byLib[$lib] -notcontains $_ } })
     return [pscustomobject]@{ Gone = $gone; ByLib = $byLib }
 }
@@ -861,7 +868,7 @@ try {
                 $scan = Get-LibraryScan $steamRoot
                 # Uninstall (manifest gone): send the library at once, otherwise only with the next
                 # regular report. HA asks for the library itself after a download.
-                $g = Test-ManifestsGone $knownByLib $scan.IdsByLib
+                $g = Test-ManifestsGone $knownByLib $scan.IdsByLib $scan.Listed
                 $byLib = $g.ByLib
                 if ($g.Gone.Count -gt 0) {
                     $r = Start-Report

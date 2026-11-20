@@ -123,6 +123,26 @@
   lost. Home Assistant never takes such an end for the answer to a new move of the same game.
 - `Uninstall-SteamEngine.ps1` names this PC's device (its PC name, "Steam PC" without one) when Home
   Assistant has to be cleaned up by hand, no longer always "Steam PC", the first PC's device.
+- A first install whose `installdir` from api.steamcmd.net is not a plain folder name (the rule of a
+  move, now the shared `Test-SteamPlainFolderName`) ends with `install_folder_unknown` instead of
+  going into the manifest. The game's name drops control characters and escapes `\` for the vdf, so
+  a name ending in `\` no longer makes the manifest unreadable for Steam.
+- The manifest of a first install is written through a temporary file (`Write-SteamFileAtomic`): a
+  failed write no longer leaves an empty or cut-off manifest that later jobs take for an installed
+  game.
+- An install job whose `libraryfolders.vdf` stays unreadable ends each game with
+  `library_unreadable` (updates and first installs, see PROTOCOL.md), no longer with
+  `unexpected_error`.
+- A library that is no longer in `libraryfolders.vdf` at all (a move or first install took a new
+  library back) counts as gone for the agent: its games start a library report at once, so Home
+  Assistant no longer shows the game on the drive of the library taken back until the regular
+  report. A library listed but on a drive that is not there still keeps its last list.
+- `move.log` no longer says "Old staging folder ... removed." for a workshop staging folder that
+  was never there (every move of a game without workshop content).
+- README: how to restart the agent after editing `plugins.psd1` (*Run* in the Task Scheduler does
+  nothing while it runs). CHANGELOG 0.9.0: the pushes after *Free up space* and *Other drive* show
+  up to two entries and *Back*, not three; the early statements on target drives without a library
+  and the preselected drive say what 0.9.0 does in the end.
 
 ### Fixes (integration)
 
@@ -266,9 +286,9 @@
   game goes to Steam's default library as before. The agent accepts the new form and hands it on.
   For a first install `install.ps1` uses the Steam library on that drive, by the same rule as the
   `drives` list (on a drive with several libraries the default one, else the lowest `Index`); a drive
-  that is not there fails with `drive_unavailable`, a drive without a Steam library with
-  `not_a_library`. The space check looks at the drive picked. An installed game ignores the drive
-  and stays where it is.
+  that is not there fails with `drive_unavailable`, a drive without a Steam library gets a new one
+  (see *New Steam library* below). The space check looks at the drive picked. An installed game
+  ignores the drive and stays where it is.
 - The attribute `libraries` of `sensor.steam_pc_library_free` and the field `libraries` of
   `steam/agent/state` are gone; `drives` has the same values for every drive with a library.
 - New Steam library: a first install to a drive without a library (fixed, NTFS, as in `drives`)
@@ -313,8 +333,9 @@
 
 ### Changes (integration)
 
-- The action `steam_engine.install` has an optional field `drive`: the letter of the drive with a
-  Steam library for a first install (`E`, `e` or `E:`, sent in lower case; empty is the same as none). The drive is stored per
+- The action `steam_engine.install` has an optional field `drive`: the letter of the
+  drive for a first install, with or without a Steam library (`E`, `e` or `E:`, sent in lower case;
+  empty is the same as none). The drive is stored per
   game and PC with the job lists, so it holds when the job goes out again (an interrupted job, a
   restart of Home Assistant) and while a game waits for a running game to close; it goes once the
   game has left the job, the queue and the games waiting for a game. Installs without a drive (the
@@ -322,7 +343,8 @@
   for a game that is only queued (or whose job waits for the PC) replaces the old one; once the PC
   has started its job, the answer is `already_queued` as before.
 - Dashboard card: with two or more drives with a Steam library the install dialog offers the drive,
-  each with its free space and a star (`mdi:star`) after Steam's default, which is picked at first.
+  each with its free space and a star (`mdi:star`) after Steam's default, which is picked at first
+  when the game fits there (see the fit check below).
   The drive picked is always sent, also the default, so a star moved before the job runs does not
   change it. The tab *Space* lists the drives with a Steam library from the attribute `drives`, with
   the same star after the default drive.
@@ -373,8 +395,8 @@
   game without space, but has no deletion buttons any more. Buttons of the new push (at most three):
   - *Free up space* when removing one installed game on the full drive frees enough (what lacks is
     `needed_gb` minus `free_gb` of the PC, the reserve included; no combinations): a push with up to
-    three such games follows, the largest first, games played in the last 14 days after them, games
-    with an automatic update pending last; never the running game, an unavailable game, a game
+    two such games and *Back* follows, the largest first, games played in the last 14 days after
+    them, games with an automatic update pending last; never the running game, an unavailable game, a game
     without space, nor a game the job, the queue or after_game holds. A game's button asks first and
     names the game that waits ("Then Cyberpunk 2077 will be installed on F: (SSD)." / "... will be
     updated."). After *Yes, delete* and a successful uninstall with enough free space (`free_gb` of
@@ -382,8 +404,8 @@
     for; a failed uninstall or space still short gives a short push instead. Kept in memory only.
   - *Other drive*, only for a first install, when the game fits on another drive of the PC (install
     size from `game_size.py`, free space from `drives`, the rule of the install job; drives without a
-    library count): a push with up to three drives follows ("E: HDD", "G: SSD USB"), a tap installs
-    the game on that drive.
+    library count): a push with up to two drives and *Back* follows ("E: HDD", "G: SSD USB"), a
+    tap installs the game on that drive.
   - *View* when there is neither. If no single game frees enough, the push says so.
   Everything these buttons start goes out at once, as by hand (also outside the active hours). A
   button whose game is no longer known (installed or sent again meanwhile, or Home Assistant was

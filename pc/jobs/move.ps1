@@ -345,7 +345,7 @@ function New-SteamMoveState {
 
 # $true for an installdir that is a plain folder name (it is copied, renamed and deleted)
 function Test-SteamMoveInstallDir([string]$Dir) {
-    return -not ([string]::IsNullOrWhiteSpace($Dir) -or $Dir -match '[\\/:*?"<>|]' -or $Dir -match '^\.+$' -or $Dir.StartsWith($stagingPrefix))
+    return (Test-SteamPlainFolderName $Dir) -and -not $Dir.StartsWith($stagingPrefix)
 }
 
 # All paths of a move from SourceLib, TargetLib, InstallDir and NewLibrary (also for a journal)
@@ -509,7 +509,8 @@ function Resolve-Move {
         if (Remove-SteamMoveFolder $p) { Write-Log "Old staging folder $p removed." }
     }
     foreach ($p in @($m.StageGame, $m.StageWorkshop)) {
-        if ((Test-SteamLink $p) -or ($p -eq $m.StageWorkshop -and -not [System.IO.Directory]::Exists($m.SourceWorkshop))) {
+        # only a staging folder that is there (most games have no workshop content at all)
+        if ((Test-SteamLink $p) -or ($p -eq $m.StageWorkshop -and -not [System.IO.Directory]::Exists($m.SourceWorkshop) -and [System.IO.Directory]::Exists($p))) {
             if (-not (Remove-SteamMoveFolder $p)) { Stop-Move 'unexpected_folder' "the old staging folder $p cannot be removed" }
             Write-Log "Old staging folder $p removed."
         } elseif ([System.IO.File]::Exists($p)) {

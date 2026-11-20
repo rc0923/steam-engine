@@ -620,7 +620,8 @@ function Invoke-ClientInstall($appId, $appName, $installDir, $manifestPath, [boo
         $lines = @('"AppState"', '{',
             ("`t`"appid`"`t`t`"{0}`"" -f $appId),
             "`t`"Universe`"`t`t`"1`"")
-        if ($appName) { $lines += ("`t`"name`"`t`t`"{0}`"" -f ($appName -replace '"', '')) }
+        # The name from api.steamcmd.net as a vdf string: no quotes or control characters, a backslash escaped
+        if ($appName) { $lines += ("`t`"name`"`t`t`"{0}`"" -f (($appName -replace '["\x00-\x1F]', '') -replace '\\', '\\')) }
         # Update Required + Update Started: Steam starts the download right away
         $lines += ("`t`"StateFlags`"`t`t`"{0}`"" -f $newManifestFlags)
         $lines += ("`t`"installdir`"`t`t`"{0}`"" -f $installDir)
@@ -628,7 +629,9 @@ function Invoke-ClientInstall($appId, $appName, $installDir, $manifestPath, [boo
         $lines += "`t`"AutoUpdateBehavior`"`t`t`"0`""
         $lines += '}'
         try {
-            [System.IO.File]::WriteAllText($manifestPath, (($lines -join "`n") + "`n"), (New-Object System.Text.UTF8Encoding $false))
+            # Through a temporary file: a failed write never leaves an empty or cut-off manifest that
+            # later jobs would take for an installed game
+            Write-SteamFileAtomic $manifestPath ((New-Object System.Text.UTF8Encoding $false).GetBytes(($lines -join "`n") + "`n"))
         } catch {
             $why = "manifest not written: $($_.Exception.Message)"
             if ($newLibrary) {
@@ -907,7 +910,13 @@ function Install-Game([string]$appId) {
     $script:gameIsNew = $false
     # A drive letter when the game's target drive gets a new library
     $newLibraryDrive = ''
-    $libInfos = @(Get-SteamLibraryInfo $seCfg.SteamRoot)
+    try {
+        $libInfos = @(Get-SteamLibraryInfo $seCfg.SteamRoot)
+    } catch {
+        # Without the list of libraries neither an installed game nor a library for a new one is known
+        Complete-Game $appId 'failed' "libraryfolders.vdf cannot be read: $($_.Exception.Message)" 'library_unreadable'
+        return
+    }
     $where = Find-SteamGameLibrary $libInfos $appId
     if ($where.OfflineLibrary) {
         # Steam lists the game for a library whose drive is not there (USB disk unplugged): no second install elsewhere
@@ -1003,6 +1012,11 @@ function Install-Game([string]$appId) {
     if ($appInfo) {
         $installDir = $appInfo.InstallDir
         $appName = $appInfo.Name
+        # A first install writes installdir into the manifest: only a plain folder name (same rule as a move)
+        if (-not $wasInstalled -and -not (Test-SteamPlainFolderName $installDir)) {
+            Complete-Game $appId 'failed' 'install folder unknown' 'install_folder_unknown' -detail "installdir '$installDir' from api.steamcmd.net is not a plain folder name"
+            return
+        }
     } elseif ($wasInstalled) {
         # An update needs no app info (Steam knows the game); only the space check is left out
         $installDir = Get-AcfValue $manifestPath 'installdir'

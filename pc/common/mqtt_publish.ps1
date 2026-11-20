@@ -163,6 +163,12 @@ function Get-AcfValue([string]$Path, [string]$Key, [string]$Text = '') {
     return $null
 }
 
+# $true for an installdir that is a plain folder name: not empty, no path separator, drive colon,
+# wildcard, quote or control character, and not only dots (so it stays inside steamapps\common)
+function Test-SteamPlainFolderName([string]$Dir) {
+    return -not ([string]::IsNullOrWhiteSpace($Dir) -or $Dir -match '[\\/:*?"<>|\x00-\x1F]' -or $Dir -match '^\.+$')
+}
+
 # The Steam libraries: the main Steam folder plus every library in libraryfolders.vdf, each as
 #   Path       - without a trailing backslash; paths are compared without case
 #   DriveReady - the drive is there (a USB disk can be unplugged while Steam keeps it listed)

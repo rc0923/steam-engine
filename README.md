@@ -941,7 +941,10 @@ While it is on (automations and scripts: while they run), the PC is not shut dow
 `steam_engine.pc_wake` before and `steam_engine.pc_shutdown_when_idle` after the work.
 
 Scripts on the PC can be started from Home Assistant too. List them in
-`%LOCALAPPDATA%\SteamEngine\agent\plugins.psd1` and restart the agent:
+`%LOCALAPPDATA%\SteamEngine\agent\plugins.psd1` and restart the agent (it reads the file only at its
+start): double-click `Install.cmd` again or run its `-Update` command (see *Updating*; it also shows
+the agent's warnings about `plugins.psd1`), or sign out of Windows and in again. *Run* on the task
+"Steam Engine Agent" in the Task Scheduler does nothing while the agent runs.
 
 ```powershell
 @{
@@ -959,7 +962,8 @@ of the processes runs (and `AfterSec` seconds longer). Give that sensor the labe
 Names may only contain letters, digits and `_`. A busy entry needs `Processes` (process names as in
 the Task Manager's details, `.exe` may be left out). The agent leaves out an entry that cannot work
 and says why in `agent\steam-agent.log` (the setup shows it at its end). When you remove a name from
-`plugins.psd1`, the agent removes its entity in Home Assistant at its next start.
+`plugins.psd1`, the agent removes its entity in Home Assistant at its next start (restart it as
+above).
 
 A plugin script may dot-source `%LOCALAPPDATA%\SteamEngine\mqtt_publish.ps1` to use the settings
 (`Get-SteamEngineConfig`), the MQTT login (`Get-MqttCredentials`), `Publish-MqttRetained`, a log that
