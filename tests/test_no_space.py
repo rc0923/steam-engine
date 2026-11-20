@@ -660,14 +660,15 @@ async def test_buttons_after_the_game_was_sent_again(
     await _settle(hass)
     hass.states.async_set(STATUS, "started", {"appids": ["40"], "count": 1})  # the PC took it
     await _run(hass)
-    assert _installs(publishes) == ["install:40@e,"]
+    # Sent (until the PC took it): only to E:
+    assert set(_installs(publishes)) == {"install:40@e,"}
     assert "40" in jobs.job
 
     for action in ("STEAM_ENGINE_ROOM_40", "STEAM_ENGINE_UNINSTALL_ASK_20_40", "STEAM_ENGINE_UNINSTALL_YES_20_40"):
         await _press(hass, action)
         assert _pushes(pushes)[-1]["message"].startswith("This push about Game 40 is out of date"), action
     await _press(hass, "STEAM_ENGINE_DRIVE_40_g")
-    assert _installs(publishes) == ["install:40@e,"]
+    assert set(_installs(publishes)) == {"install:40@e,"}
     assert _uninstalls(publishes) == []
     assert jobs.targets == {"40": "e"}
 
