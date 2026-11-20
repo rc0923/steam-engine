@@ -3042,7 +3042,7 @@ const TILES = {
       if (actions.autoUpdate) {
         controls.push(switchButton(view, 'auto', game.appid, m.autoUpdate.has(game.appid), t(lang, 'auto_update_for', { name }),
           t(lang, 'auto_update'), { caption: t(lang, 'badge_auto'), attrs: ` data-name="${escapeHtml(name)}"`, small: true }));
-        controls.push(switchButton(view, 'mute', game.appid, m.muted.has(game.appid), t(lang, 'mute_for', { name }),
+        controls.push(switchButton(view, 'mute', game.appid, !!m.muted && m.muted.has(game.appid), t(lang, 'mute_for', { name }),
           t(lang, 'mute'), { caption: t(lang, 'badge_muted'), attrs: ` data-name="${escapeHtml(name)}"`, small: true }));
       }
       if (actions.launch) controls.push(iconButton(view, 'launch', game.appid, name, 'action_launch', 'mdi:play'));

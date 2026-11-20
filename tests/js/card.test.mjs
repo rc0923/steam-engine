@@ -1846,7 +1846,7 @@ test('muted updates come last, are calm and do not count', () => {
   const keys = (r) => r.tags.map((x) => x.key);
   const muted = card.rowState('updates', games[2], { ...rowModel, updates: games });
   assert.deepEqual([muted.tone, keys(muted)], ['neutral', ['badge_muted']]);
-  const installed = card.rowState('installed', { appid: '1' }, { ...rowModel, updates: games });
+  const installed = card.rowState('installed', { appid: '1' }, { ...rowModel, playing: '', updates: games });
   assert.deepEqual([installed.tone, keys(installed)], ['neutral', []]);
   const chips = card.statusChips('en', chipModel({ updates: [games[2]] }), 'en');
   assert.deepEqual(chips.find((c) => c.key === 'updates').text, 'everything up to date');
