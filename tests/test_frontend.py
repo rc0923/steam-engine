@@ -1,7 +1,9 @@
-"""Serving the dashboard card: the static path and the extra module URL with the version, once per run."""
+"""Serving the dashboard card: the static path and the extra module URL with the version and a hash
+of the file, once per run."""
 
 from __future__ import annotations
 
+import hashlib
 from http import HTTPStatus
 import json
 from pathlib import Path
@@ -20,6 +22,8 @@ INTEGRATION_DIR = Path(__file__).parent.parent / "custom_components" / DOMAIN
 CARD_FILE = INTEGRATION_DIR / "frontend" / "steam-engine-card.js"
 CARD_URL = "/steam_engine/steam-engine-card.js"
 VERSION = json.loads((INTEGRATION_DIR / "manifest.json").read_text(encoding="utf-8"))["version"]
+# The card changes, so does its URL: browsers fetch it anew without clearing their cache
+V = f"{VERSION}-{hashlib.sha256(CARD_FILE.read_bytes()).hexdigest()[:8]}"
 
 
 async def test_card_registered_once_per_run(hass: HomeAssistant) -> None:
@@ -44,8 +48,8 @@ async def test_card_registered_once_per_run(hass: HomeAssistant) -> None:
     assert isinstance(card[0], StaticPathConfig)
     assert Path(card[0].path).resolve() == CARD_FILE.resolve()
     assert card[0].cache_headers is False
-    add_js.assert_called_once_with(hass, f"{CARD_URL}?v={VERSION}")
-    assert hass.data[DATA_EXTRA_MODULE_URL].urls == {f"{CARD_URL}?v={VERSION}"}
+    add_js.assert_called_once_with(hass, f"{CARD_URL}?v={V}")
+    assert hass.data[DATA_EXTRA_MODULE_URL].urls == {f"{CARD_URL}?v={V}"}
 
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
@@ -55,7 +59,7 @@ async def test_card_is_served(hass: HomeAssistant, hass_client: ClientSessionGen
     # Without a config entry too: the card then shows that Steam Engine is not set up
     assert await async_setup_component(hass, DOMAIN, {})
     client = await hass_client()
-    response = await client.get(f"{CARD_URL}?v={VERSION}")
+    response = await client.get(f"{CARD_URL}?v={V}")
     assert response.status == HTTPStatus.OK
     assert "javascript" in response.content_type
     assert await response.read() == await hass.async_add_executor_job(CARD_FILE.read_bytes)

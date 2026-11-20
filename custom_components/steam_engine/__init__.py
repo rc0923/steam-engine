@@ -20,6 +20,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass
 from datetime import timedelta
+import hashlib
 from pathlib import Path
 from typing import Any
 
@@ -160,13 +161,18 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 async def _async_register_card(hass: HomeAssistant) -> None:
     """Serve the dashboard card and load it on every dashboard, so it needs no entry under Resources
     (works in storage and YAML dashboards). Once per Home Assistant run: async_setup is not called
-    again when the entry reloads, and a second static path for the same URL would fail. The version
-    in the URL makes browsers fetch the file anew after an update. It is served without Home
-    Assistant's long-term cache headers (31 days), so a changed file of the same version (a copy put
-    in by hand) is not held that long."""
+    again when the entry reloads, and a second static path for the same URL would fail. The URL
+    carries the version and a hash of the file, so browsers and the app fetch the card anew whenever
+    it changed (also a new card in the same version), without clearing their cache. It is served
+    without Home Assistant's long-term cache headers (31 days)."""
     integration = await async_get_integration(hass, DOMAIN)
     await hass.http.async_register_static_paths([StaticPathConfig(CARD_URL, str(CARD_PATH), cache_headers=False)])
-    add_extra_js_url(hass, f"{CARD_URL}?v={integration.version}")
+    add_extra_js_url(hass, f"{CARD_URL}?v={integration.version}-{await hass.async_add_executor_job(card_hash)}")
+
+
+def card_hash() -> str:
+    """The first 8 hex characters of the SHA-256 of the card file (in the executor: reads the file)."""
+    return hashlib.sha256(CARD_PATH.read_bytes()).hexdigest()[:8]
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: SteamEngineConfigEntry) -> bool:

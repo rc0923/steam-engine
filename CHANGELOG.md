@@ -4,6 +4,9 @@
 
 ### Changes (integration and card)
 
+- The card's URL carries a hash of the card file besides the version (`?v=<version>-<hash>`):
+  browsers and the companion app load a changed card by themselves after Home Assistant restarts,
+  also within the same version, without clearing their cache.
 - Muted games: a switch per installed game in the card (in the game's sheet below *Automatic
   updates*, in the tiles style next to the *auto* switch) and the action `steam_engine.set_muted`.
   A muted game's updates are not in the update push nor in its *Install all*, and
