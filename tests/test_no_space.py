@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import json
 from datetime import timedelta
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from homeassistant.core import HomeAssistant, ServiceCall
@@ -34,6 +36,7 @@ from custom_components.steam_engine.const import (
     merged_options,
 )
 from custom_components.steam_engine.game_size import STORAGE_KEY as SIZES_KEY, async_game_sizes
+from custom_components.steam_engine import no_space as no_space_module
 from custom_components.steam_engine.no_space import AFTER_KEEP
 from custom_components.steam_engine.push import TAG_PROGRESS
 from custom_components.steam_engine.space import GB
@@ -654,6 +657,8 @@ async def test_buttons_after_the_game_was_sent_again(
     entry, pushes, publishes = await _job_without_space(hass, hass_storage, setup_entry, [NO_SPACE_40])
     jobs = entry.runtime_data.jobs
     hass.async_create_task(jobs.async_install(["40"], drive="e"))
+    await _settle(hass)
+    hass.states.async_set(STATUS, "started", {"appids": ["40"], "count": 1})  # the PC took it
     await _run(hass)
     assert _installs(publishes) == ["install:40@e,"]
     assert "40" in jobs.job
@@ -704,14 +709,15 @@ async def test_an_old_uninstall_does_not_send_the_game(
 ) -> None:
     """The result of an uninstall from the push never came; when the game is uninstalled again much
     later (AFTER_KEEP), the game without space is not sent without being asked."""
-    entry, pushes, publishes = await _job_without_space(hass, hass_storage, setup_entry, [NO_SPACE_40])
+    _entry, pushes, publishes = await _job_without_space(hass, hass_storage, setup_entry, [NO_SPACE_40])
     await _press(hass, "STEAM_ENGINE_UNINSTALL_YES_20_40")
     assert _uninstalls(publishes) == ["uninstall:20"]
-    after = entry.runtime_data.notify.no_space._after  # noqa: SLF001
-    after["20"] = (after["20"][0], dt_util.utcnow() - AFTER_KEEP - timedelta(minutes=1))
 
-    _uninstall_result(hass, "20", "Old F", True, 102)
-    await _run(hass)
+    # The result comes long after: only no_space.py sees the later time
+    later = dt_util.utcnow() + AFTER_KEEP + timedelta(minutes=1)
+    with patch.object(no_space_module, "dt_util", SimpleNamespace(utcnow=lambda: later, now=dt_util.now)):
+        _uninstall_result(hass, "20", "Old F", True, 102)
+        await _run(hass)
     assert _installs(publishes) == []
     assert _pushes(pushes, "steam_engine_uninstall")[-1]["message"] == "Old F was removed. Free on the drive: 102 GB."
 
