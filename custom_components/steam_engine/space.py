@@ -18,6 +18,7 @@ from homeassistant.helpers import entity_registry as er
 
 from .agent_entities import PLATFORM
 from .pc import UNNAMED, PcNames
+from .values import number
 
 GB = 1024**3  # the PC counts in GiB (1GB in PowerShell)
 # The reserve of the install job's space check: 10 % of the game size, at least 5 GB. Must match
@@ -95,10 +96,10 @@ def move_needed_gb(game: dict[str, Any]) -> float | None:
     """Space moving an installed game needs on the target drive, as move.ps1 counts it (PROTOCOL.md
     "Move"): size_mb + workshop_mb of the library plus the reserve of an install, max(5 GB, 10 % of
     size_mb); None when the size is not known."""
-    size_gb = _num(game.get("size_mb")) / 1024
+    size_gb = number(game.get("size_mb")) / 1024
     if size_gb <= 0:
         return None
-    return size_gb + max(0.0, _num(game.get("workshop_mb"))) / 1024 + max(RESERVE_MIN_GB, size_gb * RESERVE_SHARE)
+    return size_gb + max(0.0, number(game.get("workshop_mb"))) / 1024 + max(RESERVE_MIN_GB, size_gb * RESERVE_SHARE)
 
 
 def drive_rank(drive: dict[str, Any]) -> tuple[int, int]:
@@ -140,16 +141,9 @@ def fits(size_bytes: float | None, free_gb: Any) -> bool | None:
     return free >= needed_gb(size_bytes)
 
 
-def _num(value: Any) -> float:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return 0.0
-
-
 def missing_gb(no_space: dict[str, Any]) -> float:
     """What a no_space entry of the PC lacks: needed_gb (with the reserve) minus free_gb."""
-    return max(0.0, _num(no_space.get("needed_gb")) - _num(no_space.get("free_gb")))
+    return max(0.0, number(no_space.get("needed_gb")) - number(no_space.get("free_gb")))
 
 
 def missing_whole_gb(no_space: dict[str, Any]) -> int:
@@ -185,7 +179,7 @@ def deletion_candidates(
         appid = str(game.get("appid"))
         if appid in skip or game.get("unavailable") or drive_letter(game.get("drive")) != letter:
             continue
-        size_gb = _num(game.get("size_mb")) / 1024
+        size_gb = number(game.get("size_mb")) / 1024
         if size_gb <= 0 or size_gb < lacking:
             continue
         recent = bool(recent_since) and str(game.get("last_played") or "") >= recent_since
@@ -210,7 +204,7 @@ def frees_enough_alone(library: Iterable[dict[str, Any]], no_space: dict[str, An
     for game in games:
         if str(game.get("appid")) == own or game.get("unavailable") or drive_letter(game.get("drive")) != letter:
             continue
-        size_gb = _num(game.get("size_mb")) / 1024
+        size_gb = number(game.get("size_mb")) / 1024
         if size_gb <= 0:
             unknown = True
         elif size_gb >= lacking:

@@ -1820,15 +1820,15 @@ function Get-SteamEngineDiscovery($Names = $SteamEngineNames) {
         device         = $device
     })
     # A rate that could not be measured shows as 0: the integration takes a known value of this sensor
-    # as a sign of life of the agent (the attribute adapter is then empty)
+    # as a sign of life of the agent (the attribute adapter is then empty). No state_class: it changes
+    # every round, and long-term statistics of it would grow forever without use.
     & $add 'sensor' 'network' ([ordered]@{
         name                     = 'Network throughput'
         state_topic              = $t.AgentTelemetry
         value_template           = '{{ value_json.network_bytes_s if value_json.network_bytes_s is not none else 0 }}'
         unit_of_measurement      = 'B/s'
         device_class             = 'data_rate'
-        state_class              = 'measurement'
-        icon                     = 'mdi:lan-connect'
+        icon                    = 'mdi:lan-connect'
         json_attributes_topic    = $t.AgentTelemetry
         json_attributes_template = '{{ {"adapter": value_json.network_adapter} | tojson }}'
         expire_after             = $telemetryExpireSec

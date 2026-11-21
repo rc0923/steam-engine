@@ -6,6 +6,8 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from .values import id_list
+
 # Job states of the install status sensor
 STARTED = "started"
 DOWNLOADING = "downloading"
@@ -73,17 +75,11 @@ def job_active(state: str | None, attributes: Mapping[str, Any]) -> bool:
     return state in (SKIPPED, ERROR) and attributes.get("position") is not None
 
 
-def _ids(value: Any) -> set[str]:
-    if isinstance(value, (list, tuple)):
-        return {str(i) for i in value}
-    return {str(value)} if value not in (None, "") else set()
-
-
 def result_appids(attributes: Mapping[str, Any]) -> set[str]:
     """App IDs that the end state of a job (done, done_with_errors) names in its result lists."""
     ids: set[str] = set()
     for key in RESULT_LISTS:
-        ids |= _ids(attributes.get(key))
+        ids |= set(id_list(attributes.get(key)))
     no_space = attributes.get("no_space")
     if isinstance(no_space, list):
         ids |= {str(k.get("appid")) for k in no_space if isinstance(k, dict) and k.get("appid") is not None}
@@ -94,7 +90,7 @@ def state_appids(state: str | None, attributes: Mapping[str, Any]) -> set[str]:
     """App IDs a job state is about: the games of the job at its start, the results at its end,
     otherwise the one game the state is about."""
     if state == STARTED:
-        return _ids(attributes.get("appids"))
+        return set(id_list(attributes.get("appids")))
     if state in FINISHED:
         return result_appids(attributes)
-    return _ids(attributes.get("appid"))
+    return set(id_list(attributes.get("appid")))

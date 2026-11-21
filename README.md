@@ -527,6 +527,19 @@ that already exist keep theirs):
 
 The MQTT details are in [PROTOCOL.md](PROTOCOL.md).
 
+`sensor.steam_pc_network` and `sensor.steam_pc_last_input` change about every 20 seconds while the
+PC is on. Home Assistant keeps their history for its usual 10 days (no long-term statistics). To
+leave them out of the history altogether, add to `configuration.yaml` (the integration reads only
+their current values, nothing stops working):
+
+```yaml
+recorder:
+  exclude:
+    entities:
+      - sensor.steam_pc_network
+      - sensor.steam_pc_last_input
+```
+
 ## Dashboard card
 
 The integration brings a card for the dashboard, **Steam Engine** (`custom:steam-engine-card`). It

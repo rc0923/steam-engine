@@ -273,6 +273,9 @@
 
 ### Changes (PC)
 
+- `sensor.steam_pc_network` has no `state_class` any more: it changes every 20 seconds, and its
+  long-term statistics only grew without use. Home Assistant offers under *Repairs* to delete the
+  old statistics. The README shows how to leave the two telemetry sensors out of the recorder.
 - New games go to Steam's default library, the one with the star in Steam under *Settings →
   Storage* (`LastInstallFolderIndex` in the Steam account's `localconfig.vdf`), read at the start of
   every install job before it closes the Steam client. If it cannot be read, the main Steam folder

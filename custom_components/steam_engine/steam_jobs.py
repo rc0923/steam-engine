@@ -111,6 +111,7 @@ from .steam_move import SteamMove
 from .steam_progress import SteamProgress
 from .steam_updates import EVENT_CHECK_DONE, SteamUpdates
 from .texts import Texts
+from .values import number
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -159,13 +160,6 @@ class Overflow:
         drive that was full or not there is not known)."""
         case = "unavailable" if self.reason == "drive_unavailable" else "no_space"
         return f"{base}_{case}" if self.full else f"{base}_default_{case}"
-
-
-def _num(value: Any) -> float | None:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return None
 
 
 def parse_appids(value: Any) -> list[str]:
@@ -558,7 +552,7 @@ class SteamJobs(Part):
             return {}
         drives = drives_of(self.hass, self.names)
         entry = find_drive(drives, letter)
-        free = _num(entry.get("free_gb")) if entry is not None else None
+        free = number(entry.get("free_gb"), None) if entry is not None else None
         if free is None:
             return {}  # not there now, or its free space is not known
         star = next((d["drive"] for d in drives if d.get("default")), "")
@@ -566,7 +560,7 @@ class SteamJobs(Part):
         for item in attrs.get("no_space") or []:
             if isinstance(item, dict):
                 full = drive_letter(item.get("drive"))
-                found.append((str(item.get("appid")), full, "no_space", _num(item.get("needed_gb"))))
+                found.append((str(item.get("appid")), full, "no_space", number(item.get("needed_gb"), None)))
         for appid in parse_appids(attrs.get("failed") or []):
             if self._fail_codes.get(appid) == "drive_unavailable":
                 size = known_game_bytes(self.hass, appid)

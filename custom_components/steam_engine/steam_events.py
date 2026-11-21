@@ -37,6 +37,7 @@ from .agent_entities import library_games
 from .parts import Part
 from .pc import UNNAMED, PcNames
 from .texts import Texts
+from .values import id_list, known_name
 
 if TYPE_CHECKING:  # these import fire() from here
     from .agent_entities import AgentEntities
@@ -62,12 +63,6 @@ def fire(hass: HomeAssistant, event_type: str, data: dict[str, Any], names: PcNa
 
 def game(appid: Any, name: Any) -> dict[str, str]:
     return {"appid": str(appid), "name": str(name)}
-
-
-def _ids(value: Any) -> list[str]:
-    if isinstance(value, (list, tuple)):
-        return [str(i) for i in value]
-    return [str(value)] if value not in (None, "") else []
 
 
 class SteamEvents(Part):
@@ -99,13 +94,11 @@ class SteamEvents(Part):
         self._unsubs.append(async_track_state_change_event(self.hass, [self.own.current_game], self._on_game))
 
     def _name(self, appid: str) -> str:
-        for g in (library_games(self.hass, self.agent) or []) + list(self.owned.missing):
-            if str(g.get("appid")) == appid and g.get("name"):
-                return str(g["name"])
-        return Texts(self.hass)("game_fallback", appid=appid)
+        games = (library_games(self.hass, self.agent) or []) + list(self.owned.missing)
+        return known_name(games, appid) or Texts(self.hass)("game_fallback", appid=appid)
 
     def _games(self, appids: Any) -> list[dict[str, str]]:
-        return [game(i, self._name(i)) for i in _ids(appids)]
+        return [game(i, self._name(i)) for i in id_list(appids)]
 
     # --- job --------------------------------------------------------------------------------
 
@@ -133,8 +126,8 @@ class SteamEvents(Part):
         return {key: [] for key in keys}
 
     def _done(self, state: str, attrs: dict[str, Any]) -> None:
-        ok_ids = _ids(attrs.get("ok"))
-        new_ids = set(_ids(attrs.get("new")))
+        ok_ids = id_list(attrs.get("ok"))
+        new_ids = set(id_list(attrs.get("new")))
         job_code = str(attrs.get("reason_code") or "")
         no_space = [
             {

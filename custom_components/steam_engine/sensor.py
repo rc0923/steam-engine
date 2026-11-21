@@ -40,6 +40,7 @@ from .steam_owned import SteamOwned
 from .steam_progress import SteamProgress
 from .steam_updates import SteamUpdates
 from .texts import Texts
+from .values import known_name
 
 
 async def async_setup_entry(
@@ -318,10 +319,8 @@ class SteamCurrentGameSensor(SteamEngineEntity, SensorEntity, RestoreEntity):
         return "" if appid in ("", "0") else appid
 
     def _name(self, appid: str) -> str:
-        for game in (library_games(self.hass, self._agent) or []) + self._owned.missing:
-            if str(game.get("appid")) == appid and game.get("name"):
-                return str(game["name"])
-        return Texts(self.hass)("game_fallback", appid=appid)
+        games = (library_games(self.hass, self._agent) or []) + self._owned.missing
+        return known_name(games, appid) or Texts(self.hass)("game_fallback", appid=appid)
 
     def _picture(self, appid: str) -> str:
         images = self._images.get(appid)

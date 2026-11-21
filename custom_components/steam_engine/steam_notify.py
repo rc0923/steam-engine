@@ -65,6 +65,7 @@ from .steam_owned import SteamOwned
 from .steam_progress import SteamProgress
 from .steam_updates import EVENT_CHECK_DONE, SteamUpdates
 from .texts import Texts
+from .values import id_list, known_name, number, whole
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -77,24 +78,6 @@ ACTION_INSTALL_ALL = "STEAM_ENGINE_INSTALL_ALL"
 STALL_PHASES = ("verify", "commit", "prepare")  # phases of install.ps1 with their own text
 MOVE_PHASES = ("copy", "sync", "switch", "verify", "cleanup", "rollback")  # phases of move.ps1
 MOVE_STEP = 10  # a progress push of a move on each step of this many percent
-
-
-def _num(value: Any, default: float) -> float:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return default
-
-
-def _whole(value: float) -> int:
-    """Round like Jinja's round(0) (half up), not Python's half to even."""
-    return int(value + 0.5) if value >= 0 else -int(-value + 0.5)
-
-
-def _id_list(value: Any) -> list[str]:
-    if isinstance(value, (list, tuple)):
-        return [str(i) for i in value]
-    return [str(value)] if value not in (None, "") else []
 
 
 class SteamNotify(Part):
@@ -186,7 +169,7 @@ class SteamNotify(Part):
     def _quiet(self, appids: Any) -> bool:
         """A job of these games stays quiet: all of them came from the automatic updates, and the
         option is on or all of them are muted."""
-        ids = set(_id_list(appids))
+        ids = set(id_list(appids))
         if not ids or not ids <= self.jobs.auto_quiet:
             return False
         return self.quiet_auto or ids <= set(self.jobs.muted)
@@ -197,15 +180,8 @@ class SteamNotify(Part):
     def _name_source(self) -> list[dict[str, Any]]:
         return self._library() + list(self.owned.missing)
 
-    @staticmethod
-    def _name(source: list[dict[str, Any]], appid: Any) -> str | None:
-        for game in source:
-            if str(game.get("appid")) == str(appid):
-                return game.get("name")
-        return None
-
     def _names(self, source: list[dict[str, Any]], appids: Any) -> list[str]:
-        return [self._name(source, i) or self.tx("game_fallback", appid=i) for i in _id_list(appids)]
+        return [known_name(source, i) or self.tx("game_fallback", appid=i) for i in id_list(appids)]
 
     # --- status changes --------------------------------------------------------------------
 
@@ -241,7 +217,7 @@ class SteamNotify(Part):
         self._end_stall()
         source = self._name_source()
         known = {str(g.get("appid")) for g in self._library()}
-        jobs = _id_list(attrs.get("appids"))
+        jobs = id_list(attrs.get("appids"))
         self._job_new = {i: i not in known for i in jobs}
         self._reasons = {}
         if self._quiet(jobs):
@@ -277,9 +253,9 @@ class SteamNotify(Part):
     def _progress(self, old: State | None, new: State) -> None:
         """Progress bar, only on a new 5 % step (the first state of the next game counts as one)."""
         attrs = new.attributes
-        now_pct = _num(attrs.get("percent"), 0)
+        now_pct = number(attrs.get("percent"), 0)
         was_downloading = old is not None and old.state == protocol.DOWNLOADING
-        old_pct = _num(old.attributes.get("percent"), -10) if was_downloading else -10
+        old_pct = number(old.attributes.get("percent"), -10) if was_downloading else -10
         if now_pct // 5 == old_pct // 5:
             return
         appid = str(attrs.get("appid"))
@@ -289,15 +265,15 @@ class SteamNotify(Part):
         is_new = self._job_new.get(appid)
         if is_new is None:
             is_new = not any(str(g.get("appid")) == appid for g in self._library())
-        pct = _whole(now_pct)
-        count = int(_num(attrs.get("count"), 1))
+        pct = whole(now_pct)
+        count = int(number(attrs.get("count"), 1))
         message = self.tx("progress_install" if is_new else "progress_update", pct=pct)
         if count > 1:
             message += self.tx("progress_position", position=attrs.get("position"), count=count)
         self._push(
             PUSH_PROGRESS,
             {
-                "title": self._name(self._name_source(), appid) or self.tx("game_fallback", appid=appid),
+                "title": known_name(self._name_source(), appid) or self.tx("game_fallback", appid=appid),
                 "message": message,
                 "data": {
                     "tag": TAG_PROGRESS,
@@ -325,11 +301,11 @@ class SteamNotify(Part):
         library = self._library()
         retry = self.jobs.overflow_now
         overflowed = self.jobs.overflowed
-        ok_ids = _id_list(attrs.get("ok"))
-        new_ids = set(_id_list(attrs.get("new")))
+        ok_ids = id_list(attrs.get("ok"))
+        new_ids = set(id_list(attrs.get("new")))
         # A game's own reason, else the one of the whole job (it stopped, or waited too long)
         job_code = str(attrs.get("reason_code") or "")
-        failed_ids = [i for i in _id_list(attrs.get("failed")) if i not in retry]
+        failed_ids = [i for i in id_list(attrs.get("failed")) if i not in retry]
         failed = [
             self._with_reason(name, self._reasons.get(appid) or job_code)
             for appid, name in zip(failed_ids, self._names(source, failed_ids))
@@ -339,7 +315,7 @@ class SteamNotify(Part):
         # Their try on the overflow drive did not install them: say why they went there
         tried = [
             i
-            for i in dict.fromkeys(failed_ids + _id_list(attrs.get("skipped")) + _id_list(attrs.get("game_running")))
+            for i in dict.fromkeys(failed_ids + id_list(attrs.get("skipped")) + id_list(attrs.get("game_running")))
             if i in overflowed
         ]
         no_space_raw = [
@@ -349,9 +325,9 @@ class SteamNotify(Part):
         no_space = [
             self.tx(
                 "no_space_item",
-                name=self._name(source, k.get("appid")) or self.tx("game_fallback", appid=k.get("appid")),
-                needed=_whole(_num(k.get("needed_gb"), 0)),
-                free=_whole(_num(k.get("free_gb"), 0)),
+                name=known_name(source, k.get("appid")) or self.tx("game_fallback", appid=k.get("appid")),
+                needed=whole(number(k.get("needed_gb"), 0)),
+                free=whole(number(k.get("free_gb"), 0)),
                 drive=drive_label(k.get("drive"), drives),
             )
             for k in no_space_raw
@@ -448,7 +424,7 @@ class SteamNotify(Part):
         drive).", overflow_note: "X went to E: (HDD) (overflow drive) as ..." (not installed)."""
         return self.tx(
             overflow.text_key(base),
-            name=self._name(source, appid) or self.tx("game_fallback", appid=appid),
+            name=known_name(source, appid) or self.tx("game_fallback", appid=appid),
             drive=drive_label(overflow.drive, drives),
             full=drive_label(overflow.full, drives),
         )
@@ -491,13 +467,13 @@ class SteamNotify(Part):
         attrs = status.attributes
         phase = str(attrs.get("phase") or "")
         if phase not in ("", protocol.PHASE_DOWNLOAD):
-            pct: Any = _whole(_num(attrs.get("phase_percent"), 0))
+            pct: Any = whole(number(attrs.get("phase_percent"), 0))
         else:
             pct = self.progress.percent
         package = self.tx("stall_package", position=attrs.get("position"), count=attrs.get("count"))
-        rest = _whole((BUSY_STALL_LIMIT.total_seconds() - stalled) / 60)
+        rest = whole((BUSY_STALL_LIMIT.total_seconds() - stalled) / 60)
         phase_text = self.tx(f"stalled_phase_{phase}") if phase in STALL_PHASES else ""
-        message = self.tx("stalled_message", minutes=_whole(stalled / 60), phase=phase_text, pct=pct, package=package)
+        message = self.tx("stalled_message", minutes=whole(stalled / 60), phase=phase_text, pct=pct, package=package)
         message += self.tx("stalled_rest", minutes=rest) if rest > 0 else self.tx("stalled_free")
         _LOGGER.info("Steam download stalled for %s s", stalled)
         self._push(
@@ -513,7 +489,7 @@ class SteamNotify(Part):
 
     def _move_name(self, data: dict[str, Any]) -> str:
         appid = data.get("appid")
-        return str(data.get("name") or self._name(self._name_source(), appid) or self.tx("game_fallback", appid=appid))
+        return str(data.get("name") or known_name(self._name_source(), appid) or self.tx("game_fallback", appid=appid))
 
     def _move_push(self, kind: str | None, title: str, message: str, icon: str, extra: dict[str, Any] | None = None) -> None:
         self._push(
@@ -558,7 +534,7 @@ class SteamNotify(Part):
     def _move_started(self, data: dict[str, Any]) -> None:
         drives = drives_of(self.hass, self.names)
         total = data.get("total_gb")
-        size = self.tx("move_size", size=_whole(_num(total, 0))) if _num(total, 0) > 0 else ""
+        size = self.tx("move_size", size=whole(number(total, 0))) if number(total, 0) > 0 else ""
         self._set_move_pushed((str(data.get("started") or ""), str(data.get("phase") or ""), 0))
         self._move_push(
             PUSH_PROGRESS,
@@ -580,7 +556,7 @@ class SteamNotify(Part):
         if data is None or self._move_pushed is None:
             return  # no move, or one whose start was not seen (its start push says nothing then either)
         started, phase = str(data.get("started") or ""), str(data.get("phase") or "")
-        pct = max(0, min(100, _whole(_num(data.get("percent"), 0))))
+        pct = max(0, min(100, whole(number(data.get("percent"), 0))))
         step = pct // MOVE_STEP
         if started != self._move_pushed[0] or (phase, step) == self._move_pushed[1:]:
             return
@@ -649,8 +625,8 @@ class SteamNotify(Part):
             if code == "no_space" and data.get("needed_gb") is not None and data.get("target_free_gb") is not None:
                 reason += self.tx(
                     "move_no_space",
-                    needed=_whole(_num(data.get("needed_gb"), 0)),
-                    free=_whole(_num(data.get("target_free_gb"), 0)),
+                    needed=whole(number(data.get("needed_gb"), 0)),
+                    free=whole(number(data.get("target_free_gb"), 0)),
                     target=target,
                 )
             message = self.tx("move_failed_message", name=name, reason=reason)

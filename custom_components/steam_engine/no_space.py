@@ -58,6 +58,7 @@ from .const import PUSH_PROBLEMS
 from .game_size import MB, async_game_sizes
 from .parts import start_task
 from .push import TAG_NO_SPACE, TAG_UNINSTALL_ASK
+from .values import number, whole
 from .space import (
     SUGGEST_LIMIT,
     deletion_candidates,
@@ -93,18 +94,6 @@ ACTION_BACK = "STEAM_ENGINE_BACK_"  # <blocked>: the first push again
 ACTION_MOVE = "STEAM_ENGINE_MOVE_"  # <blocked>: the games to move off its drive
 ACTION_MOVE_GAME = "STEAM_ENGINE_MOVEGAME_"  # <game>_<blocked>: the drives that game fits on
 ACTION_MOVE_TO = "STEAM_ENGINE_MOVETO_"  # <game>_<blocked>_<letter>: move it there
-
-
-def _num(value: Any) -> float:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return 0.0
-
-
-def _whole(value: float) -> int:
-    """Round half up, like the result push does."""
-    return int(value + 0.5) if value >= 0 else -int(-value + 0.5)
 
 
 @dataclass
@@ -213,7 +202,7 @@ class NoSpace:
         for game in candidates:
             played = str(game.get("last_played") or "")
             when = self.tx("played_last", date=self.tx.date(played)) if played else self.tx("played_never")
-            size = _whole(_num(game.get("size_mb")) / 1024)
+            size = whole(number(game.get("size_mb")) / 1024)
             listed.append(self.tx("suggest_item", name=game.get("name"), size=size, played=when))
         return ", ".join(listed)
 
@@ -243,7 +232,7 @@ class NoSpace:
 
     def _drives_text(self, drives: list[dict[str, Any]], all_drives: list[dict[str, Any]]) -> str:
         return ", ".join(
-            self.tx("drive_free", drive=drive_label(d.get("drive"), all_drives), free=_whole(_num(d.get("free_gb"))))
+            self.tx("drive_free", drive=drive_label(d.get("drive"), all_drives), free=whole(number(d.get("free_gb"))))
             for d in drives
         )
 
@@ -282,8 +271,8 @@ class NoSpace:
         first = found[0]
         drives = drives_of(self.hass, self.n.names)
         label = drive_label(first.drive, drives)
-        needed = _whole(_num(first.entry.get("needed_gb")))
-        free = _whole(_num(first.entry.get("free_gb")))
+        needed = whole(number(first.entry.get("needed_gb")))
+        free = whole(number(first.entry.get("free_gb")))
         if not label:
             title = f"Steam: {self.tx('done_no_space')}"
         else:
@@ -551,7 +540,7 @@ class NoSpace:
         game = next((g for g in self.n._library() if str(g.get("appid")) == appid), {})  # noqa: SLF001
         text = str(game.get("name") or self.tx("game_fallback", appid=appid))
         if "size_mb" in game:
-            text += f" ({_whole(_num(game.get('size_mb')) / 1024)} GB)"
+            text += f" ({whole(number(game.get('size_mb')) / 1024)} GB)"
         message = self.tx("uninstall_ask_message", game=text)
         blocked = None
         if blocked_id:
@@ -620,8 +609,8 @@ class NoSpace:
         if not ok:
             self._push_failed(blocked, name, self.tx.reason(reason, "uninstall_"))
             return ""
-        needed = _num(blocked.entry.get("needed_gb"))
-        if free_gb is not None and _num(free_gb) < needed:
+        needed = number(blocked.entry.get("needed_gb"))
+        if free_gb is not None and number(free_gb) < needed:
             drives = drives_of(self.hass, self.n.names)
             self._push(
                 None,
@@ -630,7 +619,7 @@ class NoSpace:
                     "still_no_space",
                     name=blocked.name,
                     drive=drive_label(blocked.drive, drives),
-                    missing=math.ceil(round(needed - _num(free_gb), 3)),
+                    missing=math.ceil(round(needed - number(free_gb), 3)),
                 ),
                 self._view(),
             )
@@ -691,8 +680,8 @@ class NoSpace:
         free_gb = data.get("source_free_gb")
         if drive_letter(data.get("from")) not in ("", blocked.drive):
             free_gb = None  # not the full drive that was freed: only the PC can tell
-        needed = _num(blocked.entry.get("needed_gb"))
-        if free_gb is not None and _num(free_gb) < needed:
+        needed = number(blocked.entry.get("needed_gb"))
+        if free_gb is not None and number(free_gb) < needed:
             drives = drives_of(self.hass, self.n.names)
             self._push(
                 None,
@@ -701,7 +690,7 @@ class NoSpace:
                     "still_no_space",
                     name=blocked.name,
                     drive=drive_label(blocked.drive, drives),
-                    missing=math.ceil(round(needed - _num(free_gb), 3)),
+                    missing=math.ceil(round(needed - number(free_gb), 3)),
                 ),
                 self._view(),
             )
