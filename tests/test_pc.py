@@ -16,6 +16,7 @@ from custom_components.steam_engine.pc import AGENT_ENTITIES, UNNAMED, pc_id_of,
 
 OWN_ENTITY_IDS = {
     "ENTITY_PC": "switch.steam_engine_pc",
+    "ENTITY_PC_STATE": "sensor.steam_engine_pc_state",
     "ENTITY_AUTO_OFF_ENABLED": "switch.steam_engine_auto_off",
     "ENTITY_WOKEN_BY_AUTOMATION": "switch.steam_engine_woken_by_automation",
     "ENTITY_AUTO_INSTALL_PURCHASES": "switch.steam_engine_install_new_purchases",

@@ -83,7 +83,7 @@ async def test_entities_on_the_device(hass: HomeAssistant, entry: MockConfigEntr
         for name, value in vars(const).items()
         if isinstance(value, str) and (name.startswith("ENTITY_") or name.endswith("_ENTITY_ID"))
     ]
-    assert len(entity_ids) == 19
+    assert len(entity_ids) == 20
     registry = er.async_get(hass)
     devices = set()
     for entity_id in entity_ids:
@@ -239,7 +239,7 @@ async def test_agent_down_hint_after_the_wait(hass: HomeAssistant) -> None:
 async def test_every_key_is_an_entity(hass: HomeAssistant, entry: MockConfigEntry) -> None:
     """Each KEY_* of const.py is the unique ID key of one entity (own_entities.py relies on them)."""
     keys = [value for name, value in vars(const).items() if name.startswith("KEY_")]
-    assert len(keys) == 19
+    assert len(keys) == 20
     registry = er.async_get(hass)
     unique_ids = {e.unique_id for e in er.async_entries_for_config_entry(registry, entry.entry_id)}
     assert {const.unique_id(entry.entry_id, key) for key in keys} == unique_ids
