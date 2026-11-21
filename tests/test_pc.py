@@ -48,6 +48,7 @@ AGENT_UNIQUE_IDS = {
     "last_input": ("steam_pc_last_input", "sensor.steam_pc_last_input"),
     "network": ("steam_pc_network", "sensor.steam_pc_network"),
     "shutdown_button": ("steam_pc_shutdown", "button.steam_pc_shutdown"),
+    "restart_button": ("steam_pc_restart", "button.steam_pc_restart"),
 }
 
 TAGS = {
