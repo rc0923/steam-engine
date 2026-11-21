@@ -1655,6 +1655,20 @@ export function buildModel(states, ids, timeZone = '', images = null) {
   };
 }
 
+/** The entity IDs whose change renders the card again: every entity buildModel reads. */
+export function watchedIds(ids) {
+  const own = (ids && ids.entities) || {};
+  const agent = (ids && ids.agent) || {};
+  return [
+    own.pc, own.pc_state, own.updates, own.not_installed, own.download_progress, own.current_game,
+    own.auto_install_purchases, own.steam_busy, agent.library, agent.install_status, agent.library_free,
+    agent.agent_online, agent.steam_downloading, agent.game_running, agent.restart_button,
+    agent.lock_button, own.auto_off_enabled, own.safe_to_shut_down, own.plugin_busy,
+    agent.steam_running, agent.last_input, agent.network, agent.history, agent.shutdown_button,
+    agent.close_games_button,
+  ].filter(Boolean);
+}
+
 export function gameName(lang, names, appid) {
   return (names && names.get(String(appid))) || t(lang, 'game_fallback', { appid });
 }
@@ -4100,16 +4114,7 @@ function defineElements() {
     }
 
     _ownIds() {
-      const own = (this._ids && this._ids.entities) || {};
-      const agent = (this._ids && this._ids.agent) || {};
-      return [
-        own.pc, own.updates, own.not_installed, own.download_progress, own.current_game,
-        own.auto_install_purchases, own.steam_busy, agent.library, agent.install_status, agent.library_free,
-        agent.agent_online, agent.steam_downloading, agent.game_running, agent.restart_button,
-        agent.lock_button, own.auto_off_enabled, own.safe_to_shut_down, own.plugin_busy,
-        agent.steam_running, agent.last_input, agent.network, agent.history, agent.shutdown_button,
-        agent.close_games_button,
-      ].filter(Boolean);
+      return watchedIds(this._ids);
     }
 
     /** An entity of the integration is not in hass.states, and was not missing right after the

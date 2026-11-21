@@ -335,6 +335,24 @@ test('the model reads the entity IDs given by steam_engine/entities', () => {
   assert.deepEqual(empty.history, { known: false, entries: [] });
 });
 
+test('the card watches every entity the model reads (a change of one renders it again)', () => {
+  const keys = (prefix) => new Proxy({}, {
+    get: (_, key) => (typeof key === 'string' ? `${prefix}.${key}` : undefined),
+  });
+  const ids = { entities: keys('own'), agent: keys('agent') };
+  const read = new Set();
+  const states = new Proxy({}, {
+    get: (_, id) => {
+      if (typeof id === 'string') read.add(id);
+      return undefined;
+    },
+  });
+  card.buildModel(states, ids);
+  const watched = new Set(card.watchedIds(ids));
+  assert.ok(read.has('own.pc_state'));
+  for (const id of read) assert.ok(watched.has(id), `${id} is read but not watched`);
+});
+
 test('the model reads the PC status, auto off, the forced shut down, close games and the history', () => {
   const ids = {
     entities: {
