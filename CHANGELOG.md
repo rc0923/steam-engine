@@ -4,6 +4,11 @@
 
 ### Changes (integration and card)
 
+- New sensor `sensor.steam_engine_pc_state` (off, starting, on, shutting down, restarting): a tap on
+  switch on shows at once that the PC is starting, on every device. The card shows it in the PC chip
+  and the PC section (blue, pulsing), keeps the button busy while the action is on its way, and says
+  when the PC did not come on, did not shut down or did not report back after a restart. The
+  browser-side wake hold of the card is gone.
 - The card's URL carries a hash of the card file besides the version (`?v=<version>-<hash>`):
   browsers and the companion app load a changed card by themselves after Home Assistant restarts,
   also within the same version, without clearing their cache.

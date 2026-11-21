@@ -13,6 +13,7 @@ DOMAIN = "steam_engine"
 # looks its own entities up by unique ID (own_entities.py). The agent's entities are found by unique
 # ID too (agent_entities.py).
 ENTITY_PC = UNNAMED.own_entity_id("switch", "pc")
+ENTITY_PC_STATE = UNNAMED.own_entity_id("sensor", "pc_state")
 ENTITY_AUTO_OFF_ENABLED = UNNAMED.own_entity_id("switch", "auto_off")
 ENTITY_WOKEN_BY_AUTOMATION = UNNAMED.own_entity_id("switch", "woken_by_automation")
 ENTITY_AUTO_INSTALL_PURCHASES = UNNAMED.own_entity_id("switch", "install_new_purchases")
@@ -33,6 +34,7 @@ ENTITY_LAUNCH_GAME = UNNAMED.own_entity_id("button", "launch_game")
 ENTITY_AUTO_UPDATE_PICKED = UNNAMED.own_entity_id("switch", "auto_update_picked_game")
 # Keys of the entities: unique ID "<entry ID>_<key>" (unique_id()) and translation key
 KEY_PC = "pc"
+KEY_PC_STATE = "pc_state"
 KEY_AUTO_OFF_ENABLED = "auto_off_enabled"
 KEY_WOKEN_BY_AUTOMATION = "woken_by_automation"
 KEY_AUTO_INSTALL_PURCHASES = "auto_install_purchases"

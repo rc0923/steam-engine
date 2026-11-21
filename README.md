@@ -441,6 +441,7 @@ From the integration:
 | Entity | Meaning |
 |---|---|
 | `switch.steam_engine_pc` | The PC: on while it is reachable or the agent reports. On wakes it (nothing while it is on), off shuts it down unless Steam or a plugin keeps it busy (then an error with the reason, and a push) |
+| `sensor.steam_engine_pc_state` | The PC with what is on its way: `off`, `starting` (from the press of the wake entity until the PC is on, at most 3 min), `on`, `shutting_down` (from a press of the agent's shutdown button until the PC is off, at most 3 min), `restarting` (from a press of its restart button until the agent is back, at most 5 min). For dashboards: the PC switch only turns on once the PC reports |
 | `switch.steam_engine_auto_off` | Main switch for auto off and the idle prompt |
 | `switch.steam_engine_woken_by_automation` | Set when the integration woke the PC; only then auto off applies. Reset when the PC is off for two minutes or someone uses it |
 | `switch.steam_engine_install_new_purchases` | Install new purchases at once |

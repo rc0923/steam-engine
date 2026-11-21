@@ -78,6 +78,15 @@ GOING_DOWN = timedelta(minutes=3)  # a PC shutting down at a wake call counts as
 # A PC still off this long after our press of the wake entity is still starting: no second press (a
 # device that presses the power button would switch it off again)
 BOOT_WINDOW = timedelta(minutes=3)
+# A press of the agent's restart button this recent is a restart until the agent is back after it
+RESTART_WINDOW = timedelta(minutes=5)
+# States of the PC state sensor (PcPower.phase)
+PHASE_OFF = "off"
+PHASE_STARTING = "starting"
+PHASE_ON = "on"
+PHASE_STOPPING = "shutting_down"
+PHASE_RESTARTING = "restarting"
+PC_PHASES = [PHASE_OFF, PHASE_STARTING, PHASE_ON, PHASE_STOPPING, PHASE_RESTARTING]
 REMINDER_MARGIN = timedelta(minutes=5)  # a reminder this much short of the interval counts as due
 
 
@@ -133,6 +142,10 @@ class PcPower(Part):
         self._woken_at: datetime | None = None  # last wake by async_wake
         self._manual_at: datetime | None = None  # last press of the wake entity by the PC switch
         self._pressed_at: datetime | None = None  # our last press of the wake entity, None once the PC was on
+        # Last presses of the agent's shutdown and restart buttons (by anyone), from their states: kept
+        # here because the buttons turn unavailable with the agent
+        self._shutdown_at: datetime | None = None
+        self._restart_at: datetime | None = None
         self._game_ended_at: datetime | None = None  # last game end seen live (kept over a restart)
         # The last input when the agent came online: the logon sets it just before (or, the agent
         # only restarted, the last use). A later value is input by someone at the PC. Both are the
@@ -153,7 +166,11 @@ class PcPower(Part):
             self.agent.agent_online,
             self.own.auto_off_enabled,
             self.own.woken_by_automation,
+            self.agent.shutdown_button,
+            self.agent.restart_button,
         ]
+        self._note_button_press(self._state(self.agent.shutdown_button))
+        self._note_button_press(self._state(self.agent.restart_button))
         self._started_at = dt_util.utcnow()
         self._input_base = self._timestamp(self.agent.last_input)
         self._unsubs.append(self.hass.bus.async_listen("mobile_app_notification_action", self._on_push_action))
@@ -303,10 +320,12 @@ class PcPower(Part):
             _LOGGER.info("Wake entity not pressed again: the PC is still starting from the last press")
             return False
         self._pressed_at = dt_util.utcnow()
+        self._notify_listeners()  # the PC state shows "starting" right away
         try:
             await self._press_wake()
         except Exception:
             self._pressed_at = None  # not pressed: the next call tries again
+            self._notify_listeners()
             raise
         return True
 
@@ -333,6 +352,8 @@ class PcPower(Part):
                 self._clear_prompt()
             elif old is not None and old.state == "on" and new is not None and new.state == "off":
                 self._game_ended_at = dt_util.utcnow()
+        elif entity_id in (self.agent.shutdown_button, self.agent.restart_button):
+            self._note_button_press(event.data["new_state"])
         self._evaluate()
 
     @callback
@@ -634,6 +655,41 @@ class PcPower(Part):
     def pc_on(self) -> bool:
         """On while the PC is reachable or the agent reports (presence.py)."""
         return self.presence.on
+
+    def _note_button_press(self, state: State | None) -> None:
+        """A button's state is the time of its last press: note it as the shutdown's or the restart's.
+        The newest one counts, so a button back from unavailable with its old time changes nothing."""
+        if state is None or state.state in BAD_STATES:
+            return
+        pressed = dt_util.parse_datetime(state.state)
+        if pressed is None:
+            return
+        if state.entity_id == self.agent.shutdown_button:
+            if self._shutdown_at is None or pressed > self._shutdown_at:
+                self._shutdown_at = pressed
+        elif self._restart_at is None or pressed > self._restart_at:
+            self._restart_at = pressed
+
+    @property
+    def phase(self) -> str:
+        """The PC state sensor (one of PC_PHASES): starting from our press of the wake entity until
+        the PC is on (or BOOT_WINDOW is over), shutting down from a press of the agent's shutdown
+        button until it is off (or GOING_DOWN is over), restarting from a press of its restart button
+        until the agent is back (or RESTART_WINDOW is over); otherwise on or off."""
+        now = dt_util.utcnow()
+        restart = self._restart_at
+        if restart is not None and now - restart < RESTART_WINDOW and (
+            self._shutdown_at is None or restart > self._shutdown_at
+        ):
+            online = self._state(self.agent.agent_online)
+            if online is None or online.state != "on" or online.last_changed <= restart:
+                return PHASE_RESTARTING
+        if self.presence.on:
+            down = self._shutdown_at
+            if down is not None and now - down < GOING_DOWN and down > self.presence.since:
+                return PHASE_STOPPING
+            return PHASE_ON
+        return PHASE_STARTING if self._booting() else PHASE_OFF
 
     async def async_pc_turn_on(self) -> bool:
         """Switch on by hand (dashboard, voice): trigger the wake entity, without the wake flag.

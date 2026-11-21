@@ -68,6 +68,9 @@ export const TEXTS = {
     section_not_installed: 'Owned, not installed',
     section_free_space: 'Free space',
     pc_on: 'PC on',
+    pc_starting: 'PC is starting …',
+    pc_shutting_down: 'PC is shutting down …',
+    pc_restarting: 'PC is restarting …',
     pc_off: 'PC off',
     state_on: 'on',
     state_off: 'off',
@@ -86,6 +89,9 @@ export const TEXTS = {
     warn_game: 'A game is running and will be closed.',
     warn_steam: 'Steam is downloading or running a job. The restart interrupts it; Steam resumes the download later.',
     msg_pc_wake: 'Waking the PC …',
+    msg_phase_failed_starting: 'The PC did not come on.',
+    msg_phase_failed_shutting_down: 'The PC did not shut down.',
+    msg_phase_failed_restarting: 'The PC did not report back after the restart.',
     msg_pc_shutdown: 'The PC shuts down',
     msg_pc_restart: 'The PC restarts',
     msg_pc_lock: 'The PC is locked',
@@ -333,6 +339,9 @@ export const TEXTS = {
     section_not_installed: 'Gekauft, nicht installiert',
     section_free_space: 'Freier Platz',
     pc_on: 'PC an',
+    pc_starting: 'PC startet …',
+    pc_shutting_down: 'PC fährt herunter …',
+    pc_restarting: 'PC startet neu …',
     pc_off: 'PC aus',
     state_on: 'an',
     state_off: 'aus',
@@ -351,6 +360,9 @@ export const TEXTS = {
     warn_game: 'Ein Spiel läuft und wird beendet.',
     warn_steam: 'Steam lädt gerade oder führt einen Auftrag aus. Der Neustart unterbricht das; Steam setzt den Download später fort.',
     msg_pc_wake: 'PC wird eingeschaltet …',
+    msg_phase_failed_starting: 'Der PC ist nicht angegangen.',
+    msg_phase_failed_shutting_down: 'Der PC ist nicht heruntergefahren.',
+    msg_phase_failed_restarting: 'Der PC hat sich nach dem Neustart nicht zurückgemeldet.',
     msg_pc_shutdown: 'PC wird heruntergefahren',
     msg_pc_restart: 'PC startet neu',
     msg_pc_lock: 'PC wird gesperrt',
@@ -1563,6 +1575,7 @@ export function buildModel(states, ids, timeZone = '', images = null) {
   }
   if (current && current.name) names.set(current.appid, current.name);
   const pc = st(own.pc);
+  const pcState = st(own.pc_state);
   const purchases = st(own.auto_install_purchases);
   const isOn = (id) => {
     const s = st(id);
@@ -1585,6 +1598,8 @@ export function buildModel(states, ids, timeZone = '', images = null) {
   const move = moveInfo(st(own.download_progress));
   return {
     pcOn: !!pc && pc.state === 'on',
+    // The PC state sensor: off, starting, on, shutting_down or restarting ('' while unknown)
+    pcPhase: pcPhaseOf(pcState),
     agentOnline: isOn(agent.agent_online),
     steamBusy: job.active || steamBusySensor || steamDownloading,
     gameRunning: !!current || isOn(agent.game_running),
@@ -1689,15 +1704,49 @@ export function pcDialogAction(requestAction) {
   return PC_CONFIRM.includes(action) ? action : '';
 }
 
-/** How long the wake button stays busy after a wake was sent: the PC switch only turns on once the
- * PC is reachable or its agent reports, often a minute into the boot, and a second press of a
- * power-button device during the boot could switch the PC off again. */
-export const WAKE_HOLD_MS = 3 * 60 * 1000;
+const PC_PHASES = ['off', 'starting', 'on', 'shutting_down', 'restarting'];
 
-/** True while a wake sent at (until - WAKE_HOLD_MS) is still pending: the PC is not on yet and
- * the hold has not run out. */
-export function wakeHeld(m, until, now) {
-  return !!m && !m.pcOn && now < until;
+/** The state of the PC state sensor, '' while it is missing or unknown. */
+export function pcPhaseOf(state) {
+  return state && PC_PHASES.includes(state.state) ? state.state : '';
+}
+
+// The PC buttons that stay busy while the PC state says their action is on its way: the PC switch
+// only turns on once the PC is reachable or its agent reports, often a minute into the boot, and a
+// second press of a power-button device during the boot could switch the PC off again
+const PHASE_ACTIONS = {
+  starting: ['wake'],
+  shutting_down: ['shutdown', 'force_shutdown'],
+  restarting: ['restart'],
+};
+
+/** True while the PC state says the action is on its way (the button shows busy, a tap does nothing). */
+export function pcActionPending(m, action) {
+  return !!m && (PHASE_ACTIONS[m.pcPhase] || []).includes(action);
+}
+
+/** How the PC looks in the status chip and the PC section: { tone, icon, text (key), pulse }. On its
+ * way (starting, shutting down, restarting) it is blue with a pulsing icon; without the PC state
+ * sensor the PC switch tells on or off. */
+export function pcLook(m) {
+  const looks = {
+    starting: { tone: 'blue', icon: 'mdi:power', text: 'pc_starting', pulse: true },
+    shutting_down: { tone: 'blue', icon: 'mdi:power-off', text: 'pc_shutting_down', pulse: true },
+    restarting: { tone: 'blue', icon: 'mdi:restart', text: 'pc_restarting', pulse: true },
+  };
+  return looks[m.pcPhase] || (m.pcOn
+    ? { tone: 'green', icon: 'mdi:power', text: 'pc_on', pulse: false }
+    : { tone: 'neutral', icon: 'mdi:power-off', text: 'pc_off', pulse: false });
+}
+
+/** The message when the PC state left an action without its result ('' otherwise): starting that
+ * went back to off, shutting down back to on, restarting that ended without the agent back. */
+export function phaseFailure(before, now) {
+  if (!before || !now || before === now) return '';
+  const failed = (before === 'starting' && now === 'off')
+    || (before === 'shutting_down' && now === 'on')
+    || (before === 'restarting' && now !== 'on');
+  return failed ? `msg_phase_failed_${before}` : '';
 }
 
 /** Text keys of the warnings in the confirmation of a PC action: a running game is closed by a
@@ -1825,9 +1874,8 @@ export const PC_ICONS = {
  * fine), blue (a job, something to do), amber (attention), red (danger), neutral. */
 export function statusChips(lang, m, locale) {
   const chips = [];
-  chips.push(m.pcOn
-    ? { key: 'pc', tone: 'green', icon: 'mdi:power', text: t(lang, 'pc_on') }
-    : { key: 'pc', tone: 'neutral', icon: 'mdi:power-off', text: t(lang, 'pc_off') });
+  const look = pcLook(m);
+  chips.push({ key: 'pc', tone: look.tone, icon: look.icon, text: t(lang, look.text), pulse: look.pulse });
   if (m.job && m.job.appid) {
     chips.push({ key: 'download', tone: 'blue', icon: 'mdi:download', text: t(lang, 'chip_downloading', { percent: m.job.percent }) });
   } else if (m.steamDownloading && !m.move) {
@@ -2362,7 +2410,7 @@ function errorText(err) {
 //   message(view, msg) one message { id, type, text } with a dismiss button (data-action="dismiss")
 //   cardSize(config)   the size for getCardSize
 // view: { lang, locale, config, m (buildModel), tab (the selected tab), details (the PC status
-// details are open), busy(key), wakeBusy, failed(url) (an image that did not load) }.
+// details are open), busy(key), failed(url) (an image that did not load) }.
 // An element with data-morph is updated in place instead of being replaced when its HTML changes:
 // its attributes are set and its children matched by data-k (or by position) and updated the same
 // way, so an unchanged image is not loaded again and a progress bar keeps its transition. Only
@@ -2673,8 +2721,11 @@ ul, ol { list-style: none; margin: 0; padding: 0; }
 
 .spin { animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
+/* the PC on its way (starting, shutting down, restarting) */
+.pulse > ha-icon, .pulse > .se-icon { animation: pulse 1.6s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: 0.35; } }
 @media (prefers-reduced-motion: reduce) {
-  .spin { animation: none; }
+  .spin, .pulse > ha-icon, .pulse > .se-icon { animation: none; }
   .bar > i, .sw .track, .sw .track::after, .cb, .pill, .ib, .tab, .game, .disc { transition: none; }
 }
 
@@ -2723,6 +2774,12 @@ dialog.fallback[open] { position: fixed; inset: 0; margin: auto; height: fit-con
 
 function bubble(tone, mdi, spin) {
   return `<span class="bub ${tone}" aria-hidden="true">${icon(mdi, spin)}</span>`;
+}
+
+/** The bubble of the PC section: the monitor, tinted and pulsing like the PC chip (pcLook). */
+function pcBubble(m) {
+  const look = pcLook(m);
+  return bubble(`${look.tone}${look.pulse ? ' pulse' : ''}`, 'mdi:monitor');
 }
 
 function pill(view, action, label, mdi, busy, variant, attrs = '') {
@@ -2859,7 +2916,7 @@ function pcButtons(view, shown) {
   const lang = view.lang;
   return ['wake', 'shutdown', 'restart', 'lock', 'close_games'].filter((a) => shown[a]).map((a) => {
     const key = `pc:${a}`;
-    const busy = view.busy(key) || (a === 'wake' && view.wakeBusy);
+    const busy = view.busy(key) || pcActionPending(view.m, a);
     const label = t(lang, `pc_${a}`);
     const variant = a === 'wake' ? ' primary' : (a === 'lock' ? '' : ' danger');
     return `<button type="button" class="cb${variant}" data-action="pc" data-pc="${a}" data-key="${key}"
@@ -2907,7 +2964,7 @@ function autoOffRow(view) {
 // The forced shut down: apart from the other buttons and less prominent, it does not wait
 function forceLine(view, shown) {
   if (!shown.force_shutdown) return '';
-  const busy = view.busy('pc:force_shutdown');
+  const busy = view.busy('pc:force_shutdown') || pcActionPending(view.m, 'force_shutdown');
   return `<div class="force" data-k="force"><button type="button" class="pill ghost-danger" data-action="pc"
     data-pc="force_shutdown" data-key="pc:force_shutdown"${busyAttr(busy)}>
     ${icon(busy ? 'mdi:loading' : PC_ICONS.force_shutdown, busy)}<span>${escapeHtml(t(view.lang, 'pc_force_shutdown'))}</span></button>
@@ -2971,7 +3028,7 @@ const TILES = {
     const { lang, locale, m } = view;
     const parts = [];
     const chips = statusChips(lang, m, locale).map((c) =>
-      `<span class="chip ${c.tone}">${icon(c.icon)}${escapeHtml(c.text)}</span>`);
+      `<span class="chip ${c.tone}${c.pulse ? ' pulse' : ''}">${icon(c.icon)}${escapeHtml(c.text)}</span>`);
     parts.push(`<div class="chips">${chips.join('')}</div>`);
     const job = m.job;
     if (job.show) parts.push(TILES.job(view));
@@ -3036,8 +3093,8 @@ const TILES = {
     const facts = pcFactItems(lang, m, locale);
     const open = !!view.details;
     const inner = [];
-    inner.push(`<div class="trow" data-k="hd">${bubble(m.pcOn ? 'green' : 'neutral', 'mdi:monitor')}
-      <div class="info"><div class="p">${escapeHtml(t(lang, m.pcOn ? 'pc_on' : 'pc_off'))}</div>
+    inner.push(`<div class="trow" data-k="hd">${pcBubble(m)}
+      <div class="info"><div class="p">${escapeHtml(t(lang, pcLook(m).text))}</div>
       <div class="s">${escapeHtml(t(lang, m.agentOnline ? 'agent_online' : 'agent_offline'))}</div>
       ${holdLine(view)}</div>${detailsToggle(view, facts)}</div>`);
     // While closed only an empty target is emitted (keeps aria-controls valid): the facts change
@@ -3545,7 +3602,7 @@ const LIBRARY = {
     // The PC bar says on or off; the job's percent is in the hero or the job row, the move's in its row
     const chips = statusChips(lang, m, locale)
       .filter((c) => !(c.key === 'pc' && pcShown) && !(c.key === 'download' && m.job.appid) && c.key !== 'move')
-      .map((c) => `<span class="chip ${c.tone}">${icon(c.icon)}${escapeHtml(c.text)}</span>`);
+      .map((c) => `<span class="chip ${c.tone}${c.pulse ? ' pulse' : ''}">${icon(c.icon)}${escapeHtml(c.text)}</span>`);
     const parts = [];
     if (chips.length) parts.push(`<div class="chips">${chips.join('')}</div>`);
     const queue = heroJob ? queueLine(view) : '';
@@ -3563,8 +3620,8 @@ const LIBRARY = {
     const facts = pcFactItems(lang, m, locale);
     const open = !!view.details;
     const inner = [];
-    inner.push(`<div class="trow" data-k="hd">${bubble(m.pcOn ? 'green' : 'neutral', 'mdi:monitor')}
-      <div class="info"><div class="p">${escapeHtml(t(lang, m.pcOn ? 'pc_on' : 'pc_off'))}
+    inner.push(`<div class="trow" data-k="hd">${pcBubble(m)}
+      <div class="info"><div class="p">${escapeHtml(t(lang, pcLook(m).text))}
       <span class="s">· ${escapeHtml(t(lang, m.agentOnline ? 'agent_online' : 'agent_offline'))}</span></div>
       ${holdLine(view)}</div>${detailsToggle(view, facts)}</div>`);
     // Closed: an empty target only; open: updated in place (see the tiles style)
@@ -3774,8 +3831,7 @@ function defineElements() {
       this._locale = ''; // formatLocaleOf, see _statesChanged
       this._localeKey = '';
       this._busy = new Set();
-      this._wakeUntil = 0; // see wakeHeld
-      this._wakeTimer = null;
+      this._pcPhase = ''; // the last PC state seen, for phaseFailure
       this._dayTimer = null; // renders again after midnight while the hint names a day
       this._messages = [];
       this._messageId = 0;
@@ -4113,7 +4169,6 @@ function defineElements() {
         details: this._details,
         openDrive: this._openDrive,
         busy: (key) => this._busy.has(key),
-        wakeBusy: !!m && wakeHeld(m, this._wakeUntil, Date.now()),
         failed: (url) => this._failedImages.has(url),
         gameSize: (appid) => this._gameSizes.get(String(appid)),
       };
@@ -4205,7 +4260,7 @@ function defineElements() {
         parts = [['hint', `<p class="hint">${escapeHtml(text)}</p>`]];
       } else {
         this._model = buildModel(this._hass.states, this._ids, this._hass.config && this._hass.config.time_zone, this._images);
-        if (this._model.pcOn) this._wakeUntil = 0; // a pending wake is done once the PC is on
+        this._notePcPhase(this._model.pcPhase);
         this._scheduleDayChange(this._model);
         this._refreshPcDialog();
         parts = this._renderer.parts(this._view()).filter((p) => p[1]);
@@ -4719,13 +4774,13 @@ function defineElements() {
      * button services answer nothing, so the call is made without return_response; a refused shut
      * down (the PC switch's, not the forced one) comes back as an error that
      * names the reason. The button must still be shown by the current states (a confirm dialog may
-     * have stayed open while the agent went offline), and a wake is held until the PC is on. */
+     * have stayed open while the agent went offline), and an action the PC state shows on its way is not sent again. */
     async _runPc(action) {
       const key = `pc:${action}`;
       if (this._busy.has(key) || !this._hass || !this._ids) return;
       const m = buildModel(this._hass.states, this._ids);
       if (!pcActions(m)[action]) return;
-      if (action === 'wake' && wakeHeld(m, this._wakeUntil, Date.now())) return;
+      if (pcActionPending(m, action)) return;
       const call = pcServiceCall(action, m);
       if (!call) return;
       const lang = this._lang;
@@ -4734,7 +4789,6 @@ function defineElements() {
       this._renderBody();
       try {
         await this._hass.callWS({ type: 'call_service', ...call });
-        if (action === 'wake') this._holdWake();
         this._addMessage(action === 'wake' ? 'info' : 'success', t(lang, `msg_pc_${action}`));
       } catch (err) {
         this._addMessage('error', t(lang, 'msg_error', { name: t(lang, `pc_${action}`), error: errorText(err) }));
@@ -4745,17 +4799,12 @@ function defineElements() {
       }
     }
 
-    /** Keeps the wake button busy after a wake was sent (wakeHeld); the PC switch turning on hides
-     * it, the timer frees it again if the PC never comes on. */
-    _holdWake() {
-      this._wakeUntil = Date.now() + WAKE_HOLD_MS;
-      if (this._wakeTimer) clearTimeout(this._wakeTimer);
-      this._wakeTimer = setTimeout(() => {
-        this._wakeTimer = null;
-        if (!this._built || !this._hass || !this._ids) return;
-        this._lastBody = '';
-        this._renderBody();
-      }, WAKE_HOLD_MS + 100);
+    /** A message when the PC state left an action without its result (phaseFailure); only for a
+     * change this card saw (not when it opens or the sensor was unknown). */
+    _notePcPhase(phase) {
+      const failed = phaseFailure(this._pcPhase, phase);
+      this._pcPhase = phase;
+      if (failed) this._addMessage('error', t(this._lang, failed));
     }
 
     /** Switches one of the integration's own switches (new purchases, auto off); the switch shows

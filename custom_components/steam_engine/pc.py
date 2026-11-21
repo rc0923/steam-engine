@@ -32,12 +32,12 @@ AGENT_ENTITIES: dict[str, tuple[str, str]] = {
     "last_input": ("sensor", "last_input"),
     "network": ("sensor", "network"),
     "shutdown_button": ("button", "shutdown"),
+    "restart_button": ("button", "restart"),
 }
 
 # Agent entities only the dashboard card reads (websocket.py), same form as AGENT_ENTITIES
 CARD_AGENT_ENTITIES: dict[str, tuple[str, str]] = {
     "library_free": ("sensor", "library_free"),
-    "restart_button": ("button", "restart"),
     "lock_button": ("button", "lock"),
     "close_games_button": ("button", "close_games"),
 }

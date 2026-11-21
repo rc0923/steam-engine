@@ -55,6 +55,7 @@ class AgentEntities:
     last_input: str
     network: str
     shutdown_button: str
+    restart_button: str
 
 
 def _lookup(registry: er.EntityRegistry, names: PcNames) -> tuple[dict[str, str], list[str]]:

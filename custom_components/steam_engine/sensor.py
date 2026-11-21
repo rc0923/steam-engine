@@ -1,4 +1,4 @@
-"""Sensors of the Steam update check, the owned games, the download progress and the running game."""
+"""Sensors of the PC state, the Steam update check, the owned games, the download progress and the running game."""
 
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ from .agent_entities import AgentEntities, library_games
 from .const import (
     ENTITY_CURRENT_GAME,
     ENTITY_DOWNLOAD_PROGRESS,
+    ENTITY_PC_STATE,
     LAST_ANSWER_SENSOR_ENTITY_ID,
     NOT_INSTALLED_SENSOR_ENTITY_ID,
     QUERY_SENSOR_ENTITY_ID,
@@ -25,12 +26,14 @@ from .const import (
     KEY_DOWNLOAD_PROGRESS,
     KEY_LAST_ANSWER,
     KEY_NOT_INSTALLED,
+    KEY_PC_STATE,
     KEY_QUERY,
     KEY_UPDATES,
     UPDATES_SENSOR_ENTITY_ID,
 )
 from .entity import SteamEngineEntity
 from .parts import Part
+from .pc_power import PC_PHASES, PcPower
 from .steam_images import SteamImages
 from .steam_jobs import SteamJobs
 from .steam_owned import SteamOwned
@@ -45,6 +48,7 @@ async def async_setup_entry(
     updates: SteamUpdates = entry.runtime_data.updates
     async_add_entities(
         [
+            PcStateSensor(entry, entry.runtime_data.power),
             SteamUpdatesSensor(entry, updates, entry.runtime_data.jobs),
             SteamLastAnswerSensor(entry, updates),
             SteamQuerySensor(entry, updates),
@@ -71,6 +75,32 @@ class _SourceSensor[T: Part](SteamEngineEntity, SensorEntity):
     @callback
     def _on_update(self) -> None:
         self._write_if_changed((self.native_value, self.extra_state_attributes))
+
+
+class PcStateSensor(_SourceSensor[PcPower]):
+    """off, starting, on, shutting_down or restarting (PcPower.phase); shown translated. The PC switch
+    turns on only once the PC reports, this shows at once that a wake or a shutdown is on its way."""
+
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = PC_PHASES
+    _ICONS = {
+        "off": "mdi:desktop-tower-monitor",
+        "starting": "mdi:power",
+        "on": "mdi:desktop-tower-monitor",
+        "shutting_down": "mdi:power-off",
+        "restarting": "mdi:restart",
+    }
+
+    def __init__(self, entry: ConfigEntry, power: PcPower) -> None:
+        super().__init__(entry, power, KEY_PC_STATE, ENTITY_PC_STATE)
+
+    @property
+    def native_value(self) -> str:
+        return self._source.phase
+
+    @property
+    def icon(self) -> str:
+        return self._ICONS[self._source.phase]
 
 
 class SteamUpdatesSensor(_SourceSensor[SteamUpdates], RestoreEntity):

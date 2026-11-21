@@ -244,12 +244,13 @@ test('the model reads the entity IDs given by steam_engine/entities', () => {
   const ids = {
     entities: {
       pc: 'switch.my_pc', updates: 'sensor.u', not_installed: 'sensor.n', download_progress: 'sensor.p',
-      current_game: 'sensor.c', auto_install_purchases: 'switch.buy',
+      current_game: 'sensor.c', auto_install_purchases: 'switch.buy', pc_state: 'sensor.pcs',
     },
     agent: { library: 'sensor.lib', install_status: 'sensor.job', library_free: 'sensor.free' },
   };
   const states = {
     'switch.my_pc': state('on'),
+    'sensor.pcs': state('shutting_down'),
     'sensor.u': state('1', { games: [{ appid: '1', name: 'One' }], auto_update: [], check_running: true }),
     'sensor.n': state('0', { games: [], owned: [] }),
     'sensor.p': state('0', { job: [], queue: ['5'] }),
@@ -266,6 +267,7 @@ test('the model reads the entity IDs given by steam_engine/entities', () => {
   };
   const model = card.buildModel(states, ids);
   assert.equal(model.pcOn, true);
+  assert.equal(model.pcPhase, 'shutting_down');
   assert.equal(model.playing, '1');
   assert.equal(model.checkRunning, true);
   assert.deepEqual([...model.open], ['5']);
@@ -319,6 +321,7 @@ test('the model reads the entity IDs given by steam_engine/entities', () => {
 
   const empty = card.buildModel({}, ids);
   assert.equal(empty.pcOn, false);
+  assert.equal(empty.pcPhase, '');
   assert.equal(empty.library, null);
   assert.equal(empty.free, null);
   assert.equal(empty.purchasesKnown, false);
@@ -429,14 +432,29 @@ test('which buttons a row shows', () => {
   assert.equal(card.rowActions({ ...base, list: 'not_installed', game }).install, true);
 });
 
-test('a sent wake holds the wake button until the PC is on', () => {
-  const now = 1000000;
-  const until = now + card.WAKE_HOLD_MS;
-  assert.equal(card.wakeHeld({ pcOn: false }, until, now), true);
-  assert.equal(card.wakeHeld({ pcOn: false }, until, until), false);
-  assert.equal(card.wakeHeld({ pcOn: true }, until, now), false);
-  assert.equal(card.wakeHeld({ pcOn: false }, 0, now), false);
-  assert.equal(card.wakeHeld(null, until, now), false);
+test('the PC state: buttons on their way, look and failures', () => {
+  assert.equal(card.pcPhaseOf({ state: 'starting' }), 'starting');
+  assert.equal(card.pcPhaseOf({ state: 'unavailable' }), '');
+  assert.equal(card.pcPhaseOf(undefined), '');
+  assert.equal(card.pcActionPending({ pcPhase: 'starting' }, 'wake'), true);
+  assert.equal(card.pcActionPending({ pcPhase: 'starting' }, 'shutdown'), false);
+  assert.equal(card.pcActionPending({ pcPhase: 'shutting_down' }, 'force_shutdown'), true);
+  assert.equal(card.pcActionPending({ pcPhase: 'restarting' }, 'restart'), true);
+  assert.equal(card.pcActionPending({ pcPhase: 'off' }, 'wake'), false);
+  assert.equal(card.pcActionPending(null, 'wake'), false);
+  assert.deepEqual(card.pcLook({ pcPhase: 'starting', pcOn: false }),
+    { tone: 'blue', icon: 'mdi:power', text: 'pc_starting', pulse: true });
+  assert.equal(card.pcLook({ pcPhase: 'shutting_down', pcOn: true }).text, 'pc_shutting_down');
+  assert.equal(card.pcLook({ pcPhase: 'on', pcOn: true }).tone, 'green');
+  assert.equal(card.pcLook({ pcPhase: '', pcOn: false }).text, 'pc_off');
+  assert.equal(card.phaseFailure('starting', 'off'), 'msg_phase_failed_starting');
+  assert.equal(card.phaseFailure('starting', 'on'), '');
+  assert.equal(card.phaseFailure('shutting_down', 'on'), 'msg_phase_failed_shutting_down');
+  assert.equal(card.phaseFailure('shutting_down', 'off'), '');
+  assert.equal(card.phaseFailure('restarting', 'off'), 'msg_phase_failed_restarting');
+  assert.equal(card.phaseFailure('restarting', 'on'), '');
+  assert.equal(card.phaseFailure('', 'off'), '');
+  assert.equal(card.phaseFailure('starting', ''), '');
 });
 
 test('which buttons the PC section shows', () => {
@@ -763,6 +781,8 @@ test('the status chips: PC, download, updates and free space', () => {
   assert.deepEqual(offKnown.map((c) => c.key), ['pc', 'updates', 'free']);
   const steam = card.statusChips('en', chipModel({ steamDownloading: true }), 'en');
   assert.equal(steam[1].text, 'Steam downloading');
+  const starting = card.statusChips('de', chipModel({ pcOn: false, pcPhase: 'starting' }), 'de');
+  assert.deepEqual([starting[0].tone, starting[0].text, starting[0].pulse], ['blue', 'PC startet …', true]);
 });
 
 const rowModel = {

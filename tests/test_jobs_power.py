@@ -61,6 +61,7 @@ from custom_components.steam_engine.const import (
     DOMAIN,
     ENTITY_AUTO_OFF_ENABLED,
     ENTITY_PC,
+    ENTITY_PC_STATE,
     ENTITY_STEAM_BUSY,
     ENTITY_WOKEN_BY_AUTOMATION,
     PUSH_KINDS,
@@ -95,6 +96,7 @@ GAME_RUNNING = "binary_sensor.steam_pc_game_running"
 NETWORK = "sensor.steam_pc_network"
 LAST_INPUT = "sensor.steam_pc_last_input"
 SHUTDOWN = "button.steam_pc_shutdown"
+RESTART = "button.steam_pc_restart"
 WAKE = "input_button.wake_pc"
 PHONE = "mobile_app_phone"
 NOTIFY = {SECTION_NOTIFY: {CONF_NOTIFY_SERVICE: PHONE}}
@@ -500,6 +502,77 @@ async def test_no_second_press_while_the_pc_starts(
         await hass.services.async_call(DOMAIN, "pc_wake", {}, blocking=True, return_response=True)
     assert len(presses) == 2
     assert hass.states.get(ENTITY_WOKEN_BY_AUTOMATION).state == "on"
+
+
+def _pc_off(hass: HomeAssistant) -> None:
+    """Shut down: the agent's last will, and its network sensor expires."""
+    hass.states.async_set(AGENT_ONLINE, "off")
+    hass.states.async_set(NETWORK, "unavailable")
+
+
+async def test_pc_state_while_starting(
+    hass: HomeAssistant, setup_entry: Setup, freezer: FrozenDateTimeFactory
+) -> None:
+    """The PC state shows starting from the press of the wake entity until the PC is on, and goes
+    back to off when the PC does not come within the boot window."""
+    async_mock_service(hass, "input_button", "press")
+    _pc_off(hass)
+    await setup_entry({SECTION_PC: {CONF_WAKE_ENTITY: WAKE}})
+    assert hass.states.get(ENTITY_PC_STATE).state == "off"
+
+    await hass.services.async_call("switch", "turn_on", {ATTR_ENTITY_ID: ENTITY_PC}, blocking=True)
+    assert hass.states.get(ENTITY_PC_STATE).state == "starting"
+    assert hass.states.get(ENTITY_PC).state == "off"
+    _pc_on(hass)
+    await _settle(hass)
+    assert hass.states.get(ENTITY_PC_STATE).state == "on"
+
+    _pc_off(hass)
+    await _settle(hass)
+    await hass.services.async_call("switch", "turn_on", {ATTR_ENTITY_ID: ENTITY_PC}, blocking=True)
+    assert hass.states.get(ENTITY_PC_STATE).state == "starting"
+    freezer.tick(timedelta(minutes=3))
+    await _settle(hass, 30)
+    assert hass.states.get(ENTITY_PC_STATE).state == "off"
+
+
+async def test_pc_state_shutting_down_and_restarting(
+    hass: HomeAssistant, setup_entry: Setup, freezer: FrozenDateTimeFactory
+) -> None:
+    """A press of the agent's shutdown button (by anyone) shows shutting down until the PC is off,
+    one of its restart button restarting until the agent is back, also while the PC counts as off
+    in between; the buttons turning unavailable with the agent change nothing."""
+    _pc_on(hass)
+    await setup_entry()
+    assert hass.states.get(ENTITY_PC_STATE).state == "on"
+
+    freezer.tick(timedelta(seconds=5))
+    hass.states.async_set(SHUTDOWN, dt_util.utcnow().isoformat())
+    await _settle(hass)
+    assert hass.states.get(ENTITY_PC_STATE).state == "shutting_down"
+    hass.states.async_set(AGENT_ONLINE, "off")
+    hass.states.async_set(SHUTDOWN, "unavailable")
+    await _settle(hass)
+    assert hass.states.get(ENTITY_PC_STATE).state == "shutting_down"  # the network sensor has not expired yet
+    hass.states.async_set(NETWORK, "unavailable")
+    await _settle(hass)
+    assert hass.states.get(ENTITY_PC_STATE).state == "off"
+
+    _pc_on(hass)
+    await _settle(hass)
+    assert hass.states.get(ENTITY_PC_STATE).state == "on"
+    freezer.tick(timedelta(seconds=5))
+    hass.states.async_set(RESTART, dt_util.utcnow().isoformat())
+    await _settle(hass)
+    assert hass.states.get(ENTITY_PC_STATE).state == "restarting"
+    _pc_off(hass)
+    hass.states.async_set(RESTART, "unavailable")
+    await _settle(hass)
+    assert hass.states.get(ENTITY_PC_STATE).state == "restarting"
+    freezer.tick(timedelta(seconds=40))
+    _pc_on(hass)
+    await _settle(hass)
+    assert hass.states.get(ENTITY_PC_STATE).state == "on"
 
 
 async def test_game_end_counts_like_input(hass: HomeAssistant, setup_entry: Setup) -> None:

@@ -574,6 +574,16 @@
       }
     },
     "sensor": {
+      "pc_state": {
+        "name": "PC-Zustand",
+        "state": {
+          "off": "Aus",
+          "starting": "Startet",
+          "on": "An",
+          "shutting_down": "Fährt herunter",
+          "restarting": "Startet neu"
+        }
+      },
       "updates": {
         "name": "Updates",
         "unit_of_measurement": "Spiele"
