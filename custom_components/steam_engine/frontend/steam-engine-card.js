@@ -2940,12 +2940,14 @@ dialog.fallback[open] { position: fixed; inset: 0; margin: auto; height: fit-con
 }
 .dopt:has(input:checked) { background: color-mix(in srgb, var(--se-primary) 14%, var(--se-surface)); }
 .dopt input { margin: 0; width: 18px; height: 18px; accent-color: var(--se-primary); flex: none; }
-.dopt .dl { flex: 1; min-width: 0; font-weight: 500; overflow-wrap: anywhere; }
+.dopt .dl { flex: 1; min-width: 0; font-weight: 500; }
+/* A drive of a Linux PC is named by a path, which may be long and has no spaces to break at */
+.dopt .dpath { overflow-wrap: anywhere; }
 /* The free space may wrap (a drive the game does not fit on has a long text): on a narrow phone it
    takes up to 60 % of the row, so neither part runs out of the row or squeezes the name to nothing */
 .dopt .df { flex: 0 1 auto; min-width: 0; max-width: 60%; text-align: end; color: var(--se-text2); font-size: 0.8125rem; }
 .dopt .dn { margin-left: 8px; font-weight: 400; color: var(--se-text2); font-size: 0.8125rem; }
-.dopt .dm, .drive .dm { font-weight: 400; color: var(--se-text2); }
+.dopt .dm { font-weight: 400; color: var(--se-text2); }
 .dopt .df.nofit { color: color-mix(in srgb, var(--se-warning) 72%, var(--se-text)); }
 .dchoice .dhint { margin: 0 0 4px; font-size: 0.8125rem; color: var(--se-text2); }
 `;
@@ -3485,7 +3487,7 @@ const TILES = {
       ? `<fieldset class="dchoice"><legend>${escapeHtml(c.driveLabel)}</legend>
           <p class="dhint" data-hint${c.driveHint ? '' : ' hidden'}>${escapeHtml(c.driveHint || '')}</p>${c.drives.map((d) => `<label class="dopt">
           <input type="radio" name="drive" value="${escapeHtml(d.letter)}"${d.checked ? ' checked' : ''}>
-          <span class="dl">${escapeHtml(d.label)}${d.media ? `<span class="dm">${escapeHtml(driveMediaText(d))}</span>` : ''}${d.usb ? usbBadge(view.lang) : ''}${d.default ? defaultStar(view.lang) : ''}${d.note ? `<span class="dn">${escapeHtml(d.note)}</span>` : ''}</span>
+          <span class="dl${d.mount ? ' dpath' : ''}">${escapeHtml(d.label)}${d.media ? `<span class="dm">${escapeHtml(driveMediaText(d))}</span>` : ''}${d.usb ? usbBadge(view.lang) : ''}${d.default ? defaultStar(view.lang) : ''}${d.note ? `<span class="dn">${escapeHtml(d.note)}</span>` : ''}</span>
           <span class="${driveFreeClass(d)}">${escapeHtml(driveFreeText(d))}</span></label>`).join('')}</fieldset>`
       : '';
     return `${image}<div class="dbody">

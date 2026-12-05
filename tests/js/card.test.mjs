@@ -2166,7 +2166,7 @@ test('a drive of a Linux PC is named by where it is mounted, a drive of a Window
   assert.match(tab(odd), /\/mnt\/&lt;b&gt;/);
   assert.match(tab(windows), /F:/);
   const shown = card.RENDERERS.tiles.dialog({ lang: 'en' }, dialog);
-  assert.match(shown, /<span class="dl">\/run\/media\/me\/Lexar/);
+  assert.match(shown, /<span class="dl dpath">\/run\/media\/me\/Lexar/);
   assert.doesNotMatch(shown, />[CD]:/);
   assert.match(card.RENDERERS.tiles.dialog({ lang: 'en' }, winDialog), /<span class="dl">F:/);
 });
