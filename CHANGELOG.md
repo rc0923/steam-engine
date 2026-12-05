@@ -4,11 +4,18 @@
 
 ### Changes (card)
 
-- A drive whose entry in `drives` has a `mount` (the Linux agent sends it: there the letters are
-  made up, the mount point says which disk it is) shows it after the letter: in the tab *Space* and
-  the install and move dialogs as `D: · /run/media/me/Lexar`, and in every text that names a drive
-  (a game's size and drive, the route and the end of a move, the space warning) as
-  `D: (/run/media/me/Lexar)`. Drives of a Windows PC have no such field and look as before.
+- A Linux PC has no drive letters: its agent gives each drive one as the ID the commands use and
+  sends where the drive is mounted in `drives[].mount`. Such a drive is now named by that path
+  (`/run/media/me/Lexar`) wherever a drive is shown: the tab *Space*, the install and move dialogs,
+  a game's size and drive, the route and the end of a move, the space warning. The letter is never
+  shown. Drives of a Windows PC have no such field and look as before.
+
+### Changes (integration)
+
+- The same for a Linux PC in the pushes (no space, overflow drive, move), the choice of the overflow
+  drive in the settings and the attributes of the move (`from_name`, `drive_name`). The actions
+  `install` and `move` take the mount point as `drive` (`/mnt/games`) and look up the drive's ID; a
+  letter works as before. Nothing changes for a Windows PC.
 
 ## 1.1.0 – 2026-12-04
 

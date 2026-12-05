@@ -5,6 +5,11 @@ The drives come from the attribute "drives" of the agent's free space sensor (li
 PROTOCOL.md): one entry per drive letter with free_gb, library, default, bus and media. The sensor is
 looked up in the entity registry like the card does it (websocket.py); it is not one of
 AGENT_ENTITIES, so a PC side without it raises no "agent missing" hint.
+
+A Linux PC has no drive letters: its agent gives each drive one as an ID for the commands and says
+in "mount" where the drive is mounted. Such a drive is named by that path wherever a person reads
+or gives a drive (drive_name, drive_id); the letter is never shown. A Windows PC sends no "mount",
+so its drives are named by their letter as before.
 """
 
 from __future__ import annotations
@@ -37,27 +42,96 @@ def drive_letter(value: Any) -> str:
     return text[0].upper() + ":"
 
 
+def mount_of(entry: dict[str, Any] | None) -> str:
+    """Where a drive of a Linux PC is mounted ("/mnt/games"), "" for a drive of a Windows PC."""
+    mount = entry.get("mount") if entry else None
+    return mount if isinstance(mount, str) and mount.startswith("/") else ""
+
+
+class Drives(list[dict[str, Any]]):
+    """The drives a PC reports, and in mounts where each drive of a Linux PC was last mounted
+    ({"D:": "/mnt/games"}): the name of a drive that is not there right now (a USB disk unplugged)."""
+
+    mounts: dict[str, str]
+
+    def __init__(self, drives: Iterable[dict[str, Any]] = (), mounts: dict[str, str] | None = None) -> None:
+        super().__init__(drives)
+        self.mounts = mounts if mounts is not None else {}
+
+
+# hass.data: {entity ID of a PC's free space sensor: {"D:": "/mnt/games"}}, kept until a restart
+MOUNTS_KEY = "steam_engine_drive_mounts"
+
+
 def drives_of(hass: HomeAssistant, names: PcNames = UNNAMED) -> list[dict[str, Any]]:
     """The drives the PC reported (attribute drives of its library_free sensor), each with "drive" in
     upper case; [] while the sensor or the attribute is not there."""
     unique_id, default_entity_id = names.agent_entity("library_free")
     domain = default_entity_id.split(".", 1)[0]
     entity_id = er.async_get(hass).async_get_entity_id(domain, PLATFORM, unique_id) or default_entity_id
+    mounts: dict[str, str] = hass.data.setdefault(MOUNTS_KEY, {}).setdefault(entity_id, {})
     state = hass.states.get(entity_id)
     drives = state.attributes.get("drives") if state is not None else None
     if not isinstance(drives, list):
-        return []
-    found = []
+        return Drives(mounts=mounts)
+    found = Drives(mounts=mounts)
     for item in drives:
         if isinstance(item, dict) and drive_letter(item.get("drive")):
             found.append({**item, "drive": drive_letter(item.get("drive"))})
+            if mount_of(item):
+                mounts[drive_letter(item.get("drive"))] = mount_of(item)
+    if found and not any(mount_of(d) for d in found):
+        mounts.clear()  # the PC runs Windows now (two systems on one PC): letters are names again
     return found
 
 
 def find_drive(drives: Iterable[dict[str, Any]], drive: Any) -> dict[str, Any] | None:
-    """The entry of a drive letter ("f", "F:"), None when the PC does not report it."""
+    """The entry of a drive letter ("f", "F:") or, for a Linux PC, of the place a drive is mounted
+    at ("/mnt/games"); None when the PC does not report it."""
+    text = str(drive or "").strip()
+    if text.startswith("/"):
+        path = text.rstrip("/") or "/"
+        return next((d for d in drives if mount_of(d) and (mount_of(d).rstrip("/") or "/") == path), None)
     letter = drive_letter(drive)
     return next((d for d in drives if letter and d.get("drive") == letter), None)
+
+
+def drive_id(drive: Any, drives: Iterable[dict[str, Any]] = ()) -> str:
+    """A drive as a command names it, one lower-case letter ("e"), from what a person gave: a letter
+    ("E", "e:") or, for a Linux PC, the place the drive is mounted at ("/mnt/games"). "" when it is
+    neither, or no drive is or was mounted there."""
+    text = str(drive or "").strip()
+    if text.startswith("/"):
+        entry = find_drive(drives, text)
+        if entry:
+            return str(entry["drive"])[0].lower()
+        # Not there right now (a USB disk unplugged): the drive last seen at this place
+        path = text.rstrip("/") or "/"
+        known: dict[str, str] = getattr(drives, "mounts", {})
+        return next((letter[0].lower() for letter, mount in known.items() if (mount.rstrip("/") or "/") == path), "")
+    if len(text) > 2 or (len(text) == 2 and text[1] != ":"):
+        return ""
+    return drive_letter(text)[:1].lower()
+
+
+def drive_name(drive: Any, drives: Iterable[dict[str, Any]] = ()) -> str:
+    """A drive as a person reads it: its letter ("F:"), for a drive of a Linux PC the place it is
+    mounted at ("/mnt/games", also the last one known of a drive that is not there now). What is no
+    drive letter stays as it is."""
+    letter = drive_letter(drive)
+    if not letter:
+        return str(drive or "")
+    entry = find_drive(drives, letter)
+    if entry is not None:
+        return mount_of(entry) or letter
+    return getattr(drives, "mounts", {}).get(letter, "") or letter
+
+
+def short_path(path: str) -> str:
+    """A mount point for a place with little room (a push button): "/mnt/games" as it is, a longer
+    one by its last folder ("…/Lexar")."""
+    last = path.rstrip("/").rpartition("/")[2]
+    return path if len(path) <= 12 or not last else f"…/{last}"
 
 
 def kinds_of(entry: dict[str, Any] | None) -> list[str]:
@@ -73,16 +147,20 @@ def kinds_of(entry: dict[str, Any] | None) -> list[str]:
 
 def drive_label(drive: Any, drives: Iterable[dict[str, Any]] = ()) -> str:
     """A drive for push texts: "F: (SSD)", "G: (HDD, USB)", "G: (USB)" when the media is unknown,
-    only "F:" when nothing is known (or the drive is not reported)."""
+    only "F:" when nothing is known (or the drive is not reported). A drive of a Linux PC by the
+    place it is mounted at: "/mnt/games (SSD)"."""
     letter = drive_letter(drive) or str(drive or "")
     kinds = kinds_of(find_drive(drives, letter))
-    return f"{letter} ({', '.join(kinds)})" if kinds else letter
+    name = drive_name(letter, drives)
+    return f"{name} ({', '.join(kinds)})" if kinds else name
 
 
 def drive_short(drive: Any, drives: Iterable[dict[str, Any]] = ()) -> str:
-    """A drive for a push button, short: "E: HDD", "G: SSD USB", "F:"."""
+    """A drive for a push button, short: "E: HDD", "G: SSD USB", "F:"; a drive of a Linux PC as
+    "/mnt/games SSD", "…/Lexar SSD USB"."""
     letter = drive_letter(drive) or str(drive or "")
-    return " ".join([letter, *kinds_of(find_drive(drives, letter))])
+    name = drive_name(letter, drives)
+    return " ".join([short_path(name) if name.startswith("/") else name, *kinds_of(find_drive(drives, letter))])
 
 
 def needed_gb(size_bytes: float) -> float:

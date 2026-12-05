@@ -43,7 +43,7 @@ from .test_jobs_power import (  # noqa: F401 (setup_entry is a fixture)
     _store,
     setup_entry,
 )
-from .test_space import DRIVES, LIBRARY_FREE, _game
+from .test_space import DRIVES, LIBRARY_FREE, LINUX, _game
 
 TAG = "steam_engine_move"
 DOWNLOADING = "binary_sensor.steam_pc_steam_downloading"
@@ -121,6 +121,54 @@ def test_move_schema() -> None:
         MOVE_SCHEMA({"appid": "440"})
     with pytest.raises(vol.Invalid):
         MOVE_SCHEMA({"appid": "440,570", "drive": "E"})
+
+
+def test_move_schema_takes_a_mount_point() -> None:
+    """A Linux PC has no drive letters: its drive is given by the place it is mounted at, kept as it
+    is (paths are case sensitive) until the action looks it up."""
+    for value, kept in (("/mnt/games", "/mnt/games"), (" /run/media/me/Lexar ", "/run/media/me/Lexar"), ("/", "/")):
+        assert MOVE_SCHEMA({"appid": "440", "drive": value}) == {"appid": "440", "drive": kept}
+    for value in ("mnt/games", "~/games", "E:/games"):
+        with pytest.raises(vol.Invalid):
+            MOVE_SCHEMA({"appid": "440", "drive": value})
+
+
+@pytest.mark.parametrize("expected_lingering_timers", [True])
+async def test_move_on_a_linux_pc(hass: HomeAssistant, setup_entry: Setup, mqtt_mock: Any) -> None:
+    """The drive is given and named by its mount point; the command still carries the drive's ID."""
+    _entry, pushes, publishes = await _setup(hass, setup_entry)
+    games = [{**GAMES[0], "drive": "C:"}]
+    hass.states.async_set(LIBRARY, "1", {"games": games})
+    hass.states.async_set(LIBRARY_FREE, "492", {"drives": LINUX})
+    with pytest.raises(ServiceValidationError) as error:
+        await hass.services.async_call(DOMAIN, "move", {"appid": "20", "drive": "/mnt/nothing"}, blocking=True, return_response=True)
+    assert error.value.translation_key == "unknown_drive"
+    assert _moves(publishes) == []
+    response = await hass.services.async_call(
+        DOMAIN, "move", {"appid": "20", "drive": "/run/media/me/Lexar"}, blocking=True, return_response=True
+    )
+    assert response == {"sent": True}
+    assert _moves(publishes) == ["move:20@d"]
+    _running(hass, "copy", 4, **{"from": "C:", "drive": "D:"})
+    await _settle(hass)
+    [start] = _pushes(pushes)
+    assert start["message"] == "From /home (SSD) to /run/media/me/Lexar (SSD, USB) (60 GB). Steam closes for a moment near the end."
+    move = _attrs(hass)["move"]
+    assert (move["from"], move["drive"], move["from_name"], move["drive_name"]) == ("C:", "D:", "/home", "/run/media/me/Lexar")
+    _send(hass, "ok", **{"from": "C:", "drive": "D:"}, library="/run/media/me/Lexar/SteamLibrary", new_library=True, source_free_gb=552, target_free_gb=47, warning=None, reason=None)
+    await _settle(hass)
+    result = _pushes(pushes)[-1]
+    assert result["message"].startswith("Old F is now on /run/media/me/Lexar (SSD, USB).")
+    assert "Free: /run/media/me/Lexar 47 GB, /home 552 GB." in result["message"]
+    assert _attrs(hass)["move_result"]["drive_name"] == "/run/media/me/Lexar"
+
+
+@pytest.mark.parametrize("expected_lingering_timers", [True])
+async def test_windows_move_attributes_have_no_names(hass: HomeAssistant, setup_entry: Setup, mqtt_mock: Any) -> None:
+    _entry, _pushes_, _publishes = await _setup(hass, setup_entry)
+    await hass.services.async_call(DOMAIN, "move", {"appid": "20", "drive": "E"}, blocking=True, return_response=True)
+    await _settle(hass)
+    assert set(_attrs(hass)["move"]) == {"appid", "name", "from", "drive", "phase", "percent", "copied_gb", "total_gb"}
 
 
 async def test_checks_before_sending(hass: HomeAssistant, setup_entry: Setup) -> None:

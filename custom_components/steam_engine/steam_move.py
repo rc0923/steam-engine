@@ -36,7 +36,7 @@ from homeassistant.util import dt as dt_util
 
 from .parts import Part, start_task
 from .pc import UNNAMED, PcNames
-from .space import drive_letter
+from .space import drive_letter, drive_name, drives_of
 from .steam_progress import SteamProgress
 
 _LOGGER = logging.getLogger(__name__)
@@ -177,6 +177,14 @@ class SteamMove(Part):
                 "warning": end.get("warning"),
                 "updated": end.get("updated"),
             }
+        # A Linux PC has no drive letters: there the letters above are only IDs, and each drive is
+        # named by the place it is mounted at (from_name, drive_name). A Windows PC has neither field
+        drives = drives_of(self.hass, self.names)
+        for item in (move, result):
+            for key in ("from", "drive") if item is not None else ():
+                name = drive_name(item[key], drives) if item[key] else ""
+                if name.startswith("/"):
+                    item[f"{key}_name"] = name
         return {"move": move, "move_result": result}
 
     @callback

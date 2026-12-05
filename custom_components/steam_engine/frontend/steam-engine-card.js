@@ -1435,21 +1435,17 @@ function mountOf(mount) {
   return text ? { mount: text } : {};
 }
 
-/** The mount point of a drive row after its letter (" · /mnt/games"), '' for a drive without one
- * (every drive of a Windows PC). */
-export function driveMountText(d) {
-  return d && d.mount ? ` · ${d.mount}` : '';
-}
-
-/** A drive as texts name it: its letter, for a drive of a Linux PC with where it is mounted,
- * "D: (/mnt/games)". drive: a row or choice ({ label, mount }), or a letter ("D:") looked up in
- * free (freeSpace); a letter not found there, and every drive of a Windows PC, stays as it is. */
+/** A drive as the card names it: its letter, a drive of a Linux PC by where it is mounted
+ * ("/mnt/games": Linux has no drive letters, the letter its agent sends is only the ID the actions
+ * use, and it is never shown). drive: a row or choice ({ label, mount }), or a letter ("D:") looked
+ * up in free (freeSpace); a letter not found there, and every drive of a Windows PC, stays as it
+ * is. */
 export function driveName(drive, free = null) {
-  if (drive && typeof drive === 'object') return drive.mount ? `${drive.label} (${drive.mount})` : String(drive.label || '');
+  if (drive && typeof drive === 'object') return drive.mount || String(drive.label || '');
   const label = String(drive || '');
   const all = free ? [...(free.drives || []), ...(free.noLibrary || [])] : [];
   const found = label ? all.find((d) => d.mount && String(d.label).toLowerCase() === label.toLowerCase()) : null;
-  return found ? `${label} (${found.mount})` : label;
+  return found ? found.mount : label;
 }
 
 export function freeSpace(state) {
@@ -1520,7 +1516,7 @@ export function driveRows(lang, locale, free, installed) {
       ? t(lang, 'free_of', { free: formatGb(d.free_gb, locale), total: formatGb(d.total_gb, locale) })
       : t(lang, 'free_most', { free: formatGb(d.free_gb, locale) });
     return {
-      label: d.label,
+      label: driveName(d),
       path: d.path,
       text,
       hasTotal,
@@ -2152,7 +2148,7 @@ function driveOption(lang, locale, d, checked, sizeMb, extraMb = 0) {
   if (fit) fitText = fit.fits ? t(lang, 'drive_fits') : t(lang, 'drive_no_fit', { missing: formatGb(Math.ceil(fit.missing), locale) });
   return {
     letter: d.letter,
-    label: d.label,
+    label: driveName(d),
     free: Number.isFinite(d.free_gb) ? t(lang, 'free_most', { free: formatGb(d.free_gb, locale) }) : '',
     note: d.newLibrary ? t(lang, 'drive_new_library') : '',
     usb: d.bus === 'usb',
@@ -2944,7 +2940,7 @@ dialog.fallback[open] { position: fixed; inset: 0; margin: auto; height: fit-con
 }
 .dopt:has(input:checked) { background: color-mix(in srgb, var(--se-primary) 14%, var(--se-surface)); }
 .dopt input { margin: 0; width: 18px; height: 18px; accent-color: var(--se-primary); flex: none; }
-.dopt .dl { flex: 1; min-width: 0; font-weight: 500; }
+.dopt .dl { flex: 1; min-width: 0; font-weight: 500; overflow-wrap: anywhere; }
 /* The free space may wrap (a drive the game does not fit on has a long text): on a narrow phone it
    takes up to 60 % of the row, so neither part runs out of the row or squeezes the name to nothing */
 .dopt .df { flex: 0 1 auto; min-width: 0; max-width: 60%; text-align: end; color: var(--se-text2); font-size: 0.8125rem; }
@@ -3464,7 +3460,7 @@ const TILES = {
         <div class="info"><div class="p">${escapeHtml(t(lang, 'free_most', { free: formatGb(m.free.free, locale) }))}</div></div></div></div>`;
     return note + total + driveRows(lang, locale, m.free, m.library).map((row) => {
       const title = row.path && row.path !== row.label ? ` title="${escapeHtml(row.path)}"` : '';
-      const label = `${escapeHtml(row.label)}${row.mount ? `<span class="dm">${escapeHtml(driveMountText(row))}</span>` : ''}${row.usb ? usbBadge(lang) : ''}${row.default ? defaultStar(lang) : ''}`;
+      const label = `${escapeHtml(row.label)}${row.usb ? usbBadge(lang) : ''}${row.default ? defaultStar(lang) : ''}`;
       // A drive without a library: muted, the hint instead of the use (it holds no games)
       if (!row.library) {
         return `<div class="tile drive nolib"><div class="trow">${bubble('neutral', row.icon)}
@@ -3489,7 +3485,7 @@ const TILES = {
       ? `<fieldset class="dchoice"><legend>${escapeHtml(c.driveLabel)}</legend>
           <p class="dhint" data-hint${c.driveHint ? '' : ' hidden'}>${escapeHtml(c.driveHint || '')}</p>${c.drives.map((d) => `<label class="dopt">
           <input type="radio" name="drive" value="${escapeHtml(d.letter)}"${d.checked ? ' checked' : ''}>
-          <span class="dl">${escapeHtml(d.label)}${d.mount ? `<span class="dm">${escapeHtml(driveMountText(d))}</span>` : ''}${d.media ? `<span class="dm">${escapeHtml(driveMediaText(d))}</span>` : ''}${d.usb ? usbBadge(view.lang) : ''}${d.default ? defaultStar(view.lang) : ''}${d.note ? `<span class="dn">${escapeHtml(d.note)}</span>` : ''}</span>
+          <span class="dl">${escapeHtml(d.label)}${d.media ? `<span class="dm">${escapeHtml(driveMediaText(d))}</span>` : ''}${d.usb ? usbBadge(view.lang) : ''}${d.default ? defaultStar(view.lang) : ''}${d.note ? `<span class="dn">${escapeHtml(d.note)}</span>` : ''}</span>
           <span class="${driveFreeClass(d)}">${escapeHtml(driveFreeText(d))}</span></label>`).join('')}</fieldset>`
       : '';
     return `${image}<div class="dbody">
