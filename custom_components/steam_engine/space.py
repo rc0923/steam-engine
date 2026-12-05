@@ -136,11 +136,37 @@ def drive_name(drive: Any, drives: Iterable[dict[str, Any]] = ()) -> str:
     return UNKNOWN_DRIVE if known or any(mount_of(d) for d in drives) else letter
 
 
-def short_path(path: str) -> str:
+def linux_name(drive: Any, drives: Iterable[dict[str, Any]] = ()) -> str:
+    """The name of a drive of a Linux PC (drive_name), "" for a drive that is named by its letter:
+    every drive of a Windows PC. For fields and log texts that are there only for a Linux PC."""
+    name = drive_name(drive, drives)
+    return name if name.startswith("/") or (name == UNKNOWN_DRIVE and bool(drive_letter(drive))) else ""
+
+
+def shown(drive: Any, drives: Iterable[dict[str, Any]] = ()) -> Any:
+    """A drive for a log line: as it was given (the letter), for a drive of a Linux PC its name."""
+    return linux_name(drive, drives) or drive
+
+
+def name_fields(data: dict[str, Any], drives: Iterable[dict[str, Any]], keys: tuple[str, ...] = ("drive",)) -> dict[str, str]:
+    """{"<key>_name": the name} for each drive in data that is one of a Linux PC, whose letter
+    (data[key]) is only its ID: {"drive_name": "/mnt/games"}. Nothing for a drive of a Windows PC."""
+    found = {key: linux_name(data.get(key), drives) for key in keys if data.get(key)}
+    return {f"{key}_name": name for key, name in found.items() if name}
+
+
+def short_path(path: str, others: Iterable[str] = ()) -> str:
     """A mount point for a place with little room (a push button): "/mnt/games" as it is, a longer
-    one by its last folder ("…/Lexar")."""
-    last = path.rstrip("/").rpartition("/")[2]
-    return path if len(path) <= 12 or not last else f"…/{last}"
+    one by its last folder ("…/Lexar"), with as many folders before it as it takes to tell it from
+    the others ("…/a/games" next to "…/b/games")."""
+    parts = [p for p in path.split("/") if p]
+    if len(path) <= 12 or not parts:
+        return path
+    rest = [[p for p in other.split("/") if p] for other in others if other != path]
+    for count in range(1, len(parts)):
+        if all(other[-count:] != parts[-count:] for other in rest):
+            return "…/" + "/".join(parts[-count:])
+    return path
 
 
 def kinds_of(entry: dict[str, Any] | None) -> list[str]:
@@ -169,7 +195,10 @@ def drive_short(drive: Any, drives: Iterable[dict[str, Any]] = ()) -> str:
     "/mnt/games SSD", "…/Lexar SSD USB"."""
     letter = drive_letter(drive) or str(drive or "")
     name = drive_name(letter, drives)
-    return " ".join([short_path(name) if name.startswith("/") else name, *kinds_of(find_drive(drives, letter))])
+    if name.startswith("/"):
+        drives = list(drives)
+        name = short_path(name, [mount_of(d) for d in drives if mount_of(d)])
+    return " ".join([name, *kinds_of(find_drive(drives, letter))])
 
 
 def needed_gb(size_bytes: float) -> float:

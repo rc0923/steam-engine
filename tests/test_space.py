@@ -26,7 +26,10 @@ from custom_components.steam_engine.space import (
     missing_whole_gb,
     move_needed_gb,
     move_targets,
+    name_fields,
     needed_gb,
+    short_path,
+    shown,
 )
 
 LIBRARY_FREE = "sensor.steam_pc_library_free"
@@ -197,6 +200,31 @@ def test_linux_drive_named_by_its_mount_point() -> None:
     assert drive_name("F:", [{**DRIVES[0], "mount": "games"}, {**DRIVES[1], "mount": 5}]) == "F:"
     assert drive_name("", DRIVES) == ""
     assert drive_name("F:") == "F:"
+
+
+def test_short_names_of_linux_drives_stay_apart() -> None:
+    """Two drives whose mount points end alike get as many folders as it takes on a push button."""
+    assert short_path("/mnt/games") == "/mnt/games"
+    assert short_path("/run/media/me/Lexar") == "…/Lexar"
+    assert short_path("/run/media/a/games", ["/run/media/b/games", "/run/media/a/games"]) == "…/a/games"
+    assert short_path("/srv/disks/a/games", ["/mnt/games"]) == "…/a/games"
+    assert short_path("/long/path/x/games", ["/other/path/x/games"]) == "/long/path/x/games"  # only the whole path differs
+    twins = [
+        {"drive": "D:", "mount": "/run/media/a/games", "media": "ssd"},
+        {"drive": "E:", "mount": "/run/media/b/games", "media": "hdd"},
+    ]
+    assert [drive_short(d["drive"], twins) for d in twins] == ["…/a/games SSD", "…/b/games HDD"]
+
+
+def test_names_for_events_and_logs_only_on_linux() -> None:
+    move = {"from": "C:", "drive": "D:", "appid": "20"}
+    assert name_fields(move, LINUX, ("from", "drive")) == {"from_name": "/home", "drive_name": "/run/media/me/Lexar"}
+    assert name_fields({"drive": "F:"}, LINUX) == {"drive_name": "?"}  # not reported: no letter as a name
+    assert name_fields({"from": None, "drive": "E:"}, DRIVES, ("from", "drive")) == {}
+    assert name_fields({"drive": "?"}, DRIVES) == {}
+    assert (shown("d", LINUX), shown("D:", LINUX)) == ("/run/media/me/Lexar", "/run/media/me/Lexar")
+    # A Windows PC: the value as it was given, whatever its form
+    assert [shown(v, DRIVES) for v in ("e", "E:", "", None, "Z:")] == ["e", "E:", "", None, "Z:"]
 
 
 def test_drive_given_by_letter_or_mount_point() -> None:

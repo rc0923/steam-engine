@@ -15,7 +15,10 @@
 - The same for a Linux PC in the pushes (no space, overflow drive, move), the choice of the overflow
   drive in the settings and the attributes of the move (`from_name`, `drive_name`). The actions
   `install` and `move` take the mount point as `drive` (`/mnt/games`) and look up the drive's ID; a
-  letter works as before. Nothing changes for a Windows PC.
+  letter works as before. The events `steam_engine_moved` and `steam_engine_job_done` (its `no_space`
+  items) name such a drive in `from_name` / `drive_name` next to its ID. Two drives whose mount
+  points end alike stay apart on push buttons (`…/a/games`, `…/b/games`). Nothing changes for a
+  Windows PC.
 
 ## 1.1.0 – 2026-12-04
 

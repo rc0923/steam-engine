@@ -137,6 +137,7 @@ def test_move_schema_takes_a_mount_point() -> None:
 async def test_move_on_a_linux_pc(hass: HomeAssistant, setup_entry: Setup, mqtt_mock: Any) -> None:
     """The drive is given and named by its mount point; the command still carries the drive's ID."""
     _entry, pushes, publishes = await _setup(hass, setup_entry)
+    events = async_capture_events(hass, EVENT_MOVED)
     games = [{**GAMES[0], "drive": "C:"}]
     hass.states.async_set(LIBRARY, "1", {"games": games})
     hass.states.async_set(LIBRARY_FREE, "492", {"drives": LINUX})
@@ -161,11 +162,16 @@ async def test_move_on_a_linux_pc(hass: HomeAssistant, setup_entry: Setup, mqtt_
     assert result["message"].startswith("Old F is now on /run/media/me/Lexar (SSD, USB).")
     assert "Free: /run/media/me/Lexar 47 GB, /home 552 GB." in result["message"]
     assert _attrs(hass)["move_result"]["drive_name"] == "/run/media/me/Lexar"
+    # The event for automations names the drives too, next to their IDs
+    [event] = events
+    assert (event.data["from"], event.data["drive"]) == ("C:", "D:")
+    assert (event.data["from_name"], event.data["drive_name"]) == ("/home", "/run/media/me/Lexar")
 
 
 @pytest.mark.parametrize("expected_lingering_timers", [True])
 async def test_windows_move_attributes_have_no_names(hass: HomeAssistant, setup_entry: Setup, mqtt_mock: Any) -> None:
     _entry, _pushes_, _publishes = await _setup(hass, setup_entry)
+    events = async_capture_events(hass, EVENT_MOVED)
     await hass.services.async_call(DOMAIN, "move", {"appid": "20", "drive": "E"}, blocking=True, return_response=True)
     await _settle(hass)
     keys = {"appid", "name", "from", "drive", "phase", "percent", "copied_gb", "total_gb"}
@@ -176,6 +182,8 @@ async def test_windows_move_attributes_have_no_names(hass: HomeAssistant, setup_
     _send(hass, "ok", library="E:\\SteamLibrary", new_library=False, source_free_gb=102, target_free_gb=752, warning=None, reason=None)
     await _settle(hass)
     assert not [key for key in _attrs(hass)["move_result"] if key.endswith("_name")]
+    [event] = events
+    assert not [key for key in event.data if key.endswith("_name")]
 
 
 async def test_checks_before_sending(hass: HomeAssistant, setup_entry: Setup) -> None:

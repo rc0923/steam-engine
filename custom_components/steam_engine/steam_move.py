@@ -36,7 +36,7 @@ from homeassistant.util import dt as dt_util
 
 from .parts import Part, start_task
 from .pc import UNNAMED, PcNames
-from .space import drive_letter, drive_name, drives_of
+from .space import drive_letter, drives_of, name_fields, shown
 from .steam_progress import SteamProgress
 
 _LOGGER = logging.getLogger(__name__)
@@ -181,11 +181,13 @@ class SteamMove(Part):
         # named by the place it is mounted at (from_name, drive_name). A Windows PC has neither field
         drives = drives_of(self.hass, self.names)
         for item in (move, result):
-            for key in ("from", "drive") if item is not None else ():
-                name = drive_name(item[key], drives) if item[key] else ""
-                if name.startswith("/"):
-                    item[f"{key}_name"] = name
+            if item is not None:
+                item.update(name_fields(item, drives, ("from", "drive")))
         return {"move": move, "move_result": result}
+
+    def _shown(self, drive: Any) -> Any:
+        """A drive for a log line (space.shown)."""
+        return shown(drive, drives_of(self.hass, self.names))
 
     @callback
     def expect(self, appid: str, drive: str) -> None:
@@ -261,7 +263,7 @@ class SteamMove(Part):
             self._requested = None
         self._changed(was)
         if new:
-            _LOGGER.info("Move of %s to %s runs (%s)", data["appid"], data.get("drive"), data.get("phase"))
+            _LOGGER.info("Move of %s to %s runs (%s)", data["appid"], self._shown(data.get("drive")), data.get("phase"))
             self._tell("started", data, True)
 
     @callback
@@ -292,7 +294,7 @@ class SteamMove(Part):
             self.last_end = data
         if live:
             _LOGGER.info(
-                "Move of %s to %s ended: %s %s", data["appid"], data.get("drive"), data.get("state"), data.get("reason_code") or ""
+                "Move of %s to %s ended: %s %s", data["appid"], self._shown(data.get("drive")), data.get("state"), data.get("reason_code") or ""
             )
         self._changed(was)
         # The answer to the command just sent is news even when it came retained (a reconnect)
