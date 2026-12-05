@@ -2138,7 +2138,7 @@ test('a drive of a Linux PC is named by where it is mounted, a drive of a Window
   // The choice still carries the letter: that is what the action is called with
   assert.deepEqual(dialog.drives.map((d) => [d.label, d.letter]), [['/home', 'c'], ['/run/media/me/Lexar', 'd']]);
   // Windows: no such field, so no key in the rows and the letter as the name (the rows are compared whole above)
-  const windows = card.freeSpace(freeState([F, D, { ...C, mount: '' }, { ...D, drive: 'E:', mount: 5 }]));
+  const windows = card.freeSpace(freeState([F, D, { ...C, mount: '' }, { ...D, drive: 'E:', mount: 5 }, { ...D, drive: 'G:', mount: 'games' }]));
   for (const d of [...windows.drives, ...windows.noLibrary, ...card.driveRows('en', 'en', windows)]) {
     assert.equal('mount' in d, false);
     assert.match(card.driveName(d), /^[A-Z]:$/);
@@ -2150,7 +2150,12 @@ test('a drive of a Linux PC is named by where it is mounted, a drive of a Window
   assert.equal(card.driveName('D:', linux), '/run/media/me/Lexar');
   assert.equal(card.driveName('d:', linux), '/run/media/me/Lexar');
   assert.equal(card.driveName(linux.noLibrary[0]), '/run/media/me/Lexar');
-  assert.deepEqual([card.driveName('E:', linux), card.driveName('', linux), card.driveName('D:'), card.driveName('F:', windows), card.driveName(windows.drives[0])], ['E:', '', 'D:', 'F:', 'F:']);
+  assert.deepEqual([card.driveName('', linux), card.driveName('D:'), card.driveName('F:', windows), card.driveName('Z:', windows), card.driveName(windows.drives[0])], ['', 'D:', 'F:', 'Z:', 'F:']);
+  // A drive the Linux PC does not report now (unplugged): no letter is shown in its place
+  assert.equal(card.driveName('E:', linux), '');
+  assert.equal(card.sizeOnDrive('en', 'en', { appid: '1', name: 'X', size_mb: 31744, drive: 'E:' }, linux), '31\u00a0GB');
+  assert.equal(card.moveDetails('en', { from: 'E:', drive: 'D:', phase: 'requested' }, linux).some((line) => /E:|\u2192/.test(line)), false);
+  assert.equal(card.sizeOnDrive('en', 'en', { appid: '1', name: 'X', size_mb: 31744, drive: 'Z:' }, windows), '31\u00a0GB on Z:');
   const game = { appid: '440', name: 'TF2', size_mb: 31744, drive: 'C:' };
   assert.equal(card.sizeOnDrive('en', 'en', game, linux), '31\u00a0GB on /home');
   assert.equal(card.sizeOnDrive('en', 'en', { ...game, drive: 'F:' }, windows), '31\u00a0GB on F:');

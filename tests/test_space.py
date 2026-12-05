@@ -184,7 +184,9 @@ LINUX = [
 def test_linux_drive_named_by_its_mount_point() -> None:
     assert drive_name("C:", LINUX) == "/home"
     assert drive_name("d", LINUX) == "/run/media/me/Lexar"
-    assert drive_name("F:", LINUX) == "F:"  # not reported, nothing known of it
+    assert drive_name("F:", LINUX) == "?"  # not reported, nothing known of it: no letter all the same
+    assert drive_label("F:", LINUX) == "?"
+    assert drive_name("C:", [{**LINUX[0], "mount": " /home "}]) == "/home"
     assert drive_label("C:", LINUX) == "/home (SSD)"
     assert drive_label("d", LINUX) == "/run/media/me/Lexar (SSD, USB)"
     assert drive_short("E:", LINUX) == "/mnt/games HDD"
@@ -225,6 +227,11 @@ async def test_drive_not_there_keeps_its_name(hass: HomeAssistant) -> None:
     assert drive_name("D:", drives) == "/run/media/me/Lexar"
     assert drive_label("D:", drives) == "/run/media/me/Lexar"
     assert drive_id("/run/media/me/Lexar", drives) == "d"
+    # Another stick is mounted at that place: the one that is gone no longer claims the name
+    hass.states.async_set(LIBRARY_FREE, "492", {"drives": [LINUX[0], {**LINUX[1], "drive": "F:"}]})
+    drives = drives_of(hass)
+    assert (drive_name("F:", drives), drive_name("D:", drives)) == ("/run/media/me/Lexar", "?")
+    assert drive_id("/run/media/me/Lexar", drives) == "f"
     # The same PC started with Windows: letters are names again, also of a drive that is not there
     hass.states.async_set(LIBRARY_FREE, "42", {"drives": [DRIVES[0]]})
     assert drive_name("D:", drives_of(hass)) == "D:"

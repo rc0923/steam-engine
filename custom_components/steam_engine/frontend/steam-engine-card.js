@@ -1364,7 +1364,8 @@ export function moveMark(result) {
 /** The phase of a running move and where it goes, as texts ("F: → E:", "copying"). */
 export function moveDetails(lang, move, free = null) {
   const details = [];
-  if (move.from && move.drive) details.push(t(lang, 'move_route', { from: driveName(move.from, free), to: driveName(move.drive, free) }));
+  const [from, to] = [driveName(move.from, free), driveName(move.drive, free)];
+  if (from && to) details.push(t(lang, 'move_route', { from, to }));
   if (move.phase && `move_phase_${move.phase}` in TEXTS.en) details.push(t(lang, `move_phase_${move.phase}`));
   return details;
 }
@@ -1423,8 +1424,8 @@ export function driveIcon(media) {
  * from the attribute drives: { label ("F:"), letter ("f", '' when the entry has no drive letter),
  * path (its library), free_gb, total_gb, default (Steam's default library for new games, the star
  * in Steam), bus (how the disk is attached, lower case: 'usb', 'nvme', 'sata', ...; '' unknown),
- * media ('ssd' | 'hdd' | '' unknown), mount (only from a Linux PC, whose letters are made up: where
- * the drive is mounted, shown after the letter) }. noLibrary: the drives without a library (the tab Space
+ * media ('ssd' | 'hdd' | '' unknown), mount (only from a Linux PC, which has no drive letters: where
+ * the drive is mounted, shown as its name in place of the letter) }. noLibrary: the drives without a library (the tab Space
  * shows them muted, the install dialog offers them for a first install: the PC creates a Steam
  * library there), same shape with path '' and default false; only those with a drive letter. null
  * without data. */
@@ -1432,20 +1433,22 @@ export function driveIcon(media) {
  * a drive of a Windows PC has no such field and stays as it is. */
 function mountOf(mount) {
   const text = typeof mount === 'string' ? mount.trim() : '';
-  return text ? { mount: text } : {};
+  return text.startsWith('/') ? { mount: text } : {};
 }
 
 /** A drive as the card names it: its letter, a drive of a Linux PC by where it is mounted
  * ("/mnt/games": Linux has no drive letters, the letter its agent sends is only the ID the actions
  * use, and it is never shown). drive: a row or choice ({ label, mount }), or a letter ("D:") looked
- * up in free (freeSpace); a letter not found there, and every drive of a Windows PC, stays as it
- * is. */
+ * up in free (freeSpace); every drive of a Windows PC stays as it is, also one not found there. */
 export function driveName(drive, free = null) {
   if (drive && typeof drive === 'object') return drive.mount || String(drive.label || '');
   const label = String(drive || '');
   const all = free ? [...(free.drives || []), ...(free.noLibrary || [])] : [];
-  const found = label ? all.find((d) => d.mount && String(d.label).toLowerCase() === label.toLowerCase()) : null;
-  return found ? found.mount : label;
+  const found = label ? all.find((d) => String(d.label).toLowerCase() === label.toLowerCase()) : null;
+  if (found) return found.mount || label;
+  // A drive the PC does not report right now (a USB disk unplugged): on a Linux PC its letter says
+  // nothing and where it was mounted is not known here, so it has no name ('')
+  return all.some((d) => d.mount) ? '' : label;
 }
 
 export function freeSpace(state) {

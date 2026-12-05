@@ -168,7 +168,14 @@ async def test_windows_move_attributes_have_no_names(hass: HomeAssistant, setup_
     _entry, _pushes_, _publishes = await _setup(hass, setup_entry)
     await hass.services.async_call(DOMAIN, "move", {"appid": "20", "drive": "E"}, blocking=True, return_response=True)
     await _settle(hass)
-    assert set(_attrs(hass)["move"]) == {"appid", "name", "from", "drive", "phase", "percent", "copied_gb", "total_gb"}
+    keys = {"appid", "name", "from", "drive", "phase", "percent", "copied_gb", "total_gb"}
+    assert set(_attrs(hass)["move"]) == keys
+    _running(hass, "copy", 40)
+    await _settle(hass)
+    assert set(_attrs(hass)["move"]) == keys
+    _send(hass, "ok", library="E:\\SteamLibrary", new_library=False, source_free_gb=102, target_free_gb=752, warning=None, reason=None)
+    await _settle(hass)
+    assert not [key for key in _attrs(hass)["move_result"] if key.endswith("_name")]
 
 
 async def test_checks_before_sending(hass: HomeAssistant, setup_entry: Setup) -> None:

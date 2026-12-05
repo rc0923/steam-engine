@@ -45,7 +45,8 @@ def drive_letter(value: Any) -> str:
 def mount_of(entry: dict[str, Any] | None) -> str:
     """Where a drive of a Linux PC is mounted ("/mnt/games"), "" for a drive of a Windows PC."""
     mount = entry.get("mount") if entry else None
-    return mount if isinstance(mount, str) and mount.startswith("/") else ""
+    mount = mount.strip() if isinstance(mount, str) else ""
+    return mount if mount.startswith("/") else ""
 
 
 class Drives(list[dict[str, Any]]):
@@ -59,6 +60,7 @@ class Drives(list[dict[str, Any]]):
         self.mounts = mounts if mounts is not None else {}
 
 
+UNKNOWN_DRIVE = "?"  # a drive of a Linux PC that is not there and was never seen (the card: the same)
 # hass.data: {entity ID of a PC's free space sensor: {"D:": "/mnt/games"}}, kept until a restart
 MOUNTS_KEY = "steam_engine_drive_mounts"
 
@@ -79,6 +81,9 @@ def drives_of(hass: HomeAssistant, names: PcNames = UNNAMED) -> list[dict[str, A
         if isinstance(item, dict) and drive_letter(item.get("drive")):
             found.append({**item, "drive": drive_letter(item.get("drive"))})
             if mount_of(item):
+                # Another drive is mounted where one that is gone was: that one has no name now
+                for other in [k for k, v in mounts.items() if v == mount_of(item)]:
+                    del mounts[other]
                 mounts[drive_letter(item.get("drive"))] = mount_of(item)
     if found and not any(mount_of(d) for d in found):
         mounts.clear()  # the PC runs Windows now (two systems on one PC): letters are names again
@@ -116,15 +121,19 @@ def drive_id(drive: Any, drives: Iterable[dict[str, Any]] = ()) -> str:
 
 def drive_name(drive: Any, drives: Iterable[dict[str, Any]] = ()) -> str:
     """A drive as a person reads it: its letter ("F:"), for a drive of a Linux PC the place it is
-    mounted at ("/mnt/games", also the last one known of a drive that is not there now). What is no
-    drive letter stays as it is."""
+    mounted at ("/mnt/games", also the last one known of a drive that is not there now). A drive of
+    a Linux PC of which no place is known (not there since Home Assistant started) is "?": its
+    letter would say nothing. What is no drive letter stays as it is."""
     letter = drive_letter(drive)
     if not letter:
         return str(drive or "")
     entry = find_drive(drives, letter)
     if entry is not None:
         return mount_of(entry) or letter
-    return getattr(drives, "mounts", {}).get(letter, "") or letter
+    known: dict[str, str] = getattr(drives, "mounts", {})
+    if known.get(letter):
+        return known[letter]
+    return UNKNOWN_DRIVE if known or any(mount_of(d) for d in drives) else letter
 
 
 def short_path(path: str) -> str:
