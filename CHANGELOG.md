@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Changes (card)
+
+- A drive whose entry in `drives` has a `mount` (the Linux agent sends it: there the letters are
+  made up, the mount point says which disk it is) shows it after the letter: in the tab *Space* and
+  the install and move dialogs as `D: · /run/media/me/Lexar`, and in every text that names a drive
+  (a game's size and drive, the route and the end of a move, the space warning) as
+  `D: (/run/media/me/Lexar)`. Drives of a Windows PC have no such field and look as before.
+
 ## 1.1.0 – 2026-12-04
 
 ### Changes (integration)
